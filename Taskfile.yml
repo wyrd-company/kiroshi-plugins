@@ -1,0 +1,68 @@
+version: "3"
+
+# The same task name means the same thing in every repository. CI, hooks, and
+# docs call these tasks; the commands that run them live only here.
+
+vars:
+  RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.4.2 rumdl
+  RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.1 ryl
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+    silent: true
+
+  format:
+    desc: Rewrite Markdown and YAML files to the repository's formatting
+    cmds:
+      - "{{.RUMDL}} fmt ."
+      - "{{.RYL}} format ."
+
+  lint:
+    desc: Check Markdown, YAML, and workspace lint scripts without changing files
+    cmds:
+      - "{{.RUMDL}} check ."
+      - "{{.RYL}} check ."
+      - "{{.RYL}} format --check ."
+      - pnpm run lint
+
+  lint:commit-msg:
+    desc: Check a commit message follows Conventional Commits
+    # The commit-msg hook passes the path of the message file as CLI_ARGS.
+    cmds:
+      - node scripts/check-commit-message.mjs {{.CLI_ARGS}}
+
+  test:
+    desc: Run repository script and workspace package test suites
+    cmds:
+      - node --test scripts/
+      - pnpm run test
+
+  build:
+    desc: Produce workspace package artifacts
+    cmds:
+      - pnpm run build
+
+  audit:
+    desc: Run live dependency vulnerability audits across the workspace
+    cmds:
+      - pnpm audit
+
+  check:
+    desc: Run everything pull request CI runs, before pushing
+    cmds:
+      - pnpm install --frozen-lockfile
+      - task: lint
+      - task: test
+      - task: build
+      - node scripts/check-licenses.mjs
+
+# Each plugin package under packages/ includes its Taskfile.yml here with dir:
+# set to the package folder so its tasks run from the package directory.
+#
+# includes:
+#   example:
+#     taskfile: ./packages/example/Taskfile.yml
+#     dir: ./packages/example
