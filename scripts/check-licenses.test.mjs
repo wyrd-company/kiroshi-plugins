@@ -74,6 +74,84 @@ test("checkWorkspaceLicenses fails closed when external dependencies lack node_m
   }
 });
 
+test("checkWorkspaceLicenses checks installed peer dependencies for peer-only workspace packages", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "kiroshi-plugins-licenses-peer-"));
+  try {
+    writeFileSync(join(scratch, "package.json"), JSON.stringify({ name: "root", private: true }), "utf8");
+    const pkgDir = join(scratch, "packages", "peer-only");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "@wyrd-company/kiroshi-plugin-peer-only", peerDependencies: { "peer-pkg": "1.0.0" } }),
+      "utf8",
+    );
+
+    assert.throws(() => checkWorkspaceLicenses(scratch), /Missing .*node_modules\/\.pnpm/u);
+
+    const peerStoreDir = join(scratch, "node_modules", ".pnpm", "peer-pkg@1.0.0", "node_modules", "peer-pkg");
+    mkdirSync(peerStoreDir, { recursive: true });
+    writeFileSync(
+      join(peerStoreDir, "package.json"),
+      JSON.stringify({ name: "peer-pkg", version: "1.0.0", license: "GPL-2.0-or-later" }),
+      "utf8",
+    );
+
+    const fail = checkWorkspaceLicenses(scratch);
+    assert.equal(fail.checked, 1);
+    assert.equal(fail.violations.length, 1);
+    assert.match(fail.violations[0], /peer-pkg@1\.0\.0.*GPL-2\.0-or-later/u);
+
+    writeFileSync(
+      join(peerStoreDir, "package.json"),
+      JSON.stringify({ name: "peer-pkg", version: "1.0.0", license: "Apache-2.0" }),
+      "utf8",
+    );
+
+    const pass = checkWorkspaceLicenses(scratch);
+    assert.equal(pass.checked, 1);
+    assert.deepEqual(pass.violations, []);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("checkWorkspaceLicenses allows uninstalled optional peers but checks them when installed", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "kiroshi-plugins-licenses-opt-peer-"));
+  try {
+    writeFileSync(join(scratch, "package.json"), JSON.stringify({ name: "root", private: true }), "utf8");
+    const pkgDir = join(scratch, "packages", "opt-peer");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({
+        name: "@wyrd-company/kiroshi-plugin-opt-peer",
+        peerDependencies: { "opt-pkg": "1.0.0" },
+        peerDependenciesMeta: { "opt-pkg": { optional: true } },
+      }),
+      "utf8",
+    );
+
+    const uninstalled = checkWorkspaceLicenses(scratch);
+    assert.equal(uninstalled.checked, 0);
+    assert.deepEqual(uninstalled.violations, []);
+
+    const optStoreDir = join(scratch, "node_modules", ".pnpm", "opt-pkg@1.0.0", "node_modules", "opt-pkg");
+    mkdirSync(optStoreDir, { recursive: true });
+    writeFileSync(
+      join(optStoreDir, "package.json"),
+      JSON.stringify({ name: "opt-pkg", version: "1.0.0", license: "GPL-3.0-only" }),
+      "utf8",
+    );
+
+    const installed = checkWorkspaceLicenses(scratch);
+    assert.equal(installed.checked, 1);
+    assert.equal(installed.violations.length, 1);
+    assert.match(installed.violations[0], /opt-pkg@1\.0\.0.*GPL-3\.0-only/u);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("checkWorkspaceLicenses passes for allowed manifests and reports violations", () => {
   const scratch = mkdtempSync(join(tmpdir(), "kiroshi-plugins-licenses-"));
   try {
