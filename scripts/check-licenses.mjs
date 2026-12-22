@@ -136,17 +136,18 @@ function listWorkspaceManifests(root) {
   return manifests;
 }
 
-function hasExternalDependencies(manifestPaths) {
+function hasRequiredExternalDependencies(manifestPaths) {
   for (const manifestPath of manifestPaths) {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+    const peerMeta = manifest.peerDependenciesMeta && typeof manifest.peerDependenciesMeta === "object" ? manifest.peerDependenciesMeta : {};
+    for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
       const deps = manifest[field];
       if (!deps || typeof deps !== "object") continue;
-      for (const spec of Object.values(deps)) {
+      for (const [name, spec] of Object.entries(deps)) {
         if (typeof spec !== "string") continue;
-        if (!spec.startsWith("workspace:") && !spec.startsWith("link:")) {
-          return true;
-        }
+        if (spec.startsWith("workspace:") || spec.startsWith("link:")) continue;
+        if (field === "peerDependencies" && peerMeta[name]?.optional === true) continue;
+        return true;
       }
     }
   }
@@ -156,7 +157,7 @@ function hasExternalDependencies(manifestPaths) {
 function collectInstalledPackages(root) {
   const virtualStore = join(root, "node_modules", ".pnpm");
   if (!existsSync(virtualStore)) {
-    throw new Error(`Missing ${virtualStore}; run pnpm install --frozen-lockfile first.`);
+    return null;
   }
   const found = [];
   for (const storeEntry of readdirSync(virtualStore)) {
@@ -185,15 +186,25 @@ function collectInstalledPackages(root) {
 
 export function checkWorkspaceLicenses(root = REPO_ROOT) {
   const workspaceManifests = listWorkspaceManifests(root);
-  if (!hasExternalDependencies(workspaceManifests)) {
-    return { checked: 0, violations: [] };
-  }
+  const requiresExternalDeps = hasRequiredExternalDependencies(workspaceManifests);
   const manifests = collectInstalledPackages(root);
+
+  if (manifests === null) {
+    if (!requiresExternalDeps) {
+      return { checked: 0, violations: [] };
+    }
+    const virtualStore = join(root, "node_modules", ".pnpm");
+    throw new Error(`Missing ${virtualStore}; run pnpm install --frozen-lockfile first.`);
+  }
+
   const violations = [];
   if (manifests.length === 0) {
-    violations.push("workspace: external dependencies declared, but no installed dependencies found under node_modules/.pnpm");
+    if (requiresExternalDeps) {
+      violations.push("workspace: external dependencies declared, but no installed dependencies found under node_modules/.pnpm");
+    }
     return { checked: 0, violations };
   }
+
   let checked = 0;
   for (const manifestPath of manifests) {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
