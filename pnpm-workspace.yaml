@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+
+# Supply-chain controls: 3-day release cooldown (minutes) and disabled install scripts by default.
+minimumReleaseAge: 4320
+ignoreScripts: true
