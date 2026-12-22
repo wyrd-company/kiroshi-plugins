@@ -1,0 +1,9 @@
+# Plugin packages
+
+Each Kiroshi plugin lives in its own directory under `packages/` and publishes independently to npm as `@wyrd-company/kiroshi-plugin-<name>`.
+
+## Package conventions
+
+- Declare `"license": "Apache-2.0"` and compatible runtime ranges in `package.json`.
+- Include a package-local `README.md` describing installation, configuration, and usage for that plugin.
+- Include a package-local `Taskfile.yml` and register it under `includes:` in the repository root [Taskfile.yml](../Taskfile.yml) with `dir:` set to the package directory so package tasks run from the package root.

@@ -1,0 +1,16 @@
+{
+  "name": "kiroshi-plugins",
+  "private": true,
+  "description": "Plugins for Kiroshi",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r --if-present run build",
+    "lint": "pnpm -r --if-present run lint",
+    "test": "pnpm -r --if-present run test"
+  },
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "packageManager": "pnpm@12.29.0"
+}
