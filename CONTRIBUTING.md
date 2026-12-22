@@ -6,7 +6,9 @@ Use [GitHub Issues](https://github.com/wyrd-company/kiroshi-plugins/issues) to r
 
 ## Setting up
 
-Install [Task](https://taskfile.dev/) 3.55.0, [uv](https://docs.astral.sh/uv/) (which runs the pinned `rumdl` and `ryl` linters), [Lefthook](https://lefthook.dev/), Node.js 26.14.0 or newer, and the pnpm version pinned in [package.json](package.json). Then install git hooks and workspace dependencies:
+Open the repository in its Dev Container ([.devcontainer/devcontainer.json](.devcontainer/devcontainer.json)), which installs Node.js, pnpm, [Task](https://taskfile.dev/), [uv](https://docs.astral.sh/uv/), and [Lefthook](https://lefthook.dev/), activates git hooks, and installs locked workspace dependencies automatically.
+
+To set up without the Dev Container, install Task 3.55.0, uv (which runs the pinned `rumdl` and `ryl` linters), Lefthook, Node.js 26.14.0 or newer, and the pnpm version pinned in [package.json](package.json), then run:
 
 ```sh
 lefthook install
