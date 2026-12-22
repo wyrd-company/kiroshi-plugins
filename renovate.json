@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>wyrd-company/.github:renovate-config"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Keep PyPI lint tools pinned via uvx in Taskfile.yml current.",
+      "managerFilePatterns": [
+        "/^Taskfile\\.yml$/"
+      ],
+      "matchStrings": [
+        "--from (?<depName>[a-z0-9-]+)==(?<currentValue>[^\\s'\"]+)"
+      ],
+      "datasourceTemplate": "pypi"
+    }
+  ]
+}
