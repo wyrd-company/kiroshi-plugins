@@ -82,11 +82,36 @@ test("the address follows the remote a push would go to", (t) => {
     assert.equal(commitEmail(), "ana@acme.example", url);
   }
 
+  // The older addresses have the organization in the host, and the project first in the path.
+  real("remote", "set-url", "only", "https://acme.visualstudio.com/project/_git/app");
+  assert.equal(commitEmail(), "ana@example.com");
+
   // A branch that tracks a local one has this repository as its remote, and is published through another.
   real("config", "--unset", "remote.pushDefault");
   real("switch", "-q", "--track=direct", "-c", "topic", "refs/heads/main");
   assert.equal(real("config", "branch.topic.remote"), ".");
   assert.equal(commitEmail(), "ana@acme.example");
+});
+
+test("an identity without an SSH key connects as the server's own configuration says", (t) => {
+  const { home, real, run, who } = setUp(t, { identity: BEN });
+  const ben = signature(BEN.defaultEmail, BEN.name);
+  const remote = join(home, "remote.git");
+  const ssh = join(home, "server-ssh");
+  writeFileSync(ssh, '#!/bin/sh\nfor command; do :; done\neval "$command"\n');
+  chmodSync(ssh, 0o755);
+  real("init", "-q", "--bare", remote);
+  real("remote", "add", "origin", `git@git.example.org:${remote}`);
+  const configured = { GIT_SSH: { GIT_SSH: ssh }, GIT_SSH_COMMAND: { GIT_SSH_COMMAND: ssh }, "core.sshCommand": {} };
+  for (const [setting, extra] of Object.entries(configured)) {
+    if (setting === "core.sshCommand") real("config", setting, ssh);
+    const env = { GIT_SSH_VARIANT: "simple", ...extra };
+    for (const args of [["commit", "--allow-empty", "-qm", setting], ["push", "--dry-run", "origin", "main"], ["push", "origin", "main"], ["pull", "origin", "main"]]) {
+      const { status, stderr } = run(args, env);
+      assert.equal(status, 0, `${setting}: git ${args.join(" ")}\n${stderr}`);
+    }
+    assert.equal(who(real("--git-dir", remote, "rev-parse", "main")), `${ben} | ${ben}`, setting);
+  }
 });
 
 test("a rebase uses the address of the branch it rebases", (t) => {

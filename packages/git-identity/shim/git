@@ -507,7 +507,6 @@ fi
 identity=()
 for role in user author committer; do identity+=(-c "$role.name=$name" -c "$role.email=$email"); done
 export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
-unset GIT_SSH
 # When a rebase starts `git commit` to replay a commit, it names the original author in these.
 [ -n "$rebase" ] || unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
 if [ "$sub" = rebase ]; then
@@ -515,6 +514,7 @@ if [ "$sub" = rebase ]; then
   export KIROSHI_GIT_REBASE=$rebase
 fi
 if [ -n "$ssh_key" ]; then
+  unset GIT_SSH
   # Git tells the options of `ssh` by the command's name, unless this says which they are.
   export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="'${self_dir//\'/\'\\\'\'}'/kiroshi-git-ssh '${ssh_key//\'/\'\\\'\'}'"
   identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
