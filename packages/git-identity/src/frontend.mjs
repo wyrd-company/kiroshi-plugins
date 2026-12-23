@@ -211,6 +211,7 @@ const STYLES = `
   * { box-sizing: border-box; }
   .stack { display: grid; gap: 8px; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .apart { padding-top: 8px; border-top: 1px solid var(--border, currentColor); }
   .strip { display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; font-size: 0.75rem; color: var(--muted-foreground, inherit); }
   .strip button { font-size: inherit; }
   .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -237,6 +238,7 @@ const STYLES = `
   button.primary { color: var(--primary-foreground, inherit); background: var(--primary, transparent); border-color: transparent; }
   button.primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--primary) 90%, transparent); }
   button.quiet { border-color: transparent; }
+  button.destructive { color: var(--destructive-foreground, var(--foreground, inherit)); border-color: var(--destructive, currentColor); }
   button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
   :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
   form { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
@@ -596,7 +598,13 @@ function mountPicker({ element, scope: initial, host, signal }) {
         { class: "row" },
         editable() && button("add", "Add identity", () => openEditor(null)),
         layerOf("identity") === "personal" && button("reset", "Reset selection", () => void save(() => host.resetSetting("identity")), { class: "quiet" }),
-        personalCatalog &&
+      ),
+      layerOf("identities") === "base" && catalog.source === "config" && h("p", { class: "muted" }, "Your team maintains this catalog. Ask the service owner to change it in /controller."),
+      personalCatalog &&
+        h(
+          "div",
+          { class: "row apart" },
+          h("p", { class: "muted" }, "This catalog is yours alone. If you remove it, any catalog your team has set applies."),
           button(
             "remove-catalog",
             "Remove personal catalog",
@@ -604,11 +612,9 @@ function mountPicker({ element, scope: initial, host, signal }) {
               const previous = settings().identities;
               void save(() => host.resetSetting("identities"), [h("p", null, "Removed your personal catalog."), undo(previous)]);
             },
-            { class: "quiet" },
+            { class: "destructive" },
           ),
-      ),
-      layerOf("identities") === "base" && catalog.source === "config" && h("p", { class: "muted" }, "Your team maintains this catalog. Ask the service owner to change it in /controller."),
-      personalCatalog && h("p", { class: "muted" }, "This catalog is yours alone. If you remove it, any catalog your team has set applies."),
+        ),
     );
   }
 
