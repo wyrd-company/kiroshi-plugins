@@ -256,6 +256,19 @@ is_on() { # whether the last option that matches either pattern matches $1, whic
   return $on
 }
 
+submodule_update_commits() { # whether `submodule update` may merge or rebase
+  # Git lets --checkout win, wherever it is.
+  if has --checkout; then return 1; fi
+  if has -m --merge -r --rebase; then return 0; fi
+  # Otherwise each submodule has its own setting. The repository's configuration wins over .gitmodules.
+  local names="config --name-only --get-regexp '^submodule\\..*\\.update$'" strategies
+  strategies="{ git $names; git ${names/config/config -f .gitmodules}; } 2>/dev/null | while IFS= read -r key; do
+    case \"\$(git config \"\$key\" || git config -f .gitmodules \"\$key\")\" in merge | rebase | !*) echo \"\$key\" ;; esac; done"
+  [ -n "$(query_git "${prefix[@]}" -c "alias.kiroshi-strategies=!$strategies" kiroshi-strategies 2>/dev/null)" ] && return
+  # With --recursive, submodules inside submodules count too.
+  has --recursive && [ -n "$(query_git "${prefix[@]}" submodule --quiet foreach --recursive "$strategies" 2>/dev/null)" ]
+}
+
 action=${positionals[0]:-}
 stops='--ab.*|--quit'
 is_write() {
@@ -264,7 +277,7 @@ is_write() {
   if has -h --help; then return 1; fi
   # A status format makes `commit` a dry run, whatever --no-dry-run says.
   if [ "$sub" = commit ]; then
-    if is_on '-z|--nu.*' '--no-nu.*' || is_on '--(sh|por|lo).*' '--no-(sh|por|lo).*'; then return 1; fi
+    if is_on '-z|--nu.*' '--no-nu.*' || is_on '--(sh|por|l).*' '--no-(sh|por|l).*'; then return 1; fi
   fi
   case "$sub $action" in
     # `-n` means --dry-run here, but --no-verify for commit and --no-stat for pull.
@@ -273,18 +286,18 @@ is_write() {
   esac
   case "$sub" in
     push | send-pack | commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
-    merge) ! is_on "$stops" && ! is_on --no-commit --commit && ! is_on '--sq.*' '--no-sq.*' ;;
+    merge) ! is_on "$stops" && ! is_on '--no-comm.*' '--comm.*' && ! is_on '--sq.*' '--no-sq.*' ;;
     # `pull --no-commit` still commits when the branch is configured to rebase.
     pull) return 0 ;;
     rebase | am) ! is_on "$stops|--ed.*|--sh.*" ;;
-    cherry-pick | revert) ! is_on "$stops" && ! is_on '-n|--no-commit' --commit ;;
+    cherry-pick | revert) ! is_on "$stops" && ! is_on '-n|--no-comm.*' '--comm.*' ;;
     # Git reads a stash subcommand only from the first word. `git stash -m list` makes a stash.
     stash) case "${words[1]:-}" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
     notes)
       case "$action" in '' | list | show | get-ref) return 1 ;; esac
       ! is_on "$stops"
       ;;
-    submodule) has --merge --rebase ;;
+    submodule) [ "$action" = update ] && submodule_update_commits ;;
     replace) has -e --edit -g --graft --convert-graft-file ;;
     hash-object) has -w && [ "$object_type" = commit ] ;;
     *) return 1 ;;
@@ -312,8 +325,9 @@ if [ "$sub" = for-each-repo ]; then
   i=1
   while :; do
     case "${words[i]:-}" in
-      --config) i=$((i + 2)) ;;
-      --config=* | --keep-going) i=$((i + 1)) ;;
+      # Git also takes these options shortened, and with `no-`.
+      --c*=* | --k* | --no-c* | --no-k*) i=$((i + 1)) ;;
+      --c*) i=$((i + 2)) ;;
       --) i=$((i + 1)) && break ;;
       -h | --help) i=${#words[@]} ;;
       *) break ;;

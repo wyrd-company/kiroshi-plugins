@@ -226,6 +226,7 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["commit-tree", "HEAD^{tree}", "-m", "x"],
     ["merge", "topic"],
     ["merge", "--no-commit", "--commit", "topic"],
+    ["merge", "--no-commit", "--comm", "topic"],
     ["pull"],
     ["pull", "--no-commit"],
     ["pull", "-n"],
@@ -249,6 +250,7 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["stash", "create", "-h"],
     ["pull", "--negotiation-tip", "--dry-run"],
     ["rebase", "--trailer", "--abort", "main"],
+    ["commit", "--post-rewrite", "--allow-empty", "-m", "x"],
     ["commit", "--short", "--no-short", "--allow-empty", "-m", "x"],
     ["merge", "--squash", "--no-squash", "topic"],
     ["notes", "add", "-m", "list"],
@@ -291,7 +293,7 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["push", "-n", "origin"],
     ["merge", "--abort"],
     ["merge", "--squash", "topic"],
-    ...["--short", "--porcelain", "--long", "-z", "--null", "--por"].map((format) => ["commit", format, "--no-dry-run", "--allow-empty", "-m", "x"]),
+    ...["--short", "--porcelain", "--long", "-z", "--null", "--por", "--l"].map((format) => ["commit", format, "--no-dry-run", "--allow-empty", "-m", "x"]),
     ["am", "--show-current-patch"],
     ["am", "--show-current-patch=diff"],
     ["rebase", "--show-current-patch"],
@@ -341,6 +343,12 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
 
   for (const args of [["for-each-repo", "-h"], ["submodule", "foreach", "-h"]]) assert.match(run(args).stdout + run(args).stderr, /^usage: /u);
 
+  for (const options of [["--no-keep-going", "--conf=maintained.repo"], ["--kee", "--conf", "maintained.repo"]]) {
+    git("for-each-repo", ...options, "commit", "--allow-empty", "-m", "shortened");
+    assert.equal(who(), `${ana} | ${ana}`);
+    real("reset", "-q", "--hard", "HEAD~1");
+  }
+
   const library = join(home, "library");
   execFileSync(join(REAL_GIT_DIR, "git"), ["clone", "-q", repo, library], { env: { HOME: home } });
   real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
@@ -363,6 +371,50 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
   const loop = run(["loop"]);
   assert.notEqual(loop.status, 0);
   assert.match(loop.stderr, /too many nested git calls/u);
+});
+
+test("a submodule update needs an identity when it merges or rebases", (t) => {
+  const { git, home, real, repo, run, state } = setUp(t);
+  const library = join(home, "library");
+  const inner = (...args) => execFileSync(join(REAL_GIT_DIR, "git"), ["-C", join(repo, "library"), "-c", "user.name=Host", "-c", "user.email=host@example.com", ...args], { encoding: "utf8" }).trim();
+  const upstream = (...args) => execFileSync(join(REAL_GIT_DIR, "git"), ["-c", "user.name=Host", "-c", "user.email=host@example.com", ...args], { encoding: "utf8" });
+  upstream("init", "-q", "-b", "main", library);
+  upstream("-C", library, "commit", "--allow-empty", "-qm", "base");
+  real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
+  inner("commit", "--allow-empty", "-qm", "upstream");
+  inner("branch", "upstream");
+  real("add", "library");
+  real("commit", "-qm", "library");
+  inner("reset", "-q", "--hard", "HEAD~1");
+  inner("commit", "--allow-empty", "-qm", "local");
+  const local = inner("rev-parse", "HEAD");
+
+  const update = (...args) => run(["submodule", "update", ...args], { KIROSHI_GIT_IDENTITY_STATE_DIR: join(state, "none") });
+  const refused = (...args) => assert.match(update(...args).stderr, /needs a Git identity/u, args.join(" "));
+  const allowed = (...args) => {
+    const { status, stderr } = update(...args);
+    assert.equal(status, 0, `${args.join(" ")}\n${stderr}`);
+    inner("reset", "-q", "--hard", local);
+  };
+  for (const option of ["-m", "--merge", "-r", "--rebase"]) refused(option);
+  allowed("--merge", "--checkout");
+  allowed();
+  for (const strategy of ["merge", "rebase", "!git merge"]) {
+    real("config", "submodule.library.update", strategy);
+    refused();
+    refused("--recursive");
+    allowed("--checkout");
+  }
+  real("config", "--unset", "submodule.library.update");
+  real("config", "-f", ".gitmodules", "submodule.library.update", "merge");
+  refused();
+  real("config", "submodule.library.update", "checkout");
+  allowed();
+  real("config", "submodule.library.update", "merge");
+
+  git("submodule", "update");
+  assert.equal(inner("log", "-1", "--format=%P").split(" ").length, 2);
+  assert.equal(inner("log", "-1", "--format=%an <%ae> | %cn <%ce>"), `${signature("ana@example.com")} | ${signature("ana@example.com")}`);
 });
 
 test("an unregistered thread cannot commit through an alias", (t) => {
