@@ -107,7 +107,7 @@ Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities
 
 The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
 
-The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, use an override for the host. Azure DevOps works by owner, over SSH and HTTPS.
+The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, use an override for the host. Azure DevOps works by owner over SSH and with `https://dev.azure.com/acme/...` addresses. The older `https://acme.visualstudio.com/...` ones need an override for the whole host, `acme.visualstudio.com`.
 
 ## Choose when threads get an identity
 
