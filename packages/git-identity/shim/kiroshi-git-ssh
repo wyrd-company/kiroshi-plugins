@@ -36,7 +36,7 @@ while IFS= read -r setting; do
       variable=${setting#* }
       # Since version 8.7, OpenSSH reads two backslashes as one.
       case "$variable" in
-        *\\*) if ssh -F none -o 'SetEnv a="\\"' -G x </dev/null | grep -qix 'setenv a=\\'; then variable=${variable//\\/\\\\}; fi ;;
+        *\\*) if ssh -F none -o 'SetEnv a="\\"' -G x </dev/null | grep -Eiq '^setenv a=[\]$'; then variable=${variable//\\/\\\\}; fi ;;
       esac
       environment+=" \"${variable//\"/\\\"}\""
       ;;
