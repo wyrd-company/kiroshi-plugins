@@ -147,6 +147,32 @@ test("replayed commits keep their author, and a revert is newly authored", (t) =
   assert.equal(who(), `${ana} | ${ana}`);
 });
 
+test("a commit that a rebase starts in another repository gets that repository's address", (t) => {
+  const { env, git, home, real, repo, who } = setUp(t);
+  const other = join(home, "other");
+  const inOther = (...args) => execFileSync(join(REAL_GIT_DIR, "git"), ["-C", other, ...args], { env: { ...env, T3CODE_THREAD_ID: "" }, encoding: "utf8" }).trim();
+  execFileSync(join(REAL_GIT_DIR, "git"), ["init", "-q", other], { env });
+  inOther("remote", "add", "origin", "git@github.com:acme/other.git");
+  real("remote", "add", "origin", "git@github.com:someone/app.git");
+  real("remote", "add", "fork", "https://git.example.org/team/app.git");
+  for (const name of ["base", "topic"]) {
+    writeFileSync(join(repo, "file"), name);
+    real("add", "file");
+    real("commit", "-qm", name, "--author=Cam <cam@example.com>");
+  }
+  real("config", "branch.main.pushRemote", "fork");
+
+  for (const backend of ["--merge", "--apply", "--rebase-merges"]) {
+    git("rebase", backend, "--force-rebase", "HEAD~1");
+    assert.equal(who(), `Cam <cam@example.com> | ${signature("ana@org.example")}`, backend);
+  }
+  // To reword a commit, the rebase runs `git commit` itself.
+  git("-c", "core.editor=true", "-c", "sequence.editor=sed -i.bak -e 's/^pick/reword/'", "rebase", "-i", "--force-rebase", "--exec", `git -C '${other}' commit -q --allow-empty -m nested`, "HEAD~1");
+  assert.equal(who(), `Cam <cam@example.com> | ${signature("ana@org.example")}`);
+  const acme = signature("ana@acme.example");
+  assert.equal(inOther("log", "-1", "--format=%an <%ae> | %cn <%ce>"), `${acme} | ${acme}`);
+});
+
 test("pushes offer only the thread's key and use the address of the named remote", (t) => {
   const { home, real, run, state } = setUp(t);
   const bin = join(home, "bin");
