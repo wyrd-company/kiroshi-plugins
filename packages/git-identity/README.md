@@ -60,8 +60,15 @@ Set `PATH` where the T3 Code server gets its environment, such as its service un
 
 By default the Agent and the threads share one account and one folder, `~/.local/state/kiroshi-git-identity`, that only this account can read. If the Agent runs in a container or under a service account:
 
-1. Mount one folder at the same path for both, and set `KIROSHI_GIT_IDENTITY_STATE_DIR` to that path for both.
-2. Give both accounts a common group that owns the folder, and set `KIROSHI_GIT_IDENTITY_GROUP_READABLE=1` for the Agent. If the group is not the Agent's primary group, set the folder's set-group-ID bit (`chmod g+s`), so new files get the right group.
+1. Create a group and put both accounts in it. For an Agent in a Docker container, that is `--group-add <group ID>`.
+2. Create a folder that the Agent's account owns, with that group and mode `2750`. The Agent can then write there, threads can only read, and new files keep the group. For an Agent with user ID `10001`, as in the Kiroshi container image:
+
+   ```sh
+   sudo install -d -o 10001 -g <group> -m 2750 /srv/kiroshi-git-identity
+   ```
+
+3. Mount the folder at the same path for both, and set `KIROSHI_GIT_IDENTITY_STATE_DIR` to that path for both.
+4. Set `KIROSHI_GIT_IDENTITY_GROUP_READABLE=1` for the Agent. Without it, the Agent closes the folder to the group.
 
 ## Provide the identities
 
@@ -110,6 +117,8 @@ The email follows the remote that a push would go to, not always `origin`.
 
 A server cannot tell whose new thread it is. Allow `on-thread-created` only on a server that one person uses, by setting `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER=1` for its Agent. Remove that setting before you pair anyone else with the server, or a new thread can get the wrong person's identity. `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` does not prevent that, because two people's own catalogs can use the same ID.
 
+If you set `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY`, `on-thread-created` works only for that identity. While you have another one selected, new threads on that server get none, not even when you open them. Choose **Use my identity** in the thread, or switch to `on-thread-open`.
+
 A thread keeps the identity it has. **Switch to mine** in its details card changes it, and **Use my identity** also picks up changes made to your identity in the catalog.
 
 ### Threads that agents start
@@ -130,7 +139,7 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
 | `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it. |
 | `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
-| `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity ID that may be bound that way. |
+| `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity ID that may be bound that way. Threads of a user who selected another one [stay without an identity](#choose-when-threads-get-an-identity). |
 | `KIROSHI_REAL_GIT` | Threads | Full path of the real `git`. Default: the next one on `PATH`. |
 
 The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
