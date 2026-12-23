@@ -416,6 +416,8 @@ fi
 in_repo() { query_git "${prefix[@]}" "$@" 2>/dev/null; }
 
 remote_url() { # prints the URL that a remote name or a literal URL stands for
+  # `.` is this repository, as for a branch that tracks another local branch. Its commits leave through the
+  # next remote in line, and Git's default settings refuse a plain push from it.
   [ -n "$1" ] && [ "$1" != . ] || return 1
   in_repo remote get-url --push "$1" || in_repo remote get-url "$1" && return
   case "$1" in *:* | */*) printf '%s\n' "$1" ;; *) return 1 ;; esac
@@ -489,6 +491,8 @@ elif [ ${#override_keys[@]} -gt 0 ] && url=$(target_url); then
   elif [[ $url =~ ^([^/:]+):(.*)$ ]]; then
     host=${BASH_REMATCH[1]##*@} path=${BASH_REMATCH[2]#/}
   fi
+  # Azure DevOps puts a protocol version before the owner in its SSH URLs.
+  case "$host" in ssh.dev.azure.com | vs-ssh.visualstudio.com) path=${path#v3/} ;; esac
   # A repository at the root of its host has no owner.
   owner=''
   case "$path" in */*) owner=${path%%/*} ;; esac

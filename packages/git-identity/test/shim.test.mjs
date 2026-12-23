@@ -75,6 +75,18 @@ test("the address follows the remote a push would go to", (t) => {
   real("config", "branch.main.pushRemote", "only");
   real("tag", "main");
   assert.equal(commitEmail(), "ana@org.example");
+
+  // Azure DevOps names a protocol version before the owner.
+  for (const url of ["git@ssh.dev.azure.com:v3/acme/project/app", "ssh://git@ssh.dev.azure.com/v3/Acme/project/app", "team@vs-ssh.visualstudio.com:v3/acme/project/app", "https://acme@dev.azure.com/acme/project/_git/app"]) {
+    real("remote", "set-url", "only", url);
+    assert.equal(commitEmail(), "ana@acme.example", url);
+  }
+
+  // A branch that tracks a local one has this repository as its remote, and is published through another.
+  real("config", "--unset", "remote.pushDefault");
+  real("switch", "-q", "--track=direct", "-c", "topic", "refs/heads/main");
+  assert.equal(real("config", "branch.topic.remote"), ".");
+  assert.equal(commitEmail(), "ana@acme.example");
 });
 
 test("a rebase uses the address of the branch it rebases", (t) => {
