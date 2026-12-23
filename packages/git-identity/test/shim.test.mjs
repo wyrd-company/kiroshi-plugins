@@ -582,6 +582,7 @@ test("a record the shim cannot use stops the command instead of falling back", (
     ...lines.map((_, count) => lines.slice(0, count).join("\n")),
     good.replace(/("sshPublicKeyPath": ".*)",/u, "$1"),
     good.replace('"sshPublicKeyPath": "', '"sshPublicKeyPath": 1, "'),
+    ...['"sshPublicKeyPath": "",', '"sshPublicKeyPath": null,', '"sshPublicKeyPath": 1,', '"sshPublicKeyPath": {\n    "path": "x"\n  },', '"sshPublicKeyFile": "x",'].map((member) => good.replace(/"sshPublicKeyPath": .*,/u, member)),
   ];
   for (const bad of damaged) {
     writeFileSync(file, bad);
