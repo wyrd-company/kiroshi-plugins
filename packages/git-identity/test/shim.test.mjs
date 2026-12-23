@@ -76,14 +76,14 @@ test("the address follows the remote a push would go to", (t) => {
   real("tag", "main");
   assert.equal(commitEmail(), "ana@org.example");
 
-  // Azure DevOps names a protocol version before the owner.
-  for (const url of ["git@ssh.dev.azure.com:v3/acme/project/app", "ssh://git@ssh.dev.azure.com/v3/Acme/project/app", "team@vs-ssh.visualstudio.com:v3/acme/project/app", "https://acme@dev.azure.com/acme/project/_git/app"]) {
+  // Azure DevOps names a protocol version before the owner, or the owner in the host.
+  for (const url of ["git@ssh.dev.azure.com:v3/acme/project/app", "ssh://git@ssh.dev.azure.com/v3/Acme/project/app", "team@vs-ssh.visualstudio.com:v3/acme/project/app", "https://acme@dev.azure.com/acme/project/_git/app", "https://acme.visualstudio.com/project/_git/app", "https://Acme.visualstudio.com/DefaultCollection/project/_git/app"]) {
     real("remote", "set-url", "only", url);
     assert.equal(commitEmail(), "ana@acme.example", url);
   }
 
-  // The older addresses have the organization in the host, and the project first in the path.
-  real("remote", "set-url", "only", "https://acme.visualstudio.com/project/_git/app");
+  // A project there is not an owner, even when it is called like one.
+  real("remote", "set-url", "only", "https://other.visualstudio.com/acme/_git/app");
   assert.equal(commitEmail(), "ana@example.com");
 
   // A branch that tracks a local one has this repository as its remote, and is published through another.
