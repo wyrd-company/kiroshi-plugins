@@ -440,14 +440,11 @@ fi
 
 # --- Run it ------------------------------------------------------------------------------------------
 
-# Configuration in the repository, such as author.email, would otherwise win over user.email.
-identity=(-c "user.name=$name" -c "user.email=$email" -c "committer.name=$name" -c "committer.email=$email")
-case "$sub" in
-  # Commands that replay commits keep each commit's own author, so they are not in this list.
-  commit | commit-tree | merge | pull | revert | stash | notes | hash-object | fast-import)
-    identity+=(-c "author.name=$name" -c "author.email=$email")
-    ;;
-esac
+# Configuration in the repository, such as author.email, would otherwise win over user.email. Commands that
+# replay commits keep each commit's own author, and use these only for new commits, such as those of
+# `rebase --exec`.
+identity=()
+for role in user author committer; do identity+=(-c "$role.name=$name" -c "$role.email=$email"); done
 export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH
 if [ -n "$ssh_key" ]; then

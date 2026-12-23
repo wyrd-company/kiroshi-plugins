@@ -138,6 +138,10 @@ test("replayed commits keep their author, and a revert is newly authored", (t) =
   writeFileSync(patch, real("format-patch", "-1", "--stdout", "topic") + "\n");
   git("am", patch);
   assert.equal(who(), `${host} | ${ana}`);
+
+  // A command that a rebase runs can author a commit.
+  git("rebase", "--force-rebase", "--exec", "git commit --amend --no-edit --reset-author", "HEAD~1");
+  assert.equal(who(), `${ana} | ${ana}`);
 });
 
 test("pushes offer only the thread's key and use the address of the named remote", (t) => {
