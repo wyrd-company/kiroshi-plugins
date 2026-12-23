@@ -21,16 +21,21 @@ while IFS= read -r setting; do
     identityfile\ *) keys=$((keys + 1)) ;;
     host\ *) ;; # Newer versions print the argument itself, which is not a setting.
     localforward\ * | remoteforward\ * | dynamicforward\ *) ;; # Git uses none, and they do not all read back.
+    escapechar\ * | obscurekeystroketiming\ *) ;; # Nor are these, which only matter to someone typing.
+    versionaddendum\ | proxyjump\ none) ;; # Both mean that there is none.
     # `ssh -G` leaves out the quotes that a value with spaces needs.
     globalknownhostsfile\ * | userknownhostsfile\ *)
       files=${setting#* }
       for start in / '~' '%d/' "\${"; do files=${files// "$start"/'" "'"$start"}; done
       resolved+=(-o "${setting%% *} \"$files\"")
       ;;
-    certificatefile\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
+    certificatefile\ * | forwardagent\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
       resolved+=(-o "${setting%% *} \"${setting#* }\"")
       ;;
-    setenv\ *) environment+=" \"${setting#* }\"" ;; # Only the first SetEnv counts, so give them all at once.
+    setenv\ *) # Only the first SetEnv counts, so give them all at once.
+      variable=${setting#* }
+      environment+=" \"${variable//\"/\\\"}\""
+      ;;
     proxyjump\ *)
       # The jump hosts keep the server's own configuration, which `-F none` would take from them.
       hops=${setting#* }

@@ -174,6 +174,11 @@ Host *
   IdentityAgent "${home}/an agent"
   RevokedHostKeys "${home}/revoked keys"
   SetEnv "A=1 2" B=3
+  EscapeChar ^B
+  ForwardAgent "${home}/a socket"
+  IgnoreUnknown ObscureKeystrokeTiming,VersionAddendum
+  ObscureKeystrokeTiming interval:40
+  VersionAddendum none
   SendEnv LANG LC_*
   LocalForward 8080 [::1]:80
   RemoteForward 9000
@@ -183,7 +188,7 @@ Host *
   );
   push("git@code:acme/app.git", "main");
   assertOnlyThreadKey();
-  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|identityagent|preferredauthentications|pkcs11provider|control\w+|proxy\w+|(?:local|remote)forward) /u.test(line));
+  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|identityagent|preferredauthentications|pkcs11provider|control\w+|escapechar|obscurekeystroketiming|versionaddendum|proxy\w+|(?:local|remote)forward) /u.test(line));
   const configured = execFileSync(ssh, ["-F", path("ssh_config"), "-G", "git@code"], { encoding: "utf8" });
   assert.deepEqual(settings(readFileSync(path("connection"), "utf8")), settings(configured));
   // `ssh -G` shows the same text whether or not these are quoted, so look at what the helper passed.
