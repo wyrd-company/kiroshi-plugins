@@ -94,10 +94,12 @@ split_alias() {
 }
 
 find_alias() { # sets alias_value, or fails when $1 is not an alias
-  local record key found=1
+  local record key name found=1
+  # Git ignores case in `alias.<name>`, and prints it in lowercase, but not in `alias.<name>.command`.
+  name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r -d '' record; do
     key=${record%%$'\n'*}
-    if [ "$key" = "alias.$1" ] || [ "$key" = "alias.$1.command" ]; then
+    if [ "$key" = "alias.$name" ] || [ "$key" = "alias.$1.command" ]; then
       alias_value=${record#*$'\n'}
       found=0
     fi
@@ -116,7 +118,11 @@ seen=' '
 while [ ${#words[@]} -gt 0 ]; do
   sub=${words[0]}
   case "$builtins" in *$'\n'"$sub"$'\n'*) break ;; esac
-  find_alias "$sub" || break
+  if ! find_alias "$sub"; then
+    # Git can be set to run its best guess for a mistyped command, which could be a commit.
+    prefix+=(-c help.autocorrect=0)
+    break
+  fi
   case "$seen" in *" $sub "*) die "alias '$sub' calls itself." ;; esac
   seen+="$sub "
   if [ "${alias_value:0:1}" = '!' ]; then

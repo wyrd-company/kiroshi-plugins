@@ -126,6 +126,7 @@ The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
 | `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
 | Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread. Check `command -v git`. |
-| `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. |
+| Commits by `git subtree` or another add-on command use the server's own Git configuration | Git starts add-on commands in a way that goes around the shim. Only Git's own commands and aliases are covered so far ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/6)). |
+| `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. Git uses the agent in the thread's `SSH_AUTH_SOCK`, not an `IdentityAgent` from the server's SSH configuration. |
 | `cannot read this thread's SSH public key` on a push or pull | The key file is missing from the state folder, or this account cannot read it. Choose **Use my identity** in the thread details card to write it again, or share the folder, as [above](#when-the-agent-runs-under-another-account). |
 | `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |

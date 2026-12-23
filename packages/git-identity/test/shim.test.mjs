@@ -147,6 +147,7 @@ exit 1
     assert.deepEqual(connection("identitiesonly"), ["yes"]);
     assert.deepEqual(connection("preferredauthentications"), ["publickey"]);
     assert.deepEqual(connection("controlpath"), []);
+    assert.deepEqual(connection("identityagent"), ["SSH_AUTH_SOCK"]);
   };
   assert.equal(push("origin", "main"), "ana@example.com");
   assertOnlyThreadKey();
@@ -182,7 +183,7 @@ Host *
   );
   push("git@code:acme/app.git", "main");
   assertOnlyThreadKey();
-  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|preferredauthentications|pkcs11provider|control\w+|proxy\w+|(?:local|remote)forward) /u.test(line));
+  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|identityagent|preferredauthentications|pkcs11provider|control\w+|proxy\w+|(?:local|remote)forward) /u.test(line));
   const configured = execFileSync(ssh, ["-F", path("ssh_config"), "-G", "git@code"], { encoding: "utf8" });
   assert.deepEqual(settings(readFileSync(path("connection"), "utf8")), settings(configured));
   // `ssh -G` shows the same text whether or not these are quoted, so look at what the helper passed.
@@ -317,6 +318,13 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
   git("submodule", "foreach", "--quiet", "git commit --allow-empty -m 'in a submodule'");
   assert.equal(execFileSync(join(REAL_GIT_DIR, "git"), ["-C", join(repo, "library"), "log", "-1", "--format=%an <%ae>|%s"], { encoding: "utf8" }).trim(), `${ana}|in a submodule`);
 
+  // Git ignores the case of an alias.
+  real("config", "alias.commitAll", "commit --allow-empty -m mixed");
+  for (const name of ["commitAll", "COMMITALL", "commitall"]) {
+    git(name);
+    assert.equal(who(), `${ana} | ${ana}`, name);
+  }
+
   real("config", "alias.loop", "!git loop");
   const loop = run(["loop"]);
   assert.notEqual(loop.status, 0);
@@ -327,7 +335,11 @@ test("an unregistered thread cannot commit through an alias", (t) => {
   const { real, run } = setUp(t, { identity: null });
   real("config", "alias.ci", "commit --allow-empty");
   real("config", "alias.sh", "!git commit --allow-empty -m x");
-  for (const args of [["ci", "-m", "x"], ["sh"]]) assert.match(run(args).stderr, /needs a Git identity/u);
+  for (const args of [["ci", "-m", "x"], ["CI", "-m", "x"], ["sh"], ["Sh"]]) assert.match(run(args).stderr, /needs a Git identity/u);
+  // Git would correct this to `commit`, and run it.
+  real("config", "help.autocorrect", "immediate");
+  assert.match(run(["comit", "--allow-empty", "-m", "x"]).stderr, /not a git command/u);
+  assert.throws(() => real("rev-parse", "--verify", "-q", "HEAD"));
 });
 
 test("a record the shim cannot use stops the command instead of falling back", (t) => {
