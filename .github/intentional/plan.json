@@ -1,0 +1,21 @@
+{
+  "targets": {
+    "npm": {
+      "kind": "npm",
+      "release_unit": "git-identity",
+      "follows": [],
+      "consumer_path": {
+        "packages": [
+          "@wyrd-company/kiroshi-plugin-git-identity"
+        ],
+        "registry": "https://registry.npmjs.org"
+      }
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:npm": "smoke.yml",
+    "published:npm": "publish-npm.yml"
+  }
+}

@@ -2,6 +2,8 @@
 # line, and editors wrap it for the reader. `rumdl fmt` joins wrapped lines.
 [global]
 enable = ["MD013"]
+# Changelogs written by the release tooling.
+exclude = ["packages/*/CHANGELOG.md"]
 
 [MD013]
 line-length = 0

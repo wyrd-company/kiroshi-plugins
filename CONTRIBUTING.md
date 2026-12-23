@@ -19,6 +19,12 @@ pnpm install --frozen-lockfile
 
 Create a branch from `main` and write commit messages in [Conventional Commits](https://www.conventionalcommits.org/) format. Keep prose unwrapped across Markdown and YAML files (one paragraph, list item, or YAML string per line), and run `task format` when editing documentation or configuration. Open a pull request against `main` describing what changed, linking any related issue, and summarizing how it was verified.
 
+A change that users of a plugin will notice also needs a change intent, which holds its changelog text. Write it with the [Intentional CLI](https://github.com/wyrd-company/intentional-cli), naming the package's release unit from [.intentional/config.yml](.intentional/config.yml), and commit it with the change:
+
+```sh
+intentional add --release-unit git-identity:minor --message "Describe what users can now do."
+```
+
 ## Checking a change
 
 Run `task check` before pushing to run the same checks as pull request CI. Use `task lint` for fast formatting and lint checks, `task test` for repository and package tests, `task build` for package builds, or `task audit` to check dependencies for known vulnerabilities. To run a single Node.js test file directly, pass it to `node --test`.
@@ -26,3 +32,7 @@ Run `task check` before pushing to run the same checks as pull request CI. Use `
 ```sh
 task check
 ```
+
+## Releasing
+
+Each push to `main` that passes the checks and carries change intents starts a release: the [Version workflow](.github/workflows/version.yml) commits the new versions and changelogs and tags them, and the [Release workflow](.github/workflows/release.yml) builds, tests and publishes to npm after a maintainer approves the `production` environment. [Intentional Release](https://intentional.foo/docs/release/release-chain/) writes these workflows, so change them by updating its template and not by hand.
