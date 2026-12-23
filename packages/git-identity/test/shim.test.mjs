@@ -170,10 +170,9 @@ Host *
   HostKeyAlias alias.example
   UserKnownHostsFile "${home}/known hosts" ~/.ssh/known_hosts2 "%d/more hosts"
   GlobalKnownHostsFile "/etc/ssh/all hosts"
-  CertificateFile "${home}/a certificate"
   IdentityAgent "${home}/an agent"
   RevokedHostKeys "${home}/revoked keys"
-  SetEnv "A=1 2" B=3
+  SetEnv "A=1 2" B=3 "C=\\\\" "D=say \\"hi\\""
   EscapeChar ^B
   ForwardAgent "${home}/a socket"
   IgnoreUnknown ObscureKeystrokeTiming,VersionAddendum
@@ -195,6 +194,14 @@ Host *
   assert.match(readFileSync(path("arguments"), "utf8"), /^userknownhostsfile "[^"]+\/known hosts" "[^"]+\/known_hosts2" "[^"]+\/more hosts"$/mu);
   assert.deepEqual([connection("hostname"), connection("port"), connection("user"), connection("hostkeyalias")], [["git.example.org"], ["2222"], ["git"], ["alias.example"]]);
   assert.deepEqual(connection("proxycommand"), ["ssh -W '[%h]:%p' -J 'first@one.example' 'ssh://second@two.example:2200'"]);
+
+  // OpenSSH offers a configured certificate too, whether or not the server also has keys for the host.
+  for (const key of ["", `IdentityFile ${home}/other\n`]) {
+    writeFileSync(path("ssh_config"), `${key}CertificateFile "${home}/a certificate"\nPort 2222\n`);
+    push("git@code:acme/app.git", "main");
+    assertOnlyThreadKey();
+    assert.deepEqual([connection("certificatefile"), connection("port")], [[], ["2222"]]);
+  }
 
   // Without the thread's key file, OpenSSH would go on with the server's keys, or with its default ones.
   const [key] = connection("identityfile");

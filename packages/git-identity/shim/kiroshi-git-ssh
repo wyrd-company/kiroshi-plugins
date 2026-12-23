@@ -13,12 +13,12 @@ only+=(-o PreferredAuthentications=publickey -o ControlPath=none)
 shift
 settings=$(ssh "${only[@]}" -G "$@" </dev/null) || exit
 
-# OpenSSH offers every IdentityFile in the server's configuration as well as `-i`, and no option turns
-# that off. When there are any, connect with the settings it resolved for this host, without those keys.
+# OpenSSH offers every IdentityFile and CertificateFile in the server's configuration as well as `-i`, and
+# no option turns that off. When there are any, connect with the settings it resolved for this host, without them.
 resolved=() keys=0 environment=''
 while IFS= read -r setting; do
   case "$setting" in
-    identityfile\ *) keys=$((keys + 1)) ;;
+    identityfile\ * | certificatefile\ *) keys=$((keys + 1)) ;;
     host\ *) ;; # Newer versions print the argument itself, which is not a setting.
     localforward\ * | remoteforward\ * | dynamicforward\ *) ;; # Git uses none, and they do not all read back.
     escapechar\ * | obscurekeystroketiming\ *) ;; # Nor are these, which only matter to someone typing.
@@ -29,11 +29,13 @@ while IFS= read -r setting; do
       for start in / '~' '%d/' "\${"; do files=${files// "$start"/'" "'"$start"}; done
       resolved+=(-o "${setting%% *} \"$files\"")
       ;;
-    certificatefile\ * | forwardagent\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
+    forwardagent\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
       resolved+=(-o "${setting%% *} \"${setting#* }\"")
       ;;
     setenv\ *) # Only the first SetEnv counts, so give them all at once.
       variable=${setting#* }
+      # Old versions read a doubled backslash as two, so double them only where newer ones would drop one.
+      case "$variable" in *\\ | *\\[\\\"]*) variable=${variable//\\/\\\\} ;; esac
       environment+=" \"${variable//\"/\\\"}\""
       ;;
     proxyjump\ *)
