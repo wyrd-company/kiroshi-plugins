@@ -268,6 +268,11 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["merge", "--no-commit", "--comm", "topic"],
     ["pull"],
     ["pull", "--no-commit"],
+    ["pull", "--no-rebase"],
+    ["pull", "--no-commit", "--no-rebase", "--rebase"],
+    ["pull", "--no-commit", "--no-rebase", "-r"],
+    ["pull", "--no-commit", "--rebase=false", "--rebase=merges"],
+    ["pull", "--no-rebase", "--no-commit", "--commit"],
     ["pull", "-n"],
     ["pull", "--dry-run", "--no-dry-run"],
     ["push", "-n", "--no-dry-run", "origin"],
@@ -320,6 +325,8 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["commit", "-h"],
     ["pull", "--dry-run"],
     ["pull", "--no-dry-run", "--dry-run"],
+    ["pull", "--no-rebase", "--no-commit"],
+    ["pull", "--rebase", "--rebase=false", "--squash"],
     ["commit", "--no-dry-run", "--dry-run", "--allow-empty"],
     ["push", "--no-dry-run", "-n", "origin"],
     ["merge", "--commit", "--no-commit", "topic"],
@@ -355,6 +362,30 @@ test("without an identity, writes stop and everything else runs", (t) => {
   assert.equal(run(["commit", "--allow-empty", "-m", "x"], { T3CODE_THREAD_ID: "" }).status, 0);
   assert.equal(real("log", "-1", "--format=%an <%ae>"), "Host Account <host@example.com>");
   assert.equal(env.T3CODE_THREAD_ID, THREAD);
+});
+
+test("a merge can be previewed without an identity", (t) => {
+  const { real, repo, run } = setUp(t, { identity: null });
+  const change = (file, text) => {
+    writeFileSync(join(repo, file), text);
+    real("add", file);
+  };
+  change("file", "base");
+  real("commit", "-qm", "base");
+  real("branch", "topic");
+  real("commit", "-q", "--allow-empty", "-m", "ours");
+  real("switch", "-q", "topic");
+  change("new", "theirs");
+  real("commit", "-qm", "theirs");
+  real("switch", "-q", "main");
+  const head = real("rev-parse", "HEAD");
+
+  for (const command of [["merge", "--no-commit", "topic"], ["pull", "--no-rebase", "--no-commit", ".", "topic"]]) {
+    const { status, stderr } = run(command);
+    assert.equal(status, 0, stderr);
+    assert.equal(real("rev-parse", "HEAD", "MERGE_HEAD"), `${head}\n${real("rev-parse", "topic")}`);
+    real("merge", "--abort");
+  }
 });
 
 test("aliases and repository iterators cannot go around the shim", (t) => {

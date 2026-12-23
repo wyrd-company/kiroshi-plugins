@@ -156,7 +156,7 @@ case "$sub" in
     long_values='message file strategy strategy-option cleanup into-name'
     ;;
   pull)
-    short_values=sXjo short_optional=S
+    short_values=sXjo short_optional=Sr
     long_values='strategy strategy-option jobs server-option upload-pack depth deepen shallow-since shallow-exclude refmap filter negotiation-tip negotiation-include negotiation-restrict'
     ;;
   rebase)
@@ -208,7 +208,10 @@ parse_words() {
               ;;
           esac
         fi
-        case "$name" in --repo | --remote) repo_option=$value ;; esac
+        case "$sub $name=$value" in
+          *' --repo='* | *' --remote='*) repo_option=$value ;;
+          'pull --rebase=false') options+='--no-rebase ' ;;
+        esac
         ;;
       -?*)
         cluster=${word:1}
@@ -254,6 +257,7 @@ is_on() { # whether the last option that matches either pattern matches $1, whic
 
 action=${positionals[0]:-}
 stops='--ab.*|--quit'
+makes_merge_commit() { ! is_on '--no-comm.*' '--comm.*' && ! is_on '--sq.*' '--no-sq.*'; }
 is_write() {
   # Every word after `stash create` is its message.
   if [ "$sub ${words[1]:-}" = 'stash create' ]; then return 0; fi
@@ -269,9 +273,9 @@ is_write() {
   esac
   case "$sub" in
     push | send-pack | commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
-    merge) ! is_on "$stops" && ! is_on '--no-comm.*' '--comm.*' && ! is_on '--sq.*' '--no-sq.*' ;;
+    merge) ! is_on "$stops" && makes_merge_commit ;;
     # `pull --no-commit` still commits when the branch is configured to rebase.
-    pull) return 0 ;;
+    pull) ! is_on '--no-reb.*' '-r|--reb.*' || makes_merge_commit ;;
     rebase | am) ! is_on "$stops|--ed.*|--sh.*" ;;
     cherry-pick | revert) ! is_on "$stops" && ! is_on '-n|--no-comm.*' '--comm.*' ;;
     # Git reads a stash subcommand only from the first word. `git stash -m list` makes a stash.
