@@ -1,29 +1,28 @@
 $schema: https://refinery.systems/ontology/decision-record
 title: Materialize resolved thread identities to a local host store for the git shim
-relationships:
-  related-to:
-    - git-identity
 description: >-
-  The Git Identity plugin resolves a user's identity on the Kiroshi Controller and makes it available to the standalone `git` shim running on a paired T3 Code server host for each `$T3CODE_THREAD_ID`. The Agent and the `git` shim need a delivery boundary that fits Kiroshi `0.2.0` while keeping `git` invocations fast and reliable.
+  The [Git Identity technical design](../technical-designs/git-identity.yml) resolves a user's identity on the Kiroshi Controller and makes it available to the standalone `git` shim running on a paired T3 Code server host for each `$T3CODE_THREAD_ID`. The Agent and the `git` shim need a delivery boundary that fits Kiroshi `0.2.0` while keeping `git` invocations local and reliable.
 considered-options:
   "1": >-
-    **Push to a local thread store on the server host:** When a thread is created (`on-thread-created`), opened (`on-thread-open`), or explicitly switched, the paired Kiroshi Agent fetches the resolved public identity record from the Controller via `plugin.invoke` and atomically writes `threads/<encoded-threadId>.json` plus a cached `.pub` key file under the host's XDG state directory. The standalone `git` shim reads that file directly and fails with a clear error when absent.
+    **Push to a local thread store on the server host:** When a thread is created (`on-thread-created` on eligible hosts), opened (`on-thread-open`), or explicitly switched, the paired Kiroshi Agent fetches the resolved public identity record from the Controller via `plugin.invoke` and atomically writes `threads/<encoded-threadId>.json` plus a cached `.pub` key file under the shared host state directory (`KIROSHI_GIT_IDENTITY_STATE_DIR`). The standalone `git` shim reads that file directly and fails with a clear error when absent.
   "2": >-
     **Pull on demand over a local Kiroshi Agent Unix socket:** Extend Kiroshi Agent in a future Kiroshi release to listen on a local inbound Unix socket that the `git` shim queries synchronously on every commit or push command, forwarding the lookup to the Controller.
 decision-outcome:
   chosen-option: 1
   justification: >-
-    In Kiroshi `0.2.0`, Agents open only outbound connections to the Controller with no inbound port or local socket, and plugin workers are disposable per-invocation processes. Pushing the resolved non-secret identity record to an atomic per-thread file works on Kiroshi `0.2.0` with zero Kiroshi core changes, keeps `git` invocations sub-millisecond with no network round-trip, and continues working across brief Controller disconnects once a thread is bound.
+    In Kiroshi `0.2.0`, Agents open only outbound connections to the Controller with no inbound port or local socket, and plugin workers are disposable per-invocation processes. Pushing the resolved non-secret identity record to an atomic per-thread file works on Kiroshi `0.2.0` with zero Kiroshi core changes, resolves identity from local disk with no network round trip during `git` commands, and continues working across brief Controller disconnects once a thread is bound.
 expected-outcomes:
   positive:
     - >-
         Ships on Kiroshi `0.2.0` with no changes to Kiroshi Agent networking, worker lifecycle, or local socket authentication.
     - >-
-        Every `git commit` and `git push` resolves identity in under a millisecond from local disk and survives brief Controller unavailability once bound.
+        Every `git commit` and `git push` resolves identity from local disk with no network round trip and survives brief Controller unavailability once bound.
     - >-
         Thread bindings are inspectable on disk and copyable to background child threads (`--from <parent-thread-id>`) before Desktop opens them.
   negative:
     - >-
         Mid-thread updates to an identity record in OpenBao do not retroactively rewrite already-materialized thread files until the user switches or re-binds the thread (new threads always receive the fresh record from the Controller).
     - >-
-        Unbound threads created while Desktop is closed under `on-thread-open` mode remain unregistered until opened in Desktop or copied from a parent thread, causing the `git` shim to stop and prompt rather than pulling live.
+        Unbound threads created while Desktop is closed under `on-thread-open` mode remain unregistered until opened in Desktop, bound with **Use my identity**, or copied from a parent thread, causing the `git` shim to stop and prompt rather than pulling live.
+    - >-
+        Deployments where the Kiroshi Agent runs under a separate container or service account must mount a shared `KIROSHI_GIT_IDENTITY_STATE_DIR` with compatible permissions (`KIROSHI_GIT_IDENTITY_GROUP_READABLE=1`) so thread processes can read files written by the Agent.
