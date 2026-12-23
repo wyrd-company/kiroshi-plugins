@@ -489,7 +489,7 @@ test("a personal catalog can be added to, edited, removed and restored", async (
   picker.root.querySelector("form").requestSubmit();
   await settled();
   assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, broken, { ...BEN, emailOverrides: { acme: "ben@acme.example" } }] });
-  assert.equal(picker.root.querySelector("form"), null);
+  assert.ok(!picker.root.querySelector("form"));
 
   await picker.click(`Edit ${ANA.name}`);
   assert.equal(picker.root.querySelector("#id").readOnly, true);
@@ -532,7 +532,7 @@ test("an open form closes when its entry or its catalog is no longer the one it 
   await apply([ANA, BEN], personal);
   await picker.click("Edit Ben Ito");
   await apply([BEN], personal);
-  assert.equal(form(), null);
+  assert.ok(!form());
   assert.match(picker.text(), /form was closed without saving/u);
 
   for (const open of ["Edit Ben Ito", "Add identity"]) {
@@ -541,7 +541,7 @@ test("an open form closes when its entry or its catalog is no longer the one it 
     await picker.click("Remove personal catalog");
     assert.ok(form());
     await apply([ANA], { identities: layer("base") });
-    assert.equal(form(), null, open);
+    assert.ok(!form(), open);
     assert.match(picker.text(), /Removed your personal catalog.*Your team maintains this catalog/u);
   }
   assert.deepEqual(desktop.saves.at(-1), { reset: "identities" });
@@ -566,7 +566,7 @@ test("a form survives a failed save, and closes after one that Kiroshi has alrea
   };
   picker.root.querySelector("form").requestSubmit();
   await settled();
-  assert.equal(picker.root.querySelector("form"), null);
+  assert.ok(!picker.root.querySelector("form"));
   assert.match(picker.text(), /Ben I\./u);
   assert.doesNotMatch(picker.text(), /without saving/u);
 });
