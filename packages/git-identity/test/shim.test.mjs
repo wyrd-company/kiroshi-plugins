@@ -582,6 +582,34 @@ test("a record the shim cannot use stops the command instead of falling back", (
   }
 });
 
+test("a dry run does not fall back to the server's account when the record is unusable", { skip: process.getuid() === 0 && "root can read everything" }, (t) => {
+  const { git, real, run, state } = setUp(t);
+  const remote = scratchDirectory(t);
+  execFileSync(join(REAL_GIT_DIR, "git"), ["init", "-q", "--bare", remote]);
+  real("commit", "--allow-empty", "-qm", "x");
+  real("remote", "add", "origin", remote);
+  const commands = [["push", "--dry-run", "origin", "main"], ["pull", "--dry-run", "origin"], ["pull", "--no-rebase", "--no-commit", "origin"], ["push", "origin", "main"]];
+  const threads = join(state, "threads");
+  const file = join(threads, "thread%3A1%2Fa%25b.json");
+  git("push", "--dry-run", "origin", "main");
+
+  // The Agent's folders are closed to other accounts unless it shares them, and then the record is not even visible.
+  for (const [path, mode] of [[file, 0o600], [threads, 0o700], [state, 0o700]]) {
+    chmodSync(path, 0);
+    try {
+      for (const args of commands) assert.match(run(args).stderr, /^git: this account cannot read .*KIROSHI_GIT_IDENTITY_GROUP_READABLE/su, `${path}: ${args.join(" ")}`);
+      assert.match(run(["push", "-h"]).stdout, /^usage: git push/u);
+      assert.equal(run(["status"]).status, 0);
+    } finally {
+      chmodSync(path, mode);
+    }
+  }
+
+  writeFileSync(file, "{");
+  for (const args of commands) assert.match(run(args).stderr, /^git: the Git identity saved for this thread cannot be read/u, args.join(" "));
+  for (const command of ["push", "pull"]) assert.match(run([command, "-h"]).stdout, new RegExp(`^usage: git ${command}`, "u"));
+});
+
 test("commands that Git starts run the same git as the outer one", (t) => {
   const { home, real, repo, run, env } = setUp(t);
   const wrappers = join(repo, "wrappers");

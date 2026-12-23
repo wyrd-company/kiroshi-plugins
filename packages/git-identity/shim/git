@@ -314,18 +314,31 @@ thread_file=${T3CODE_THREAD_ID//%/%25}
 thread_file=${thread_file//\//%2F}
 thread_file=$state_dir/threads/${thread_file//:/%3A}.json
 
+record=none
+if [ -r "$thread_file" ]; then
+  record=readable
+elif [ -e "$thread_file" ]; then
+  record=unreadable
+else
+  # In a folder that this account cannot search, a record looks as if it did not exist.
+  dir=$state_dir/threads
+  while [ ! -d "$dir" ] && [ "$dir" != "${dir%/*}" ]; do dir=${dir%/*}; done
+  if [ -d "$dir" ] && [ ! -x "$dir" ]; then record=unreadable; fi
+fi
+
 if ! is_write; then
   case "$sub" in
-    # A dry run or preview of these still connects to the remote, so it uses the thread's key when there is one.
-    pull | push | send-pack) [ -r "$thread_file" ] || run_git "${words[@]}" ;;
+    # A dry run or preview of these still connects to the remote, so it uses the thread's key unless the
+    # thread has no identity. Help connects to nothing.
+    pull | push | send-pack) if [ "$record" = none ] || has -h --help; then run_git "${words[@]}"; fi ;;
     *) run_git "${words[@]}" ;;
   esac
 fi
 
-if [ ! -r "$thread_file" ]; then
+if [ "$record" != readable ]; then
   {
-    if [ -e "$thread_file" ]; then
-      echo "git: this thread has a Git identity, but this account cannot read $thread_file."
+    if [ "$record" = unreadable ]; then
+      echo "git: this account cannot read $thread_file, so it cannot tell which Git identity this thread has."
       echo '     Ask whoever runs this server to share that directory (KIROSHI_GIT_IDENTITY_GROUP_READABLE).'
     else
       echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
