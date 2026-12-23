@@ -14,6 +14,10 @@ die() {
 
 self_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
+# This call came from a Git that starts its commands through the shim (see run_git). The real git needs
+# its own directory back.
+if [ "${GIT_EXEC_PATH:-}" = "$self_dir" ]; then export GIT_EXEC_PATH=$KIROSHI_GIT_EXEC_PATH; fi
+
 # The shim's own lookups set this, so one that comes back means the PATH leads in a circle.
 if [ -n "${KIROSHI_GIT_SHIM_QUERY:-}" ]; then
   die "the Kiroshi shim found itself instead of the real git. Check PATH and KIROSHI_REAL_GIT."
@@ -97,28 +101,25 @@ split_alias() {
   [ -z "$quote" ]
 }
 
-find_alias() { # sets alias_key and alias_value, or fails when $1 is not an alias
+find_alias() { # sets alias_value, or fails when $1 is not an alias
   local record key name found=1
   # Git ignores case in `alias.<name>`, and prints it in lowercase, but not in `alias.<name>.command`.
   name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r -d '' record; do
     key=${record%%$'\n'*}
     if [ "$key" = "alias.$name" ] || [ "$key" = "alias.$1.command" ]; then
-      alias_key=$key alias_value=${record#*$'\n'}
+      alias_value=${record#*$'\n'}
       found=0
     fi
   done < <(query_git "${prefix[@]}" config -z --get-regexp '^alias\.' 2>/dev/null)
   return $found
 }
 
-quoted_self_dir="'${self_dir//\'/\'\\\'\'}'"
-keep_shim="PATH=$quoted_self_dir:\$PATH; export PATH;"
-
 # Git expands its aliases itself, so find out what each one runs. Builtins win over aliases.
 if [ ${#words[@]} -gt 0 ]; then
   builtins=$'\n'$(query_git --list-cmds=builtins)$'\n' || exit
 fi
-seen=' '
+seen=' ' shell_alias=''
 while [ ${#words[@]} -gt 0 ]; do
   sub=${words[0]}
   case "$builtins" in *$'\n'"$sub"$'\n'*) break ;; esac
@@ -130,8 +131,7 @@ while [ ${#words[@]} -gt 0 ]; do
   case "$seen" in *" $sub "*) die "alias '$sub' calls itself." ;; esac
   seen+="$sub "
   if [ "${alias_value:0:1}" = '!' ]; then
-    # Git puts its own directory first on the PATH of a shell alias. Put the shim back in front.
-    prefix+=(-c "$alias_key=!$keep_shim ${alias_value:1}")
+    shell_alias=1
     break
   fi
   split_alias "$alias_value" && [ ${#alias_words[@]} -gt 0 ] || die "alias '$sub' cannot be read."
@@ -183,10 +183,6 @@ case "$sub" in
   push | send-pack)
     short_values=o
     long_values='repo receive-pack exec push-option recurse-submodules remote'
-    ;;
-  submodule)
-    short_values=jb
-    long_values='jobs branch depth reference filter'
     ;;
 esac
 
@@ -256,19 +252,6 @@ is_on() { # whether the last option that matches either pattern matches $1, whic
   return $on
 }
 
-submodule_update_commits() { # whether `submodule update` may merge or rebase
-  # Git lets --checkout win, wherever it is.
-  if has --checkout; then return 1; fi
-  if has -m --merge -r --rebase; then return 0; fi
-  # Otherwise each submodule has its own setting. The repository's configuration wins over .gitmodules.
-  local names="config --name-only --get-regexp '^submodule\\..*\\.update$'" strategies
-  strategies="{ git $names; git ${names/config/config -f .gitmodules}; } 2>/dev/null | while IFS= read -r key; do
-    case \"\$(git config \"\$key\" || git config -f .gitmodules \"\$key\")\" in merge | rebase | !*) echo \"\$key\" ;; esac; done"
-  [ -n "$(query_git "${prefix[@]}" -c "alias.kiroshi-strategies=!$strategies" kiroshi-strategies 2>/dev/null)" ] && return
-  # With --recursive, submodules inside submodules count too.
-  has --recursive && [ -n "$(query_git "${prefix[@]}" submodule --quiet foreach --recursive "$strategies" 2>/dev/null)" ]
-}
-
 action=${positionals[0]:-}
 stops='--ab.*|--quit'
 is_write() {
@@ -297,52 +280,28 @@ is_write() {
       case "$action" in '' | list | show | get-ref) return 1 ;; esac
       ! is_on "$stops"
       ;;
-    submodule) [ "$action" = update ] && submodule_update_commits ;;
     replace) has -e --edit -g --graft --convert-graft-file ;;
     hash-object) has -w && [ "$object_type" = commit ] ;;
     *) return 1 ;;
   esac
 }
 
-# `for-each-repo` and `submodule foreach` start git from Git's own directory, so send those calls back
-# through the shim. Each one is then judged by its own subcommand and repository.
-foreach_index() { # prints where the command word of `submodule foreach` is
-  local i=1
-  while [ "${words[i]:-}" = -q ] || [ "${words[i]:-}" = --quiet ]; do i=$((i + 1)); done
-  [ "${words[i]:-}" = foreach ] || return 1
-  i=$((i + 1))
-  while :; do
-    case "${words[i]:-}" in
-      -q | --quiet | --recursive) i=$((i + 1)) ;;
-      --) i=$((i + 1)) && break ;;
-      -*) return 1 ;; # Git shows its usage.
-      *) break ;;
-    esac
-  done
-  [ "$i" -lt ${#words[@]} ] && echo "$i"
+# These run other git commands, some of them in other repositories. Git looks for those in its own
+# directory first, so name the shim's directory as that one. Each command then comes back here, where its
+# own subcommand and repository decide whether it needs an identity and which address it gets.
+run_git() {
+  local git_dir
+  case "${shell_alias:+!}$sub $action" in
+    !* | pull\ * | 'submodule update' | 'submodule foreach' | submodule--helper\ * | for-each-repo\ *)
+      git_dir=$(query_git "${prefix[@]}" --exec-path) || exit
+      export KIROSHI_GIT_EXEC_PATH=$git_dir PATH=$git_dir:$PATH
+      prefix+=("--exec-path=$self_dir")
+      ;;
+  esac
+  exec "$real_git" "${prefix[@]}" "$@"
 }
-if [ "$sub" = for-each-repo ]; then
-  i=1
-  while :; do
-    case "${words[i]:-}" in
-      # Git also takes these options shortened, and with `no-`.
-      --c*=* | --k* | --no-c* | --no-k*) i=$((i + 1)) ;;
-      --c*) i=$((i + 2)) ;;
-      --) i=$((i + 1)) && break ;;
-      -h | --help) i=${#words[@]} ;;
-      *) break ;;
-    esac
-  done
-  if [ "$i" -lt ${#words[@]} ]; then
-    words=("${words[@]:0:i}" -c "alias.kiroshi-dispatch=!exec $quoted_self_dir/git" kiroshi-dispatch "${words[@]:i}")
-    # Everything after `--` belongs to the inner command.
-    case " ${words[*]:0:i} " in *' -- '*) ;; *) words=("${words[@]:0:i}" -- "${words[@]:i}") ;; esac
-  fi
-elif [ "$sub" = submodule ] && i=$(foreach_index); then
-  words[i]="$keep_shim ${words[i]}"
-fi
 
-is_write || exec "$real_git" "${prefix[@]}" "${words[@]}"
+is_write || run_git "${words[@]}"
 
 # --- Who is this thread? -----------------------------------------------------------------------------
 
@@ -370,19 +329,6 @@ fi
 
 # The plugin writes one JSON member per line, and its values never need an escape other than \" and \\.
 version='' name='' default_email='' ssh_key='' override_keys=() override_emails=()
-current_branch() {
-  local dir file ref
-  in_repo symbolic-ref --short -q HEAD && return
-  # In the middle of a rebase, Git keeps the name of the branch here.
-  dir=$(in_repo rev-parse --absolute-git-dir) || return
-  for file in "$dir/rebase-merge/head-name" "$dir/rebase-apply/head-name"; do
-    if [ -r "$file" ] && read -r ref <"$file"; then
-      case "$ref" in refs/heads/*) printf '%s\n' "${ref#refs/heads/}" && return ;; esac
-    fi
-  done
-  return 1
-}
-
 unescape() {
   value=${1//\\\"/\"}
   value=${value//\\\\/\\}
@@ -422,6 +368,19 @@ remote_url() { # prints the URL that a remote name or a literal URL stands for
   [ -n "$1" ] && [ "$1" != . ] || return 1
   in_repo remote get-url --push "$1" || in_repo remote get-url "$1" && return
   case "$1" in *:* | */*) printf '%s\n' "$1" ;; *) return 1 ;; esac
+}
+
+current_branch() {
+  local dir file ref
+  in_repo symbolic-ref --short -q HEAD && return
+  # In the middle of a rebase, Git keeps the name of the branch here.
+  dir=$(in_repo rev-parse --absolute-git-dir) || return
+  for file in "$dir/rebase-merge/head-name" "$dir/rebase-apply/head-name"; do
+    if [ -r "$file" ] && read -r ref <"$file"; then
+      case "$ref" in refs/heads/*) printf '%s\n' "${ref#refs/heads/}" && return ;; esac
+    fi
+  done
+  return 1
 }
 
 target_url() {
@@ -489,7 +448,7 @@ export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH
 if [ -n "$ssh_key" ]; then
   # Git tells the options of `ssh` by the command's name, unless this says which they are.
-  export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="$quoted_self_dir/kiroshi-git-ssh '${ssh_key//\'/\'\\\'\'}'"
+  export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="'${self_dir//\'/\'\\\'\'}'/kiroshi-git-ssh '${ssh_key//\'/\'\\\'\'}'"
   identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
 fi
-exec "$real_git" "${prefix[@]}" "${identity[@]}" "${words[@]}"
+run_git "${identity[@]}" "${words[@]}"

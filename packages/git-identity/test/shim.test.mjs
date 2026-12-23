@@ -296,8 +296,6 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["notes", "--ref", "list", "append", "-m", "x"],
     ["notes", "prune"],
     ["cherry-pick", "-n", "--commit", "HEAD"],
-    ["submodule", "update", "--merge"],
-    ["submodule", "update", "--rebase"],
     ["replace", "--graft", "HEAD"],
     ["hash-object", "-w", "-t", "commit", "--stdin"],
     ["fast-import"],
@@ -412,7 +410,7 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
   assert.match(loop.stderr, /too many nested git calls/u);
 });
 
-test("a submodule update needs an identity when it merges or rebases", (t) => {
+test("a submodule update commits as the thread, for the submodule's own remote", (t) => {
   const { git, home, real, repo, run, state } = setUp(t);
   const library = join(home, "library");
   const inner = (...args) => execFileSync(join(REAL_GIT_DIR, "git"), ["-C", join(repo, "library"), "-c", "user.name=Host", "-c", "user.email=host@example.com", ...args], { encoding: "utf8" }).trim();
@@ -435,6 +433,7 @@ test("a submodule update needs an identity when it merges or rebases", (t) => {
     assert.equal(status, 0, `${args.join(" ")}\n${stderr}`);
     inner("reset", "-q", "--hard", local);
   };
+  const identity = () => inner("log", "-1", "--format=%an <%ae> | %cn <%ce>");
   for (const option of ["-m", "--merge", "-r", "--rebase"]) refused(option);
   allowed("--merge", "--checkout");
   allowed();
@@ -449,11 +448,31 @@ test("a submodule update needs an identity when it merges or rebases", (t) => {
   refused();
   real("config", "submodule.library.update", "checkout");
   allowed();
+  // Another submodule's setting does not matter when the update leaves that one out.
   real("config", "submodule.library.update", "merge");
+  real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "other");
+  allowed("--", "other");
+  refused("--", "library");
 
-  git("submodule", "update");
+  // The submodule has its own author, and its remote has another address than the superproject's.
+  inner("config", "author.name", "Repo Author");
+  inner("config", "author.email", "repo-author@example.com");
+  inner("remote", "set-url", "--push", "origin", "git@github.com:acme/library.git");
+  real("remote", "add", "origin", join(home, "upper.git"));
+  real("remote", "set-url", "--push", "origin", "git@github.com:someone/app.git");
+  const acme = signature("ana@acme.example");
+  git("submodule", "update", "--", "library");
   assert.equal(inner("log", "-1", "--format=%P").split(" ").length, 2);
-  assert.equal(inner("log", "-1", "--format=%an <%ae> | %cn <%ce>"), `${signature("ana@example.com")} | ${signature("ana@example.com")}`);
+  assert.equal(identity(), `${acme} | ${acme}`);
+  inner("reset", "-q", "--hard", local);
+  git("submodule", "update", "--rebase");
+  assert.equal(identity(), `Host <host@example.com> | ${acme}`);
+  inner("reset", "-q", "--hard", local);
+
+  real("commit", "-qm", "other", "--", ".gitmodules", "other");
+  execFileSync(join(REAL_GIT_DIR, "git"), ["clone", "-q", "--bare", repo, join(home, "upper.git")], { stdio: "ignore" });
+  git("pull", "--rebase", "--recurse-submodules", "origin", "main");
+  assert.equal(identity(), `Host <host@example.com> | ${acme}`);
 });
 
 test("an unregistered thread cannot commit through an alias", (t) => {
