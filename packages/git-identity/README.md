@@ -127,4 +127,5 @@ The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
 | Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread. Check `command -v git`. |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. |
+| `cannot read this thread's SSH public key` on a push or pull | The key file is missing from the state folder, or this account cannot read it. Choose **Use my identity** in the thread details card to write it again, or share the folder, as [above](#when-the-agent-runs-under-another-account). |
 | `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |

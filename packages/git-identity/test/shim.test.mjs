@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -189,6 +189,18 @@ Host *
   assert.match(readFileSync(path("arguments"), "utf8"), /^userknownhostsfile "[^"]+\/known hosts" "[^"]+\/known_hosts2" "[^"]+\/more hosts"$/mu);
   assert.deepEqual([connection("hostname"), connection("port"), connection("user"), connection("hostkeyalias")], [["git.example.org"], ["2222"], ["git"], ["alias.example"]]);
   assert.deepEqual(connection("proxycommand"), ["ssh -W '[%h]:%p' -J 'first@one.example' 'ssh://second@two.example:2200'"]);
+
+  // Without the thread's key file, OpenSSH would go on with the server's keys, or with its default ones.
+  const [key] = connection("identityfile");
+  rmSync(key);
+  for (const config of [readFileSync(path("ssh_config"), "utf8"), ""]) {
+    writeFileSync(path("ssh_config"), config);
+    rmSync(path("connection"), { force: true });
+    const { status, stderr } = run(["push", "git@code:acme/app.git", "main"], { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin` });
+    assert.notEqual(status, 0);
+    assert.match(stderr, /cannot read this thread's SSH public key.*Use my identity/u);
+    assert.equal(existsSync(path("connection")), false);
+  }
 });
 
 test("without an identity, writes stop and everything else runs", (t) => {

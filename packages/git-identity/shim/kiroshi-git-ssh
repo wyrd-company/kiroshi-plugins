@@ -2,6 +2,12 @@
 # The `ssh` that the Git shim gives to Git. It authenticates with the thread's key and nothing else.
 # Usage: kiroshi-git-ssh <public-key-file> <ssh arguments>...
 
+# OpenSSH only warns about a missing `-i` file, and then offers the server account's own keys.
+if [ ! -r "$1" ]; then
+  echo "kiroshi-git-identity: cannot read this thread's SSH public key, $1. Ask the user to click \"Use my identity\" in the thread details card in T3 Code, then run the command again." >&2
+  exit 1
+fi
+
 only=(-i "$1" -o IdentitiesOnly=yes -o PKCS11Provider=none -o PreferredAuthentications=publickey -o ControlPath=none)
 shift
 settings=$(ssh "${only[@]}" -G "$@" </dev/null) || exit
