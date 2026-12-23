@@ -349,6 +349,16 @@ test("a switch finishes on every surface, whatever refreshes meanwhile", async (
   desktop.failures["bind-thread-identity"] = new Error("offline");
   await switchWhile(() => desktop.changeTargets([{ kind: "controller" }]));
   assert.match(card.text(), /ana@example\.com.*Server offline/u);
+
+  // So does every other surface, when the switch succeeds after all.
+  desktop.changeTargets([{ kind: "agent", agentId: "a", environmentId: "env" }]);
+  strip.update({ activeThread: desktop.openThread("t2").thread, activeProject: null });
+  await settled();
+  delete desktop.failures["bind-thread-identity"];
+  await switchWhile(() => desktop.changeTargets([{ kind: "controller" }]));
+  assert.match(desktop.threads.t2.defaultEmail, /ben@/u);
+  assert.match(card.text(), /ben@example\.com.*Server offline/u);
+  assert.equal(strip.text(), "Server offline");
 });
 
 test("an answer from before a switch does not bring the previous identity back", async (t) => {

@@ -179,7 +179,7 @@ function watchThread({ host, signal, render }) {
     if (state.status === "ready" && same(state.identity, identity)) return;
     // Newer than anything under way here.
     turn += 1;
-    show({ ...state, status: "ready", identity });
+    show({ ...state, status: isOnline() ? "ready" : "offline", identity });
   }
   bindings.subscribe(onBinding, signal);
   host.onSettingsChange(() => (thread ? void refresh() : show(state)));
