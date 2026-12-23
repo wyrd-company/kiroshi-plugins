@@ -56,6 +56,10 @@ take_global_options() {
         prefix+=("${words[@]:0:2}")
         words=("${words[@]:2}")
         ;;
+      # With these, Git answers and ignores the subcommand.
+      -h | --help | -v | --version | --exec-path | --html-path | --man-path | --info-path | --list-cmds=*)
+        exec "$real_git" "${prefix[@]}" "${words[@]}"
+        ;;
       -*)
         prefix+=("${words[0]}")
         words=("${words[@]:1}")
@@ -93,14 +97,14 @@ split_alias() {
   [ -z "$quote" ]
 }
 
-find_alias() { # sets alias_value, or fails when $1 is not an alias
+find_alias() { # sets alias_key and alias_value, or fails when $1 is not an alias
   local record key name found=1
   # Git ignores case in `alias.<name>`, and prints it in lowercase, but not in `alias.<name>.command`.
   name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   while IFS= read -r -d '' record; do
     key=${record%%$'\n'*}
     if [ "$key" = "alias.$name" ] || [ "$key" = "alias.$1.command" ]; then
-      alias_value=${record#*$'\n'}
+      alias_key=$key alias_value=${record#*$'\n'}
       found=0
     fi
   done < <(query_git "${prefix[@]}" config -z --get-regexp '^alias\.' 2>/dev/null)
@@ -127,7 +131,7 @@ while [ ${#words[@]} -gt 0 ]; do
   seen+="$sub "
   if [ "${alias_value:0:1}" = '!' ]; then
     # Git puts its own directory first on the PATH of a shell alias. Put the shim back in front.
-    prefix+=(-c "alias.$sub=!$keep_shim ${alias_value:1}")
+    prefix+=(-c "$alias_key=!$keep_shim ${alias_value:1}")
     break
   fi
   split_alias "$alias_value" && [ ${#alias_words[@]} -gt 0 ] || die "alias '$sub' cannot be read."
@@ -153,11 +157,11 @@ case "$sub" in
     ;;
   pull)
     short_values=sXjo short_optional=S
-    long_values='strategy strategy-option jobs server-option upload-pack depth deepen shallow-since shallow-exclude refmap filter'
+    long_values='strategy strategy-option jobs server-option upload-pack depth deepen shallow-since shallow-exclude refmap filter negotiation-tip negotiation-include negotiation-restrict'
     ;;
   rebase)
     short_values=CxsX short_optional=S
-    long_values='onto exec strategy strategy-option whitespace empty'
+    long_values='onto exec strategy strategy-option whitespace empty trailer'
     ;;
   cherry-pick | revert)
     short_values=mX short_optional=S
@@ -170,6 +174,10 @@ case "$sub" in
   notes)
     short_values=mFcC
     long_values='ref message file reuse-message reedit-message strategy'
+    ;;
+  stash)
+    short_values=mU
+    long_values='message pathspec-from-file unified inter-hunk-context'
     ;;
   hash-object) short_values=t long_values=path ;;
   push | send-pack)
@@ -249,8 +257,15 @@ is_on() { # whether the last option that matches either pattern matches $1, whic
 }
 
 action=${positionals[0]:-}
+stops='--ab.*|--quit'
 is_write() {
+  # Every word after `stash create` is its message.
+  if [ "$sub ${words[1]:-}" = 'stash create' ]; then return 0; fi
   if has -h --help; then return 1; fi
+  # A status format makes `commit` a dry run, whatever --no-dry-run says.
+  if [ "$sub" = commit ]; then
+    if is_on '-z|--nu.*' '--no-nu.*' || is_on '--(sh|por|lo).*' '--no-(sh|por|lo).*'; then return 1; fi
+  fi
   case "$sub $action" in
     # `-n` means --dry-run here, but --no-verify for commit and --no-stat for pull.
     push\ * | send-pack\ * | 'notes prune') if is_on '-n|--dr.*' '--no-dr.*'; then return 1; fi ;;
@@ -258,15 +273,16 @@ is_write() {
   esac
   case "$sub" in
     push | send-pack | commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
-    merge) ! has --abort --quit && ! is_on --no-commit --commit ;;
+    merge) ! is_on "$stops" && ! is_on --no-commit --commit && ! is_on '--sq.*' '--no-sq.*' ;;
     # `pull --no-commit` still commits when the branch is configured to rebase.
-    pull | rebase | am) ! has --abort --quit ;;
-    cherry-pick | revert) ! has --abort --quit && ! is_on '-n|--no-commit' --commit ;;
+    pull) return 0 ;;
+    rebase | am) ! is_on "$stops|--ed.*|--sh.*" ;;
+    cherry-pick | revert) ! is_on "$stops" && ! is_on '-n|--no-commit' --commit ;;
     # Git reads a stash subcommand only from the first word. `git stash -m list` makes a stash.
     stash) case "${words[1]:-}" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
     notes)
       case "$action" in '' | list | show | get-ref) return 1 ;; esac
-      ! has --abort
+      ! is_on "$stops"
       ;;
     submodule) has --merge --rebase ;;
     replace) has -e --edit -g --graft --convert-graft-file ;;
@@ -286,6 +302,7 @@ foreach_index() { # prints where the command word of `submodule foreach` is
     case "${words[i]:-}" in
       -q | --quiet | --recursive) i=$((i + 1)) ;;
       --) i=$((i + 1)) && break ;;
+      -*) return 1 ;; # Git shows its usage.
       *) break ;;
     esac
   done
@@ -298,6 +315,7 @@ if [ "$sub" = for-each-repo ]; then
       --config) i=$((i + 2)) ;;
       --config=* | --keep-going) i=$((i + 1)) ;;
       --) i=$((i + 1)) && break ;;
+      -h | --help) i=${#words[@]} ;;
       *) break ;;
     esac
   done

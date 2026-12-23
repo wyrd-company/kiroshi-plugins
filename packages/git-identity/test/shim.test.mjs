@@ -243,6 +243,14 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["stash", "push", "-m", "list"],
     ["stash", "-m", "list"],
     ["stash", "-q", "--message", "drop"],
+    // Git reads each of these words as the value before it, or as a message.
+    ["stash", "-m", "--help"],
+    ["stash", "push", "--message", "-h"],
+    ["stash", "create", "-h"],
+    ["pull", "--negotiation-tip", "--dry-run"],
+    ["rebase", "--trailer", "--abort", "main"],
+    ["commit", "--short", "--no-short", "--allow-empty", "-m", "x"],
+    ["merge", "--squash", "--no-squash", "topic"],
     ["notes", "add", "-m", "list"],
     ["notes", "--ref", "list", "append", "-m", "x"],
     ["notes", "prune"],
@@ -282,6 +290,13 @@ test("without an identity, writes stop and everything else runs", (t) => {
     ["push", "--dry-run", "origin"],
     ["push", "-n", "origin"],
     ["merge", "--abort"],
+    ["merge", "--squash", "topic"],
+    ...["--short", "--porcelain", "--long", "-z", "--null", "--por"].map((format) => ["commit", format, "--no-dry-run", "--allow-empty", "-m", "x"]),
+    ["am", "--show-current-patch"],
+    ["am", "--show-current-patch=diff"],
+    ["rebase", "--show-current-patch"],
+    ["rebase", "--edit-todo"],
+    ...["--help", "-h", "--version", "-v", "--exec-path", "--html-path"].map((option) => [option, "commit"]),
     ["rebase", "--quit"],
     ["cherry-pick", "--abort"],
     ["cherry-pick", "-n", "HEAD"],
@@ -324,6 +339,8 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
     real("reset", "-q", "--hard", "HEAD~1");
   }
 
+  for (const args of [["for-each-repo", "-h"], ["submodule", "foreach", "-h"]]) assert.match(run(args).stdout + run(args).stderr, /^usage: /u);
+
   const library = join(home, "library");
   execFileSync(join(REAL_GIT_DIR, "git"), ["clone", "-q", repo, library], { env: { HOME: home } });
   real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
@@ -336,6 +353,11 @@ test("aliases and repository iterators cannot go around the shim", (t) => {
     git(name);
     assert.equal(who(), `${ana} | ${ana}`, name);
   }
+
+  // A name that `alias.<name>` cannot hold.
+  real("config", "alias.my_cmd.command", "!git commit --allow-empty -m subsection");
+  git("my_cmd");
+  assert.equal(real("log", "-1", "--format=%s|%an"), `subsection|${ANA.name}`);
 
   real("config", "alias.loop", "!git loop");
   const loop = run(["loop"]);
