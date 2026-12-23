@@ -425,7 +425,8 @@ esac
 export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH
 if [ -n "$ssh_key" ]; then
-  export GIT_SSH_COMMAND="ssh -i '${ssh_key//\'/\'\\\'\'}' -o IdentitiesOnly=yes"
+  # Git tells the options of `ssh` by the command's name, unless this says which they are.
+  export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="$quoted_self_dir/kiroshi-git-ssh '${ssh_key//\'/\'\\\'\'}'"
   identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
 fi
 exec "$real_git" "${prefix[@]}" "${identity[@]}" "${words[@]}"

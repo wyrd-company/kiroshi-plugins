@@ -78,7 +78,7 @@ Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities
 | `name` | The author and committer name. |
 | `defaultEmail` | The email to use when no override matches. |
 | `emailOverrides` | Optional. Emails by repository owner or by host, in lowercase. An owner wins over a host. |
-| `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes with the matching key in the SSH agent, and offers no other. |
+| `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes and pulls with the matching key in the SSH agent, and offers no other, not even one from the server's own SSH configuration. |
 
 The email follows the remote that a push would go to, not always `origin`.
 
@@ -126,4 +126,5 @@ The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
 | `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
 | Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread. Check `command -v git`. |
+| `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. |
 | `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |
