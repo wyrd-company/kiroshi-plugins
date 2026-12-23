@@ -16,6 +16,8 @@ Private SSH keys never leave your SSH agent.
 
 ### What still uses the server's own Git configuration
 
+- **Pushes and pulls over HTTPS.** They log in with the credentials that Git on the server finds, such as its credential helper. Only the author and committer are the thread's. Use SSH remotes if the login must be the user's too.
+- **SSH, when the identity has no SSH public key.** Pushes and pulls then use the server's own keys. The picker shows which identities have a key.
 - **Commit signing.** The identity's SSH key is for pushing and pulling only. If the server's configuration signs commits (`commit.gpgSign`), Git signs them with the key set there (`user.signingKey`), even when it belongs to another account. The commit then has the thread's name and someone else's signature. Turn signing off for threads if that is not what you want.
 - **Add-on commands**, such as `git subtree`, and **hooks of commands that need no identity**, such as a `post-checkout` hook. Git runs them in a way that goes around the shim, so commits they make get the server's name, without a warning ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/6)). Hooks of `git commit` and other commands that need an identity do get the thread's name.
 
@@ -103,7 +105,9 @@ Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities
 | `emailOverrides` | Optional. Emails by repository owner or by host, in lowercase. An owner wins over a host. |
 | `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes and pulls with the matching key in the SSH agent, and offers no other, not even one from the server's own SSH configuration. |
 
-The email follows the remote that a push would go to, not always `origin`.
+The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
+
+The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, use an override for the host. Azure DevOps works by owner, over SSH and HTTPS.
 
 ## Choose when threads get an identity
 
