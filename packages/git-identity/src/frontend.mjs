@@ -519,7 +519,20 @@ function mountPicker({ element, scope: initial, host, signal }) {
   }
 
   const saveCatalog = (identities, done) => save(() => host.updateSettings({ identities }), done);
-  const undo = (previous) => button("undo", "Undo", () => void saveCatalog(previous), { class: "quiet", "aria-disabled": null });
+
+  /** The personal catalog, or `null` without one, whatever the order of the keys that Kiroshi sends. */
+  const personalCatalog = () => (layerOf("identities") === "personal" ? configured() : null);
+  const sorted = (_, value) => (value === null || typeof value !== "object" || Array.isArray(value) ? value : Object.fromEntries(Object.entries(value).sort()));
+  const same = (one, other) => JSON.stringify(one, sorted) === JSON.stringify(other, sorted);
+  let undoFits = () => false;
+  /** Undo writes the whole catalog back, so it is only offered until something else changes the catalog. */
+  function undo(previous, next) {
+    undoFits = () => [previous, next].some((expected) => same(personalCatalog(), expected));
+    return button("undo", "Undo", () => void saveCatalog(previous), { class: "quiet", "aria-disabled": null });
+  }
+  function dropOutdatedUndo() {
+    if (notice.querySelector("[data-key=undo]") && !undoFits()) say(h("p", null, "The catalog has changed since, so the removal can no longer be undone."));
+  }
 
   async function load() {
     const current = (turn += 1);
@@ -566,7 +579,8 @@ function mountPicker({ element, scope: initial, host, signal }) {
           "Remove",
           () => {
             const previous = configured();
-            void saveCatalog(previous.toSpliced(index, 1), [h("p", null, `Removed ${name}.`), undo(previous)]);
+            const next = previous.toSpliced(index, 1);
+            void saveCatalog(next, [h("p", null, `Removed ${name}.`), undo(previous, next)]);
           },
           { class: "quiet", "aria-label": `Remove ${name}` },
         ),
@@ -575,6 +589,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
 
   function renderList() {
     closeOutdatedEditor();
+    dropOutdatedUndo();
     if (!catalog) return replaceContent(root, list, h("p", { class: "muted", role: "status" }, "Loading identities…"));
     if (catalog.failure) {
       return replaceContent(root, list, h("p", { role: "alert", class: "alert" }, catalog.failure), h("div", { class: "row" }, button("retry", "Retry", () => ((catalog = null), void load()))));
@@ -582,7 +597,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
     const selected = settings().identity;
     const found = catalog.identities.some(({ id }) => id === selected);
     // Settings can hold entries the Controller skips. Only this section can repair them, so show them too.
-    const personalCatalog = catalog.source === "config" && layerOf("identities") === "personal";
+    const removable = catalog.source === "config" && personalCatalog() !== null;
     const entries = editable() ? configured() : catalog.identities;
     const empty = catalog.source === "openbao" ? "OpenBao returned no identities under the configured path. Ask the service owner to add one." : "No identities are configured yet.";
     replaceContent(
@@ -600,7 +615,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
         layerOf("identity") === "personal" && button("reset", "Reset selection", () => void save(() => host.resetSetting("identity")), { class: "quiet" }),
       ),
       layerOf("identities") === "base" && catalog.source === "config" && h("p", { class: "muted" }, "Your team maintains this catalog. Ask the service owner to change it in /controller."),
-      personalCatalog &&
+      removable &&
         h(
           "div",
           { class: "row apart" },
@@ -610,7 +625,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
             "Remove personal catalog",
             () => {
               const previous = settings().identities;
-              void save(() => host.resetSetting("identities"), [h("p", null, "Removed your personal catalog."), undo(previous)]);
+              void save(() => host.resetSetting("identities"), [h("p", null, "Removed your personal catalog."), undo(previous, null)]);
             },
             { class: "destructive" },
           ),

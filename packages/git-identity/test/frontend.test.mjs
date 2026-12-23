@@ -550,6 +550,35 @@ test("a personal catalog can be added to, edited, removed and restored", async (
   assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, broken] });
 });
 
+test("a removal can be undone only until something else changes the catalog", async (t) => {
+  const personal = { identities: layer("personal") };
+  const work = { ...BEN, id: "work" };
+  for (const [button, removed, provenance] of [
+    [`Remove ${BEN.name}`, [ANA], personal],
+    ["Remove personal catalog", undefined, {}],
+  ]) {
+    const desktop = await openDesktop(t, { settings: { identities: [ANA, BEN] }, provenance: personal });
+    const picker = desktop.mount("identity-picker", sectionScope(desktop));
+    const apply = async (identities, from) => {
+      desktop.changeSettings({ identities }, from);
+      picker.update(sectionScope(desktop));
+      await settled();
+    };
+    await settled();
+    await picker.click(button);
+    // Kiroshi sends the saved catalog back, and may order its keys differently.
+    await apply(removed?.map((entry) => Object.fromEntries(Object.entries(entry).reverse())), provenance);
+    assert.ok(picker.buttons().includes("Undo"), button);
+
+    // Another window saves an identity. Undo would write the catalog from before it.
+    const saves = desktop.saves.length;
+    await apply([...(removed ?? []), work], personal);
+    assert.ok(!picker.buttons().includes("Undo"), button);
+    assert.match(picker.text(), /can no longer be undone/u);
+    assert.equal(desktop.saves.length, saves);
+  }
+});
+
 test("an open form closes when its entry or its catalog is no longer the one it came from", async (t) => {
   const personal = { identities: layer("personal") };
   const desktop = await openDesktop(t, { settings: { identities: [ANA, BEN] }, provenance: personal });
