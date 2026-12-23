@@ -18,11 +18,11 @@ expected-outcomes:
     - >-
         Every `git commit` and `git push` resolves identity from local disk with no network round trip and survives brief Controller unavailability once bound.
     - >-
-        Thread bindings are inspectable on disk and copyable to background child threads (`--from <parent-thread-id>`) before Desktop opens them.
+        Thread bindings are inspectable on disk and, in same-account topologies where the thread process can write `KIROSHI_GIT_IDENTITY_STATE_DIR`, copyable to background child threads (`--from <parent-thread-id>`) before Desktop opens them.
   negative:
     - >-
         Mid-thread updates to an identity record in OpenBao do not retroactively rewrite already-materialized thread files until the user switches or re-binds the thread (new threads always receive the fresh record from the Controller).
     - >-
-        Unbound threads created while Desktop is closed under `on-thread-open` mode remain unregistered until opened in Desktop, bound with **Use my identity**, or copied from a parent thread, causing the `git` shim to stop and prompt rather than pulling live.
+        Unbound threads created while Desktop is closed under `on-thread-open` mode remain unregistered until opened in Desktop, bound with **Use my identity**, or (in same-account writable-store topologies) copied from a parent thread, causing the `git` shim to stop and prompt rather than pulling live.
     - >-
         Deployments where the Kiroshi Agent runs under a separate container or service account must mount a shared `KIROSHI_GIT_IDENTITY_STATE_DIR` with compatible permissions (`KIROSHI_GIT_IDENTITY_GROUP_READABLE=1`) so thread processes can read files written by the Agent.
