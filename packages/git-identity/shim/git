@@ -236,13 +236,15 @@ has() { # any of these exact options
 action=${positionals[0]:-}
 is_write() {
   if has -h --help; then return 1; fi
-  case "$sub" in
-    commit | push | send-pack)
-      # `-n` means --no-verify for commit, and --dry-run for push.
-      if [ "$sub" != commit ] && has -n; then return 1; fi
-      ! has --dry-run || has --no-dry-run
+  case "$sub $action" in
+    commit\ * | pull\ * | push\ * | send-pack\ * | history\ * | filter-repo\ * | 'notes prune')
+      if has --dry-run && ! has --no-dry-run; then return 1; fi
       ;;
-    commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
+  esac
+  case "$sub" in
+    # `-n` means --dry-run here, but --no-verify for commit and --no-stat for pull.
+    push | send-pack) ! has -n ;;
+    commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
     merge) ! has --abort --quit && { ! has --no-commit || has --commit; } ;;
     # `pull --no-commit` still commits when the branch is configured to rebase.
     pull | rebase | am) ! has --abort --quit ;;
@@ -250,7 +252,7 @@ is_write() {
     stash) case "$action" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
     notes)
       case "$action" in '' | list | show | get-ref) return 1 ;; esac
-      ! has --abort
+      ! has --abort && { [ "$action" != prune ] || ! has -n; }
       ;;
     submodule) has --merge --rebase ;;
     replace) has -e --edit -g --graft --convert-graft-file ;;
