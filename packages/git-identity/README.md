@@ -18,6 +18,7 @@ Private SSH keys never leave your SSH agent.
 
 - **Pushes and pulls over HTTPS.** They log in with the credentials that Git on the server finds, such as its credential helper. Only the author and committer are the thread's. Use SSH remotes if the login must be the user's too.
 - **SSH, when the identity has no SSH public key.** Pushes and pulls then use the server's own keys. The picker shows which identities have a key.
+- **`git fetch` and annotated tags.** The thread's identity is for commits, pushes and pulls. `git fetch` connects with the server's own SSH configuration, and `git tag -a` names the server's account as the tagger.
 - **Commit signing.** The identity's SSH key is for pushing and pulling only. If the server's configuration signs commits (`commit.gpgSign`), Git signs them with the key set there (`user.signingKey`), even when it belongs to another account. The commit then has the thread's name and someone else's signature. Turn signing off for threads if that is not what you want.
 - **Add-on commands**, such as `git subtree`, and **hooks of commands that need no identity**, such as a `post-checkout` hook. Git runs them in a way that goes around the shim, so commits they make get the server's name, without a warning ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/6)). Hooks of `git commit` and other commands that need an identity do get the thread's name.
 
@@ -107,7 +108,7 @@ Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities
 
 The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
 
-The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, use an override for the host. Azure DevOps works by owner over SSH and with `https://dev.azure.com/acme/...` addresses. The older `https://acme.visualstudio.com/...` ones need an override for the whole host, `acme.visualstudio.com`.
+The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, use an override for the host. In Azure DevOps the owner is the organization, also in its older `https://acme.visualstudio.com/...` addresses.
 
 ## Choose when threads get an identity
 
