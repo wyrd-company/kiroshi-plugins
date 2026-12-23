@@ -233,26 +233,34 @@ has() { # any of these exact options
   return 1
 }
 
+is_on() { # whether the last option that matches either pattern matches $1, which turns it on, and not $2
+  local option list on=1
+  read -r -a list <<<"$options"
+  for option in "${list[@]}"; do
+    if [[ $option =~ ^($1)$ ]]; then on=0; elif [[ $option =~ ^($2)$ ]]; then on=1; fi
+  done
+  return $on
+}
+
 action=${positionals[0]:-}
 is_write() {
   if has -h --help; then return 1; fi
   case "$sub $action" in
-    commit\ * | pull\ * | push\ * | send-pack\ * | history\ * | filter-repo\ * | 'notes prune')
-      if has --dry-run && ! has --no-dry-run; then return 1; fi
-      ;;
+    # `-n` means --dry-run here, but --no-verify for commit and --no-stat for pull.
+    push\ * | send-pack\ * | 'notes prune') if is_on '-n|--dr.*' '--no-dr.*'; then return 1; fi ;;
+    commit\ * | pull\ * | history\ * | filter-repo\ *) if is_on '--dr.*' '--no-dr.*'; then return 1; fi ;;
   esac
   case "$sub" in
-    # `-n` means --dry-run here, but --no-verify for commit and --no-stat for pull.
-    push | send-pack) ! has -n ;;
-    commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
-    merge) ! has --abort --quit && { ! has --no-commit || has --commit; } ;;
+    push | send-pack | commit | commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
+    merge) ! has --abort --quit && ! is_on --no-commit --commit ;;
     # `pull --no-commit` still commits when the branch is configured to rebase.
     pull | rebase | am) ! has --abort --quit ;;
-    cherry-pick | revert) ! has --abort --quit && { ! has -n --no-commit || has --commit; } ;;
-    stash) case "$action" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
+    cherry-pick | revert) ! has --abort --quit && ! is_on '-n|--no-commit' --commit ;;
+    # Git reads a stash subcommand only from the first word. `git stash -m list` makes a stash.
+    stash) case "${words[1]:-}" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
     notes)
       case "$action" in '' | list | show | get-ref) return 1 ;; esac
-      ! has --abort && { [ "$action" != prune ] || ! has -n; }
+      ! has --abort
       ;;
     submodule) has --merge --rebase ;;
     replace) has -e --edit -g --graft --convert-graft-file ;;
