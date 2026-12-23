@@ -1,8 +1,8 @@
 # Git Identity for Kiroshi
 
-Kiroshi plugin that gives every T3 Code thread its user's Git author, email, and SSH key
+Kiroshi plugin that gives T3 Code threads their user's Git author, email, and SSH key
 
-Choose who you are once, in **Settings → Plugins** in T3 Code Desktop. Every thread you open on a paired T3 Code server then commits with that name and email, and pushes with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server.
+Choose who you are once, in **Settings → Plugins** in T3 Code Desktop. Threads you open on a paired T3 Code server then commit with that name and email, and push with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server. Two agents, OpenCode and Grok Build, are [not covered yet](#which-agents-are-covered).
 
 ![The identity picker in Settings → Plugins, listing two identities with their emails and SSH key](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/picker.png)
 
@@ -14,10 +14,21 @@ Choose who you are once, in **Settings → Plugins** in T3 Code Desktop. Every t
 
 Private SSH keys never leave your SSH agent.
 
+### Which agents are covered
+
+The shim finds the thread by the `T3CODE_THREAD_ID` variable, which T3 Code sets for the commands an agent runs. T3 Code 0.1.17 does that for some agents only:
+
+| Agent | Git runs as |
+| --- | --- |
+| Claude Code, Codex, Antigravity, Kiro, Muse Code, Pi, fx, ACP agents, and T3 Code's own terminals | The thread's identity. |
+| OpenCode and Grok Build | The server's own Git configuration, without a warning ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/7)). |
+
+To check an agent, ask it to run `echo "$T3CODE_THREAD_ID"` in a thread. If that prints nothing, the thread is not covered.
+
 ## Prerequisites
 
 - [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.2.0 or later, with a Kiroshi Agent for each T3 Code server.
-- Bash and Git on each server.
+- Bash and Git on each server, and Node.js 26.14 or later with npm to install the shim.
 - An SSH agent that the server's threads can reach, such as a forwarded one, if identities carry an SSH key.
 
 ## Install the plugin
@@ -125,7 +136,7 @@ The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
 | --- | --- |
 | `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
-| Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread. Check `command -v git`. |
+| Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread, or the agent is [not covered](#which-agents-are-covered). Check `command -v git` and `echo "$T3CODE_THREAD_ID"`. |
 | Commits by `git subtree` or another add-on command use the server's own Git configuration | Git starts add-on commands in a way that goes around the shim. Only Git's own commands and aliases are covered so far ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/6)). |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. Git uses the agent in the thread's `SSH_AUTH_SOCK`, not an `IdentityAgent` from the server's SSH configuration. |
 | `cannot read this thread's SSH public key` on a push or pull | The key file is missing from the state folder, or this account cannot read it. Choose **Use my identity** in the thread details card to write it again, or share the folder, as [above](#when-the-agent-runs-under-another-account). |

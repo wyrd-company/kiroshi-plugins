@@ -1,7 +1,7 @@
 {
   "name": "@wyrd-company/kiroshi-plugin-git-identity",
   "version": "0.0.0",
-  "description": "Kiroshi plugin that gives every T3 Code thread its user's Git author, email, and SSH key",
+  "description": "Kiroshi plugin that gives T3 Code threads their user's Git author, email, and SSH key",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://github.com/wyrd-company/kiroshi-plugins/tree/main/packages/git-identity#readme",

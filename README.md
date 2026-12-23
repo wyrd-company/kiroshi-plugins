@@ -8,7 +8,7 @@ This pnpm monorepo holds first-party plugins for [Kiroshi](https://github.com/wy
 
 Plugin packages live under [packages/](packages/README.md). Each package carries its own `README.md`, tests, and `Taskfile.yml` included from the repository root [Taskfile.yml](Taskfile.yml).
 
-- [Git Identity](packages/git-identity/README.md) gives every T3 Code thread its user's Git author, email, and SSH key.
+- [Git Identity](packages/git-identity/README.md) gives T3 Code threads their user's Git author, email, and SSH key.
 
 ## Credits
 
