@@ -237,8 +237,8 @@ const STYLES = `
   button:hover:not([aria-disabled="true"]) { background: var(--accent, transparent); }
   button.primary { color: var(--primary-foreground, inherit); background: var(--primary, transparent); border-color: transparent; }
   button.primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--primary) 90%, transparent); }
-  button.quiet { border-color: transparent; }
   button.destructive { color: var(--destructive-foreground, var(--foreground, inherit)); border-color: var(--destructive, currentColor); }
+  button.quiet { border-color: transparent; }
   button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
   :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
   form { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
@@ -582,7 +582,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
             const next = previous.toSpliced(index, 1);
             void saveCatalog(next, [h("p", null, `Removed ${name}.`), undo(previous, next)]);
           },
-          { class: "quiet", "aria-label": `Remove ${name}` },
+          { class: "quiet destructive", "aria-label": `Remove ${name}` },
         ),
     );
   }
