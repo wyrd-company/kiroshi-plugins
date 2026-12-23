@@ -209,6 +209,8 @@ function describeFailure({ code, message }) {
 const STYLES = `
   :host { display: block; }
   * { box-sizing: border-box; }
+  /* The host's --input colour is too faint for the outline of a control. */
+  button, input, textarea { --control-border: color-mix(in srgb, var(--foreground, currentColor) 50%, transparent); }
   .stack { display: grid; gap: 8px; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
   .apart { padding-top: 8px; border-top: 1px solid var(--border, currentColor); }
@@ -232,7 +234,7 @@ const STYLES = `
   .identity .text { display: grid; min-width: 0; }
   button {
     min-height: 28px; padding: 2px 10px; font: inherit; font-size: 0.75rem; font-weight: 500; color: var(--foreground, inherit);
-    background: transparent; border: 1px solid var(--input, currentColor); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
+    background: transparent; border: 1px solid var(--control-border); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
   }
   button:hover:not([aria-disabled="true"]) { background: var(--accent, transparent); }
   button.primary { color: var(--primary-foreground, inherit); background: var(--primary, transparent); border-color: transparent; }
@@ -245,7 +247,7 @@ const STYLES = `
   .field { display: grid; gap: 4px; min-width: 0; }
   .field :is(input, textarea) {
     width: 100%; min-height: 32px; padding: 4px 8px; font: inherit; color: inherit; background: var(--background, transparent);
-    border: 1px solid var(--input, currentColor); border-radius: calc(var(--radius, 8px) - 2px);
+    border: 1px solid var(--control-border); border-radius: calc(var(--radius, 8px) - 2px);
   }
   .field :is(input, textarea):read-only { opacity: 0.7; }
   .field [aria-invalid="true"] { border-color: var(--destructive, currentColor); }
