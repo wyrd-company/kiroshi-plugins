@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { createThreadStore } from "../src/thread-store.mjs";
+import { ANA, BEN, SHIM_DIR, scratchDirectory } from "./support.mjs";
+
+// Git's own directory holds the real binary, whatever wrappers the PATH of the test run has.
+const REAL_GIT_DIR = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+const THREAD = "thread:1/a%b";
+
+function setUp(t, { identity = ANA, threadId = THREAD } = {}) {
+  const home = scratchDirectory(t);
+  const state = join(home, "it's state");
+  const repo = join(home, "repo");
+  const env = {
+    HOME: home,
+    PATH: `${SHIM_DIR}:${REAL_GIT_DIR}:/usr/bin:/bin`,
+    GIT_CONFIG_NOSYSTEM: "1",
+    KIROSHI_GIT_IDENTITY_STATE_DIR: state,
+    T3CODE_THREAD_ID: threadId,
+  };
+  const real = (...args) => execFileSync(join(REAL_GIT_DIR, "git"), ["-C", repo, ...args], { env: { ...env, T3CODE_THREAD_ID: "" }, encoding: "utf8" }).trim();
+  execFileSync(join(REAL_GIT_DIR, "git"), ["init", "-q", "-b", "main", repo], { env });
+  real("config", "user.name", "Host Account");
+  real("config", "user.email", "host@example.com");
+  if (identity) createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write(threadId, identity, { replace: false, sourceTarget: { kind: "agent", agentId: "a", environmentId: "e" } });
+  const run = (args, extra = {}) => spawnSync("git", args, { cwd: repo, env: { ...env, ...extra }, encoding: "utf8" });
+  const git = (...args) => {
+    const result = run(args);
+    assert.equal(result.status, 0, `git ${args.join(" ")}\n${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const who = (ref = "HEAD") => real("log", "-1", "--format=%an <%ae> | %cn <%ce>", ref);
+  return { env, git, home, real, repo, run, state, who };
+}
+
+const signature = (email, name = ANA.name) => `${name} <${email}>`;
+
+test("a commit gets the thread's name and address, whatever the repository and environment say", (t) => {
+  const { git, real, run, who } = setUp(t);
+  real("config", "author.email", "repo-author@example.com");
+  real("config", "committer.email", "repo-committer@example.com");
+  const stale = { GIT_AUTHOR_NAME: "Stale", GIT_AUTHOR_EMAIL: "stale@example.com", GIT_COMMITTER_NAME: "Stale", GIT_COMMITTER_EMAIL: "stale@example.com" };
+  assert.equal(run(["commit", "--allow-empty", "-m", "--dry-run"], stale).status, 0);
+  const ana = signature("ana@example.com");
+  assert.equal(who(), `${ana} | ${ana}`);
+  git("commit", "--allow-empty", "-m", "by someone else", "--author=Cam <cam@example.com>");
+  assert.equal(who(), `Cam <cam@example.com> | ${ana}`);
+});
+
+test("the address follows the remote a push would go to", (t) => {
+  const { git, real, who } = setUp(t);
+  const commitEmail = () => {
+    git("commit", "--allow-empty", "-m", "x");
+    return who().match(/\| .*<(.*)>/u)[1];
+  };
+  assert.equal(commitEmail(), "ana@example.com");
+  real("remote", "add", "only", "https://user:pw@Git.Example.org:8443/Team/app.git");
+  assert.equal(commitEmail(), "ana@org.example");
+  real("remote", "add", "fork", "git@github.com:Acme/app.git");
+  assert.equal(commitEmail(), "ana@example.com");
+  real("remote", "add", "origin", "https://github.com/someone/app.git");
+  assert.equal(commitEmail(), "ana@example.com");
+  real("config", "branch.main.remote", "only");
+  assert.equal(commitEmail(), "ana@org.example");
+  real("config", "remote.pushDefault", "fork");
+  assert.equal(commitEmail(), "ana@acme.example");
+  real("config", "branch.main.pushRemote", "origin");
+  assert.equal(commitEmail(), "ana@example.com");
+  real("remote", "set-url", "--push", "origin", "ssh://git@github.com:22/acme/app.git");
+  assert.equal(commitEmail(), "ana@acme.example");
+});
+
+test("replayed commits keep their author, and a revert is newly authored", (t) => {
+  const { env, git, real, repo, who } = setUp(t);
+  const file = join(repo, "file");
+  const commit = (text) => {
+    writeFileSync(file, text);
+    real("add", "file");
+    execFileSync(join(REAL_GIT_DIR, "git"), ["-C", repo, "commit", "-qm", text], { env });
+  };
+  commit("base\n");
+  real("switch", "-qc", "topic");
+  commit("topic\n");
+  real("switch", "-q", "main");
+  real("config", "author.email", "repo-author@example.com");
+  const ana = signature("ana@example.com");
+  const host = "Host Account <host@example.com>";
+  git("cherry-pick", "topic");
+  assert.equal(who(), `${host} | ${ana}`);
+  git("revert", "--no-edit", "HEAD");
+  assert.equal(who(), `${ana} | ${ana}`);
+  git("rebase", "--force-rebase", "HEAD~1");
+  assert.equal(who(), `${ana} | ${ana}`);
+  const patch = join(repo, "..", "topic.patch");
+  writeFileSync(patch, real("format-patch", "-1", "--stdout", "topic") + "\n");
+  git("am", patch);
+  assert.equal(who(), `${host} | ${ana}`);
+});
+
+test("pushes offer only the thread's key and use the address of the named remote", (t) => {
+  const { home, real, run, state } = setUp(t);
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nfor arg; do printf '%s\\n' "$arg"; done >'${home}/ssh-args'\nprintf '%s' "$GIT_COMMITTER_EMAIL" >'${home}/email'\nexit 1\n`);
+  chmodSync(join(bin, "ssh"), 0o755);
+  real("commit", "--allow-empty", "-qm", "x");
+  real("remote", "add", "origin", "git@github.com:someone/app.git");
+  real("remote", "add", "work", "git@github.com:acme/app.git");
+  const push = (...args) => {
+    assert.notEqual(run(["push", ...args], { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, GIT_SSH: "/bin/false" }).status, 0);
+    return readFileSync(join(home, "email"), "utf8");
+  };
+  assert.equal(push("origin", "main"), "ana@example.com");
+  const args = readFileSync(join(home, "ssh-args"), "utf8").split("\n");
+  assert.equal(args[0], "-i");
+  assert.match(args[1], /\/keys\/[0-9a-f]{64}\.pub$/u);
+  assert.ok(args[1].startsWith(state), args[1]);
+  assert.equal(readFileSync(args[1], "utf8"), `${ANA.sshPublicKey}\n`);
+  assert.deepEqual(args.slice(2, 4), ["-o", "IdentitiesOnly=yes"]);
+  assert.equal(push("-o", "ci.skip", "work", "main"), "ana@acme.example");
+  assert.equal(push("--repo=work"), "ana@acme.example");
+  assert.equal(push("ssh://git@github.com/ACME/other.git", "main"), "ana@acme.example");
+});
+
+test("without an identity, writes stop and everything else runs", (t) => {
+  const { env, real, run } = setUp(t, { identity: null });
+  real("commit", "--allow-empty", "-qm", "x");
+  const head = real("rev-parse", "HEAD");
+  const refused = [
+    ["commit", "--allow-empty", "-m", "--dry-run"],
+    ["commit", "--allow-empty", "-m", "x", "--dry-run", "--no-dry-run"],
+    ["commit-tree", "HEAD^{tree}", "-m", "x"],
+    ["merge", "topic"],
+    ["merge", "--no-commit", "--commit", "topic"],
+    ["pull"],
+    ["pull", "--no-commit"],
+    ["rebase", "main"],
+    ["rebase", "--continue"],
+    ["cherry-pick", "HEAD"],
+    ["revert", "HEAD"],
+    ["am", "x.patch"],
+    ["push", "origin"],
+    ["send-pack", "origin"],
+    ["stash"],
+    ["stash", "push", "-m", "list"],
+    ["notes", "add", "-m", "list"],
+    ["notes", "--ref", "list", "append", "-m", "x"],
+    ["submodule", "update", "--merge"],
+    ["submodule", "update", "--rebase"],
+    ["replace", "--graft", "HEAD"],
+    ["hash-object", "-w", "-t", "commit", "--stdin"],
+    ["fast-import"],
+    ["filter-branch"],
+    ["filter-repo"],
+    ["replay", "--onto", "main", "topic"],
+    ["-c", "color.ui=never", "-C", ".", "commit", "--allow-empty", "-m", "x"],
+  ];
+  for (const args of refused) {
+    const { status, stderr } = run(args);
+    assert.equal(status, 1, args.join(" "));
+    assert.match(stderr, /needs a Git identity.*thread:1\/a%b/u, args.join(" "));
+  }
+  assert.match(run(["commit"]).stderr, /Use my identity[\s\S]*Settings → Plugins/u);
+  assert.doesNotMatch(run(["commit"]).stderr, /kiroshi-git-identity copy/u);
+
+  const passed = [
+    ["status"],
+    ["log", "--oneline"],
+    ["fetch"],
+    ["commit", "--dry-run", "--allow-empty"],
+    ["commit", "-h"],
+    ["push", "--dry-run", "origin"],
+    ["push", "-n", "origin"],
+    ["merge", "--abort"],
+    ["rebase", "--quit"],
+    ["cherry-pick", "--abort"],
+    ["cherry-pick", "-n", "HEAD"],
+    ["revert", "--no-commit", "HEAD"],
+    ["am", "--abort"],
+    ["stash", "list"],
+    ["notes", "list"],
+    ["replace", "-l"],
+    ["submodule", "status"],
+    ["hash-object", "-w", "-t", "blob", "--stdin"],
+    ["--version"],
+  ];
+  for (const args of passed) assert.doesNotMatch(run(args).stderr, /needs a Git identity/u, args.join(" "));
+  assert.equal(real("rev-parse", "HEAD"), head);
+
+  // Outside a thread the shim adds nothing.
+  assert.equal(run(["commit", "--allow-empty", "-m", "x"], { T3CODE_THREAD_ID: "" }).status, 0);
+  assert.equal(real("log", "-1", "--format=%an <%ae>"), "Host Account <host@example.com>");
+  assert.equal(env.T3CODE_THREAD_ID, THREAD);
+});
+
+test("aliases and repository iterators cannot go around the shim", (t) => {
+  const { git, home, real, repo, run, who } = setUp(t);
+  const ana = signature("ana@example.com");
+  real("config", "alias.ci", "-c core.abbrev=9 commit --allow-empty");
+  real("config", "alias.note", "ci -m 'two words'");
+  real("config", "alias.sh", "!f() { git commit --allow-empty -m \"$1\"; }; f");
+  git("note");
+  assert.equal(who(), `${ana} | ${ana}`);
+  assert.equal(real("log", "-1", "--format=%s"), "two words");
+  git("sh", "from a shell");
+  assert.equal(who(), `${ana} | ${ana}`);
+  assert.equal(real("log", "-1", "--format=%s"), "from a shell");
+
+  execFileSync(join(REAL_GIT_DIR, "git"), ["config", "--global", "maintained.repo", repo], { env: { HOME: home } });
+  for (const separator of [[], ["--"]]) {
+    git("for-each-repo", "--config=maintained.repo", ...separator, "commit", "--allow-empty", "-m", "each repo");
+    assert.equal(who(), `${ana} | ${ana}`);
+    assert.equal(real("log", "-1", "--format=%s"), "each repo");
+    real("reset", "-q", "--hard", "HEAD~1");
+  }
+
+  const library = join(home, "library");
+  execFileSync(join(REAL_GIT_DIR, "git"), ["clone", "-q", repo, library], { env: { HOME: home } });
+  real("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
+  git("submodule", "foreach", "--quiet", "git commit --allow-empty -m 'in a submodule'");
+  assert.equal(execFileSync(join(REAL_GIT_DIR, "git"), ["-C", join(repo, "library"), "log", "-1", "--format=%an <%ae>|%s"], { encoding: "utf8" }).trim(), `${ana}|in a submodule`);
+
+  real("config", "alias.loop", "!git loop");
+  const loop = run(["loop"]);
+  assert.notEqual(loop.status, 0);
+  assert.match(loop.stderr, /too many nested git calls/u);
+});
+
+test("an unregistered thread cannot commit through an alias", (t) => {
+  const { real, run } = setUp(t, { identity: null });
+  real("config", "alias.ci", "commit --allow-empty");
+  real("config", "alias.sh", "!git commit --allow-empty -m x");
+  for (const args of [["ci", "-m", "x"], ["sh"]]) assert.match(run(args).stderr, /needs a Git identity/u);
+});
+
+test("a record the shim cannot use stops the command instead of falling back", (t) => {
+  const { run, state } = setUp(t);
+  const file = join(state, "threads", "thread%3A1%2Fa%25b.json");
+  const good = readFileSync(file, "utf8");
+  for (const bad of ["{", good.replace('"version": 1', '"version": 2'), good.replace(/ {2}"defaultEmail".*\n/u, "")]) {
+    writeFileSync(file, bad);
+    const { status, stderr } = run(["commit", "--allow-empty", "-m", "x"]);
+    assert.equal(status, 1);
+    assert.match(stderr, /cannot be read/u);
+  }
+});
+
+test("a PATH that leads back to the shim fails", (t) => {
+  const { run } = setUp(t);
+  const { status, stderr } = run(["status"], { KIROSHI_REAL_GIT: join(SHIM_DIR, "git") });
+  assert.notEqual(status, 0);
+  assert.match(stderr, /found itself|too many nested/u);
+  const missing = run(["status"], { PATH: `${SHIM_DIR}:${scratchDirectory(t)}`, BASH_ENV: "" });
+  assert.notEqual(missing.status, 0);
+});
+
+test("a child thread copies its parent's identity once", (t) => {
+  const { env, home, repo, run, state, who } = setUp(t, { threadId: "parent" });
+  const child = { ...env, T3CODE_THREAD_ID: "child:2" };
+  const copy = (from, extra = {}) => spawnSync("kiroshi-git-identity", ["copy", "--from", from], { cwd: repo, env: { ...child, ...extra }, encoding: "utf8" });
+  assert.match(run(["commit"], { T3CODE_THREAD_ID: "child:2" }).stderr, /kiroshi-git-identity copy --from/u);
+  assert.match(copy("nobody").stderr, /has no Git identity/u);
+  assert.equal(copy("parent").status, 0);
+  assert.equal(copy("parent").status, 0);
+  assert.equal(statSync(join(state, "threads", "child%3A2.json")).mode & 0o777, 0o600);
+  assert.equal(run(["commit", "--allow-empty", "-m", "x"], { T3CODE_THREAD_ID: "child:2" }).status, 0);
+  assert.match(who(), /ana@example\.com/u);
+
+  createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write("other", BEN, { replace: false, sourceTarget: {} });
+  const refused = copy("other");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /already has a Git identity/u);
+  assert.match(readFileSync(join(state, "threads", "child%3A2.json"), "utf8"), /"id": "ana"/u);
+  assert.equal(copy("other", { T3CODE_THREAD_ID: "" }).status, 1);
+  assert.equal(spawnSync("kiroshi-git-identity", ["nonsense"], { env: child }).status, 2);
+  assert.equal(existsSync(join(home, ".local")), false);
+});

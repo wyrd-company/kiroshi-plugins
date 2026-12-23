@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+# Git shim for T3 Code servers. Put its directory ahead of the real git on the PATH of T3 Code threads.
+#
+# Inside a thread ($T3CODE_THREAD_ID), commands that author commits or publish refs run as the identity
+# that the Kiroshi Git Identity plugin registered for the thread, and stop when it has none. Every other
+# command, and every command outside a thread, runs the real git unchanged.
+#
+# Written for bash 3.2, the version macOS ships.
+
+die() {
+  printf 'git: %s\n' "$@" >&2
+  exit 1
+}
+
+self_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+# The shim's own lookups set this, so one that comes back means the PATH leads in a circle.
+if [ -n "${KIROSHI_GIT_SHIM_QUERY:-}" ]; then
+  die "the Kiroshi shim found itself instead of the real git. Check PATH and KIROSHI_REAL_GIT."
+fi
+# Hooks and shell aliases may run git again through the shim, so those calls get a limit instead.
+depth=${KIROSHI_GIT_SHIM_DEPTH:-0}
+case "$depth" in
+  [0-9] | 1[0-9]) export KIROSHI_GIT_SHIM_DEPTH=$((depth + 1)) ;;
+  *) die "too many nested git calls. Check your git wrappers, hooks and aliases." ;;
+esac
+
+real_git=${KIROSHI_REAL_GIT:-}
+if [ -z "$real_git" ]; then
+  IFS=: read -r -a path_dirs <<<"$PATH"
+  for dir in "${path_dirs[@]}"; do
+    [ -n "$dir" ] && [ -x "$dir/git" ] && [ ! -d "$dir/git" ] || continue
+    [ "$(cd -P -- "$dir" 2>/dev/null && pwd)" != "$self_dir" ] || continue
+    real_git=$dir/git
+    break
+  done
+fi
+if [ -z "$real_git" ]; then
+  echo 'git: the Kiroshi shim found no real git on PATH.' >&2
+  exit 127
+fi
+
+[ -n "${T3CODE_THREAD_ID:-}" ] || exec "$real_git" "$@"
+
+query_git() { KIROSHI_GIT_SHIM_QUERY=1 "$real_git" "$@"; }
+
+# --- What will this command run? ---------------------------------------------------------------------
+
+# Global options before the subcommand. Every lookup repeats them, so it sees the same repository.
+prefix=()
+words=("$@")
+take_global_options() {
+  while [ ${#words[@]} -gt 0 ]; do
+    case "${words[0]}" in
+      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --super-prefix)
+        prefix+=("${words[@]:0:2}")
+        words=("${words[@]:2}")
+        ;;
+      -*)
+        prefix+=("${words[0]}")
+        words=("${words[@]:1}")
+        ;;
+      *) break ;;
+    esac
+  done
+}
+take_global_options
+
+# Split an alias into words by Git's own quoting rules, without evaluating it.
+split_alias() {
+  local value=$1 word='' quote='' started='' char i
+  alias_words=()
+  for ((i = 0; i < ${#value}; i++)); do
+    char=${value:i:1}
+    if [ "$char" = "\\" ] && [ "$quote" != "'" ]; then
+      i=$((i + 1))
+      word+=${value:i:1}
+      started=1
+    elif [ -n "$quote" ]; then
+      if [ "$char" = "$quote" ]; then quote=''; else word+=$char; fi
+    else
+      case "$char" in
+        "'" | '"') quote=$char started=1 ;;
+        ' ' | $'\t' | $'\n')
+          if [ -n "$started" ]; then alias_words+=("$word"); fi
+          word='' started=''
+          ;;
+        *) word+=$char started=1 ;;
+      esac
+    fi
+  done
+  if [ -n "$started" ]; then alias_words+=("$word"); fi
+  [ -z "$quote" ]
+}
+
+find_alias() { # sets alias_value, or fails when $1 is not an alias
+  local record key found=1
+  while IFS= read -r -d '' record; do
+    key=${record%%$'\n'*}
+    if [ "$key" = "alias.$1" ] || [ "$key" = "alias.$1.command" ]; then
+      alias_value=${record#*$'\n'}
+      found=0
+    fi
+  done < <(query_git "${prefix[@]}" config -z --get-regexp '^alias\.' 2>/dev/null)
+  return $found
+}
+
+quoted_self_dir="'${self_dir//\'/\'\\\'\'}'"
+keep_shim="PATH=$quoted_self_dir:\$PATH; export PATH;"
+
+# Git expands its aliases itself, so find out what each one runs. Builtins win over aliases.
+if [ ${#words[@]} -gt 0 ]; then
+  builtins=$'\n'$(query_git --list-cmds=builtins)$'\n' || exit
+fi
+seen=' '
+while [ ${#words[@]} -gt 0 ]; do
+  sub=${words[0]}
+  case "$builtins" in *$'\n'"$sub"$'\n'*) break ;; esac
+  find_alias "$sub" || break
+  case "$seen" in *" $sub "*) die "alias '$sub' calls itself." ;; esac
+  seen+="$sub "
+  if [ "${alias_value:0:1}" = '!' ]; then
+    # Git puts its own directory first on the PATH of a shell alias. Put the shim back in front.
+    prefix+=(-c "alias.$sub=!$keep_shim ${alias_value:1}")
+    break
+  fi
+  split_alias "$alias_value" && [ ${#alias_words[@]} -gt 0 ] || die "alias '$sub' cannot be read."
+  words=("${alias_words[@]}" "${words[@]:1}")
+  take_global_options
+done
+sub=${words[0]:-}
+
+# --- Does it author commits or publish refs? ---------------------------------------------------------
+
+# Options of these commands that take the next word as their value, so that `commit -m --dry-run`
+# is a message and not a dry run.
+short_values='' long_values='' short_optional=''
+case "$sub" in
+  commit)
+    short_values=mFcCt short_optional=Su
+    long_values='message file author date template reuse-message reedit-message trailer fixup squash pathspec-from-file cleanup'
+    ;;
+  commit-tree) short_values=pmF short_optional=S ;;
+  merge)
+    short_values=mFsX short_optional=S
+    long_values='message file strategy strategy-option cleanup into-name'
+    ;;
+  pull)
+    short_values=sXjo short_optional=S
+    long_values='strategy strategy-option jobs server-option upload-pack depth deepen shallow-since shallow-exclude refmap filter'
+    ;;
+  rebase)
+    short_values=CxsX short_optional=S
+    long_values='onto exec strategy strategy-option whitespace empty'
+    ;;
+  cherry-pick | revert)
+    short_values=mX short_optional=S
+    long_values='mainline strategy strategy-option cleanup empty'
+    ;;
+  am)
+    short_values=Cp short_optional=S
+    long_values='directory whitespace exclude include patch-format quoted-cr empty resolvemsg'
+    ;;
+  notes)
+    short_values=mFcC
+    long_values='ref message file reuse-message reedit-message strategy'
+    ;;
+  hash-object) short_values=t long_values=path ;;
+  push | send-pack)
+    short_values=o
+    long_values='repo receive-pack exec push-option recurse-submodules remote'
+    ;;
+  submodule)
+    short_values=jb
+    long_values='jobs branch depth reference filter'
+    ;;
+esac
+
+options=' ' positionals=() repo_option='' object_type=blob
+parse_words() {
+  local i j word name value cluster letter
+  for ((i = 1; i < ${#words[@]}; i++)); do
+    word=${words[i]}
+    case "$word" in
+      --)
+        positionals+=("${words[@]:i+1}")
+        break
+        ;;
+      --*)
+        name=${word%%=*}
+        options+="$name "
+        value=${word#*=}
+        if [ "$name" = "$word" ]; then
+          case " $long_values " in
+            *" ${name#--}"*)
+              i=$((i + 1))
+              value=${words[i]:-}
+              ;;
+          esac
+        fi
+        case "$name" in --repo | --remote) repo_option=$value ;; esac
+        ;;
+      -?*)
+        cluster=${word:1}
+        for ((j = 0; j < ${#cluster}; j++)); do
+          letter=${cluster:j:1}
+          options+="-$letter "
+          case "$short_optional" in *"$letter"*) break ;; esac
+          case "$short_values" in
+            *"$letter"*)
+              value=${cluster:j+1}
+              if [ -z "$value" ]; then
+                i=$((i + 1))
+                value=${words[i]:-}
+              fi
+              if [ "$sub$letter" = hash-objectt ]; then object_type=$value; fi
+              break
+              ;;
+          esac
+        done
+        ;;
+      *) positionals+=("$word") ;;
+    esac
+  done
+}
+parse_words
+
+has() { # any of these exact options
+  local option
+  for option in "$@"; do
+    case "$options" in *" $option "*) return 0 ;; esac
+  done
+  return 1
+}
+
+action=${positionals[0]:-}
+is_write() {
+  if has -h --help; then return 1; fi
+  case "$sub" in
+    commit | push | send-pack)
+      # `-n` means --no-verify for commit, and --dry-run for push.
+      if [ "$sub" != commit ] && has -n; then return 1; fi
+      ! has --dry-run || has --no-dry-run
+      ;;
+    commit-tree | fast-import | filter-branch | filter-repo | replay | history) return 0 ;;
+    merge) ! has --abort --quit && { ! has --no-commit || has --commit; } ;;
+    # `pull --no-commit` still commits when the branch is configured to rebase.
+    pull | rebase | am) ! has --abort --quit ;;
+    cherry-pick | revert) ! has --abort --quit && { ! has -n --no-commit || has --commit; } ;;
+    stash) case "$action" in list | show | apply | pop | drop | clear | branch | store) return 1 ;; esac ;;
+    notes)
+      case "$action" in '' | list | show | get-ref) return 1 ;; esac
+      ! has --abort
+      ;;
+    submodule) has --merge --rebase ;;
+    replace) has -e --edit -g --graft --convert-graft-file ;;
+    hash-object) has -w && [ "$object_type" = commit ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# `for-each-repo` and `submodule foreach` start git from Git's own directory, so send those calls back
+# through the shim. Each one is then judged by its own subcommand and repository.
+foreach_index() { # prints where the command word of `submodule foreach` is
+  local i=1
+  while [ "${words[i]:-}" = -q ] || [ "${words[i]:-}" = --quiet ]; do i=$((i + 1)); done
+  [ "${words[i]:-}" = foreach ] || return 1
+  i=$((i + 1))
+  while :; do
+    case "${words[i]:-}" in
+      -q | --quiet | --recursive) i=$((i + 1)) ;;
+      --) i=$((i + 1)) && break ;;
+      *) break ;;
+    esac
+  done
+  [ "$i" -lt ${#words[@]} ] && echo "$i"
+}
+if [ "$sub" = for-each-repo ]; then
+  i=1
+  while :; do
+    case "${words[i]:-}" in
+      --config) i=$((i + 2)) ;;
+      --config=* | --keep-going) i=$((i + 1)) ;;
+      --) i=$((i + 1)) && break ;;
+      *) break ;;
+    esac
+  done
+  if [ "$i" -lt ${#words[@]} ]; then
+    words=("${words[@]:0:i}" -c "alias.kiroshi-dispatch=!exec $quoted_self_dir/git" kiroshi-dispatch "${words[@]:i}")
+    # Everything after `--` belongs to the inner command.
+    case " ${words[*]:0:i} " in *' -- '*) ;; *) words=("${words[@]:0:i}" -- "${words[@]:i}") ;; esac
+  fi
+elif [ "$sub" = submodule ] && i=$(foreach_index); then
+  words[i]="$keep_shim ${words[i]}"
+fi
+
+is_write || exec "$real_git" "${prefix[@]}" "${words[@]}"
+
+# --- Who is this thread? -----------------------------------------------------------------------------
+
+state_dir=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
+thread_file=${T3CODE_THREAD_ID//%/%25}
+thread_file=${thread_file//\//%2F}
+thread_file=$state_dir/threads/${thread_file//:/%3A}.json
+
+if [ ! -r "$thread_file" ]; then
+  {
+    if [ -e "$thread_file" ]; then
+      echo "git: this thread has a Git identity, but this account cannot read $thread_file."
+      echo '     Ask whoever runs this server to share that directory (KIROSHI_GIT_IDENTITY_GROUP_READABLE).'
+    else
+      echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
+      echo '     Ask the user to click "Use my identity" in the thread details card in T3 Code, then run the command again.'
+      echo '     If they have not chosen an identity, they do that first in Settings → Plugins → Git Identity.'
+      if [ -w "$state_dir/threads" ]; then
+        echo '     A thread that another thread started can take its identity: kiroshi-git-identity copy --from <parent-thread-id>'
+      fi
+    fi
+  } >&2
+  exit 1
+fi
+
+# The plugin writes one JSON member per line, and its values never need an escape other than \" and \\.
+version='' name='' default_email='' ssh_key='' override_keys=() override_emails=()
+unescape() {
+  value=${1//\\\"/\"}
+  value=${value//\\\\/\\}
+}
+top_level='^  "([A-Za-z]+)": "(.*)",?$'
+nested='^    "([^"]+)": "(.*)",?$'
+section=''
+while IFS= read -r line; do
+  if [[ $line =~ $top_level ]]; then
+    unescape "${BASH_REMATCH[2]}"
+    case "${BASH_REMATCH[1]}" in
+      name) name=$value ;;
+      defaultEmail) default_email=$value ;;
+      sshPublicKeyPath) ssh_key=$value ;;
+    esac
+  elif [[ $line =~ $nested ]] && [ "$section" = emailOverrides ]; then
+    unescape "${BASH_REMATCH[2]}"
+    override_keys+=("${BASH_REMATCH[1]}")
+    override_emails+=("$value")
+  else
+    case "$line" in
+      '  "version": 1,') version=1 ;;
+      '  "emailOverrides": {') section=emailOverrides ;;
+      '  }'*) section='' ;;
+    esac
+  fi
+done <"$thread_file"
+if [ "$version" != 1 ] || [ -z "$name" ] || [ -z "$default_email" ]; then
+  die "the Git identity saved for this thread cannot be read. Ask the user to click \"Switch to mine\" or \"Use my identity\" in the thread details card."
+fi
+
+# --- Which address does this repository get? ---------------------------------------------------------
+
+in_repo() { query_git "${prefix[@]}" "$@" 2>/dev/null; }
+
+remote_url() { # prints the URL that a remote name or a literal URL stands for
+  [ -n "$1" ] && [ "$1" != . ] || return 1
+  in_repo remote get-url --push "$1" || in_repo remote get-url "$1" && return
+  case "$1" in *:* | */*) printf '%s\n' "$1" ;; *) return 1 ;; esac
+}
+
+target_url() {
+  local explicit='' branch remotes
+  case "$sub" in push | send-pack) explicit=${action:-$repo_option} ;; esac
+  # send-pack may name its remote beside the URL, and the URL is where it publishes.
+  if [ -n "$explicit" ]; then
+    remote_url "$explicit"
+    return
+  fi
+  if branch=$(in_repo symbolic-ref --short -q HEAD); then
+    remote_url "$(in_repo config "branch.$branch.pushRemote")" && return
+  fi
+  remote_url "$(in_repo config remote.pushDefault)" && return
+  if [ -n "$branch" ]; then remote_url "$(in_repo config "branch.$branch.remote")" && return; fi
+  remote_url origin && return
+  remotes=$(in_repo remote)
+  case "$remotes" in '' | *$'\n'*) return 1 ;; esac
+  remote_url "$remotes"
+}
+
+override_email() { # sets email when the identity has an address for $1
+  local i
+  for ((i = 0; i < ${#override_keys[@]}; i++)); do
+    if [ "${override_keys[i]}" = "$1" ]; then
+      email=${override_emails[i]}
+      return 0
+    fi
+  done
+  return 1
+}
+
+email=$default_email
+if [ ${#override_keys[@]} -gt 0 ] && url=$(target_url); then
+  url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+  host='' path=''
+  if [[ $url =~ ^[a-z][a-z0-9+.-]*://([^/]*)/(.*)$ ]]; then
+    host=${BASH_REMATCH[1]} path=${BASH_REMATCH[2]}
+    host=${host##*@}
+    host=${host%:*}
+  elif [[ $url =~ ^([^/:]+):(.*)$ ]]; then
+    host=${BASH_REMATCH[1]##*@} path=${BASH_REMATCH[2]#/}
+  fi
+  # A repository at the root of its host has no owner.
+  owner=''
+  case "$path" in */*) owner=${path%%/*} ;; esac
+  if [ -n "$host" ]; then override_email "$owner" || override_email "$host" || :; fi
+fi
+
+# --- Run it ------------------------------------------------------------------------------------------
+
+# Configuration in the repository, such as author.email, would otherwise win over user.email.
+identity=(-c "user.name=$name" -c "user.email=$email" -c "committer.name=$name" -c "committer.email=$email")
+case "$sub" in
+  # Commands that replay commits keep each commit's own author, so they are not in this list.
+  commit | commit-tree | merge | pull | revert | stash | notes | hash-object | fast-import)
+    identity+=(-c "author.name=$name" -c "author.email=$email")
+    ;;
+esac
+export GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_SSH
+if [ -n "$ssh_key" ]; then
+  export GIT_SSH_COMMAND="ssh -i '${ssh_key//\'/\'\\\'\'}' -o IdentitiesOnly=yes"
+  identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
+fi
+exec "$real_git" "${prefix[@]}" "${identity[@]}" "${words[@]}"

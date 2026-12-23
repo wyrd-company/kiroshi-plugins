@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Companion to the Git shim. Gives a T3 Code thread the Git identity of the thread that started it.
+
+# shellcheck disable=SC2016 # The usage text names the variable.
+usage='Usage: kiroshi-git-identity copy --from <parent-thread-id>
+
+Gives this T3 Code thread ($T3CODE_THREAD_ID) the Git identity of another thread on the same server.
+Needs write access to the Git Identity plugin'"'"'s state directory.'
+
+fail() {
+  printf 'kiroshi-git-identity: %s\n' "$1" >&2
+  exit 1
+}
+
+case "${1:-}" in -h | --help) printf '%s\n' "$usage" && exit ;; esac
+if [ "$#" -ne 3 ] || [ "$1" != copy ] || [ "$2" != --from ] || [ -z "$3" ]; then
+  printf '%s\n' "$usage" >&2
+  exit 2
+fi
+[ -n "${T3CODE_THREAD_ID:-}" ] || fail 'run this inside a T3 Code thread. T3CODE_THREAD_ID is not set.'
+
+threads=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/threads
+record_path() {
+  local id=${1//%/%25}
+  id=${id//\//%2F}
+  printf '%s/%s.json' "$threads" "${id//:/%3A}"
+}
+from=$(record_path "$3")
+to=$(record_path "$T3CODE_THREAD_ID")
+
+[ -r "$from" ] || fail "thread $3 has no Git identity on this server that this account can read."
+[ -w "$threads" ] || fail "this account cannot write to $threads. Use \"Use my identity\" in the thread details card instead."
+
+# Publish the complete copy with a hard link, which fails instead of replacing an identity.
+temporary=$(mktemp "$to.XXXXXXXX") || exit
+trap 'rm -f -- "$temporary"' EXIT
+cp -p -- "$from" "$temporary" || exit
+if ! ln -- "$temporary" "$to" 2>/dev/null; then
+  [ -e "$to" ] || fail "could not write $to."
+  cmp -s -- "$from" "$to" || fail 'this thread already has a Git identity. Change it with "Switch to mine" in the thread details card.'
+fi
+echo "This thread now uses the Git identity of thread $3."
