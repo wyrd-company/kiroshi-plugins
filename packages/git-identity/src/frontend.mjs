@@ -373,10 +373,15 @@ function mountSidebarStatus({ element, scope, host, signal }) {
 function observeThreads({ threads, sink, signal, callOperation, activeTargets, onActiveTargetsChange, onSettingsChange }) {
   let listed = threads;
   let turn = 0;
-  /** Text for each bound thread, and `null` for one without an identity. */
+  /** Text for each bound thread, and `null` for one without an identity or with its server offline. */
   const values = new Map();
   const toText = (identity) => identity && label(identity).slice(0, FIELD_TEXT_MAX_LENGTH);
-  const show = (shown) => sink.set(shown.filter((thread) => values.has(keyOf(thread))).map((thread) => ({ thread, value: values.get(keyOf(thread)) })));
+  function show(shown) {
+    const online = new Set(onlineAgents(activeTargets()).map(({ environmentId }) => environmentId));
+    // Kiroshi keeps the last value it got for a thread, so an offline server's threads need an empty one.
+    for (const thread of shown) if (!online.has(thread.environmentId)) values.set(keyOf(thread), null);
+    sink.set(shown.filter((thread) => values.has(keyOf(thread))).map((thread) => ({ thread, value: values.get(keyOf(thread)) })));
+  }
 
   async function readServer(environmentId, wanted, isStale) {
     for (let start = 0; start < wanted.length; start += THREADS_PER_CALL) {
@@ -414,7 +419,10 @@ function observeThreads({ threads, sink, signal, callOperation, activeTargets, o
     show([thread]);
   }, signal);
   const readAll = () => void read(() => true);
-  onActiveTargetsChange(readAll);
+  onActiveTargetsChange(() => {
+    show(listed);
+    readAll();
+  });
   onSettingsChange(readAll);
   readAll();
   return {

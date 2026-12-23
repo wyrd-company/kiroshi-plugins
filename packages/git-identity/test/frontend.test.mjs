@@ -408,6 +408,38 @@ test("the thread field asks each online server and fails only when all of them d
   assert.deepEqual(failures, ["env is down"]);
 });
 
+test("the thread field empties while a server is offline and fills again when it returns", async (t) => {
+  const agent = (environmentId) => ({ kind: "agent", agentId: environmentId, environmentId });
+  const desktop = await openDesktop(t, { settings: { identity: "ben" }, threads: { t1: summary(ANA), t2: summary(ANA) }, targets: [agent("env"), agent("env2")] });
+  const other = { environmentId: "env2", threadId: "t2" };
+  const values = new Map();
+  const threads = [desktop.openThread("t1").thread, other];
+  const observer = desktop.find("git-identity").observe({ ...desktop.host, threads, signal: new AbortController().signal, sink: { set: (entries) => entries.forEach(({ thread, value }) => values.set(thread.threadId, value)), fail: assert.fail } });
+  const card = desktop.mount("thread-identity", desktop.openThread("t1"));
+  await settled();
+  assert.match(values.get("t1"), /ana@/u);
+
+  // The other server keeps its values, even while this one's switch ends after it went offline.
+  const answers = holdAnswers(desktop, "bind-thread-identity");
+  await card.click("Switch to mine");
+  desktop.changeTargets([agent("env2")]);
+  assert.equal(values.get("t1"), null);
+  await answers.release();
+  assert.equal(values.get("t1"), null);
+  assert.match(values.get("t2"), /ana@/u);
+  observer.update([other]);
+  observer.update(threads);
+  await settled();
+  assert.equal(values.get("t1"), null);
+
+  desktop.changeTargets([agent("env"), agent("env2")]);
+  await settled();
+  assert.match(values.get("t1"), /ben@/u);
+
+  desktop.changeTargets([]);
+  assert.deepEqual([...values.values()], [null, null]);
+});
+
 const sectionScope = (desktop) => ({ pluginId: "wyrd.git-identity", settings: desktop.settings, targets: [{ target: { kind: "controller" }, status: "active" }] });
 const layer = (layerKind) => ({ layerId: "l", layerName: "L", layerKind, revision: 1 });
 
