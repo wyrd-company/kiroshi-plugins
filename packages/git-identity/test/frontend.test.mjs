@@ -511,7 +511,7 @@ test("a personal catalog can be added to, edited, removed and restored", async (
   const picker = desktop.mount("identity-picker", sectionScope(desktop));
   await settled();
   assert.match(picker.text(), /Old.*This entry is incomplete/u);
-  assert.deepEqual(picker.buttons(), [`Edit ${ANA.name}`, `Remove ${ANA.name}`, "Edit Old", "Remove Old", "Add identity", "Remove personal catalog"]);
+  assert.deepEqual(picker.buttons(), [`Edit ${ANA.name} (${ANA.defaultEmail})`, `Remove ${ANA.name} (${ANA.defaultEmail})`, "Edit Old", "Remove Old", "Add identity", "Remove personal catalog"]);
 
   const fill = (values) => {
     for (const [id, value] of Object.entries(values)) picker.root.querySelector(`#${id}`).value = value;
@@ -533,7 +533,7 @@ test("a personal catalog can be added to, edited, removed and restored", async (
   assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, broken, { ...BEN, emailOverrides: { acme: "ben@acme.example" } }] });
   assert.ok(!picker.root.querySelector("form"));
 
-  await picker.click(`Edit ${ANA.name}`);
+  await picker.click(`Edit ${ANA.name} (${ANA.defaultEmail})`);
   assert.equal(picker.root.querySelector("#id").readOnly, true);
   fill({ name: "Ana" });
   picker.root.querySelector("form").requestSubmit();
@@ -554,7 +554,7 @@ test("a removal can be undone only until something else changes the catalog", as
   const personal = { identities: layer("personal") };
   const work = { ...BEN, id: "work" };
   for (const [button, removed, provenance] of [
-    [`Remove ${BEN.name}`, [ANA], personal],
+    [`Remove ${BEN.name} (${BEN.defaultEmail})`, [ANA], personal],
     ["Remove personal catalog", undefined, {}],
   ]) {
     const desktop = await openDesktop(t, { settings: { identities: [ANA, BEN] }, provenance: personal });
@@ -592,7 +592,7 @@ test("an open form closes when its entry or its catalog is no longer the one it 
   await settled();
 
   // Unrelated entries come and go without costing the user what they typed.
-  await picker.click("Edit Ben Ito");
+  await picker.click("Edit Ben Ito (ben@example.com)");
   picker.root.querySelector("#name").value = "Ben I.";
   await apply([ANA, BEN, { ...BEN, id: "ben2", name: "Ben Two" }], personal);
   assert.equal(picker.root.querySelector("#name").value, "Ben I.");
@@ -601,12 +601,12 @@ test("an open form closes when its entry or its catalog is no longer the one it 
   assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, { ...BEN, name: "Ben I." }, { ...BEN, id: "ben2", name: "Ben Two" }] });
 
   await apply([ANA, BEN], personal);
-  await picker.click("Edit Ben Ito");
+  await picker.click("Edit Ben Ito (ben@example.com)");
   await apply([BEN], personal);
   assert.ok(!form());
   assert.match(picker.text(), /form was closed without saving/u);
 
-  for (const open of ["Edit Ben Ito", "Add identity"]) {
+  for (const open of ["Edit Ben Ito (ben@example.com)", "Add identity"]) {
     await apply([BEN], personal);
     await picker.click(open);
     await picker.click("Remove personal catalog");
@@ -623,7 +623,7 @@ test("a form survives a failed save, and closes after one that Kiroshi has alrea
   const desktop = await openDesktop(t, { settings: { identities: [BEN] }, provenance: personal });
   const picker = desktop.mount("identity-picker", sectionScope(desktop));
   await settled();
-  await picker.click("Edit Ben Ito");
+  await picker.click("Edit Ben Ito (ben@example.com)");
   picker.root.querySelector("#name").value = "Ben I.";
   desktop.saveResult = { ok: false, message: "Try again." };
   picker.root.querySelector("form").requestSubmit();

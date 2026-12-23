@@ -556,6 +556,8 @@ function mountPicker({ element, scope: initial, host, signal }) {
     const known = catalog.identities.find(({ id }) => id === entry?.id);
     const identity = known ?? entry ?? {};
     const name = identity.name || identity.id || `Entry ${index + 1}`;
+    // Two identities can share a name, and a button is also read or heard without its row.
+    const fullName = identity.defaultEmail ? `${name} (${identity.defaultEmail})` : name;
     const details = known ? describeIdentity(known) : loading ? "Checking…" : "This entry is incomplete, so it cannot be used.";
     const text = h(
       "span",
@@ -574,7 +576,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
             text,
           )
         : h("div", { class: "text grow" }, text),
-      editable() && button(`edit ${index}`, "Edit", () => openEditor(index), { class: "quiet", "aria-label": `Edit ${name}` }),
+      editable() && button(`edit ${index}`, "Edit", () => openEditor(index), { class: "quiet", "aria-label": `Edit ${fullName}` }),
       editable() &&
         button(
           `remove ${index}`,
@@ -582,9 +584,9 @@ function mountPicker({ element, scope: initial, host, signal }) {
           () => {
             const previous = configured();
             const next = previous.toSpliced(index, 1);
-            void saveCatalog(next, [h("p", null, `Removed ${name}.`), undo(previous, next)]);
+            void saveCatalog(next, [h("p", null, `Removed ${fullName}.`), undo(previous, next)]);
           },
-          { class: "quiet destructive", "aria-label": `Remove ${name}` },
+          { class: "quiet destructive", "aria-label": `Remove ${fullName}` },
         ),
     );
   }
