@@ -305,14 +305,20 @@ run_git() {
   exec "$real_git" "${prefix[@]}" "$@"
 }
 
-is_write || run_git "${words[@]}"
-
 # --- Who is this thread? -----------------------------------------------------------------------------
 
 state_dir=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
 thread_file=${T3CODE_THREAD_ID//%/%25}
 thread_file=${thread_file//\//%2F}
 thread_file=$state_dir/threads/${thread_file//:/%3A}.json
+
+if ! is_write; then
+  case "$sub" in
+    # A dry run or preview of these still connects to the remote, so it uses the thread's key when there is one.
+    pull | push | send-pack) [ -r "$thread_file" ] || run_git "${words[@]}" ;;
+    *) run_git "${words[@]}" ;;
+  esac
+fi
 
 if [ ! -r "$thread_file" ]; then
   {

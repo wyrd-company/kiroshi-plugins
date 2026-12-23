@@ -201,6 +201,13 @@ exit 1
   assert.equal(push("--repo=work"), "ana@acme.example");
   assert.equal(push("ssh://git@github.com/ACME/other.git", "main"), "ana@acme.example");
 
+  // A dry run or a preview connects too.
+  for (const args of [["push", "--dry-run", "origin", "main"], ["pull", "--dry-run", "origin", "main"], ["pull", "--no-rebase", "--no-commit", "origin", "main"]]) {
+    rmSync(path("connection"));
+    assert.notEqual(run(args, { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin` }).status, 0);
+    assertOnlyThreadKey();
+  }
+
   // The server has keys of its own for this host. Everything else it says about the host still applies.
   writeFileSync(
     path("ssh_config"),
