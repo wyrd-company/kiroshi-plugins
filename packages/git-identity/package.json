@@ -36,7 +36,7 @@
     },
     "configuration": {
       "title": "Git Identity",
-      "description": "Chooses the name, email, and SSH key your threads use for Git on every paired server.",
+      "description": "Chooses the name, email, and SSH key your threads use for Git on paired servers with the plugin's Git shim. OpenCode and Grok Build threads still use the server's own Git account.",
       "settings": {
         "identity": {
           "type": "string",
