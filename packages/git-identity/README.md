@@ -1,0 +1,129 @@
+# Git Identity for Kiroshi
+
+Kiroshi plugin that gives every T3 Code thread its user's Git author, email, and SSH key
+
+Choose who you are once, in **Settings → Plugins** in T3 Code Desktop. Every thread you open on a paired T3 Code server then commits with that name and email, and pushes with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server.
+
+![The identity picker in Settings → Plugins, listing two identities with their emails and SSH key](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/picker.png)
+
+## How it works
+
+- The Kiroshi Controller holds the catalog of identities, in OpenBao, Vault or Kiroshi settings. An identity is public information: a name, a default email, emails for particular repository owners or hosts, and an SSH public key.
+- When you open a thread, or when it is created if the server allows that, the Kiroshi Agent beside the T3 Code server saves your identity for that thread in a file.
+- A small `git` shim on the server reads that file. In a T3 Code thread, commands that write commits or publish them use the thread's identity, and stop with instructions if it has none. Other commands, and Git outside a thread, run unchanged.
+
+Private SSH keys never leave your SSH agent.
+
+## Prerequisites
+
+- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.2.0 or later, with a Kiroshi Agent for each T3 Code server.
+- Bash and Git on each server.
+- An SSH agent that the server's threads can reach, such as a forwarded one, if identities carry an SSH key.
+
+## Install the plugin
+
+As the service owner, open `/controller` on your Kiroshi service:
+
+1. Stage and trust `@wyrd-company/kiroshi-plugin-git-identity`.
+2. Add it to a policy, and bind the policy to the Controller and to each Agent.
+
+[Manage plugins, policies, and layered configuration](https://github.com/wyrd-company/kiroshi/blob/main/docs/user/manage-plugins-and-policies.md) explains both steps. Each user then turns the plugin on in **Settings → Plugins** and approves its two permissions: reading its own settings, and calling its own operations on the Controller.
+
+## Install the shim
+
+Do this on each T3 Code server. Install the package, then start T3 Code with the package's `shim` folder first on its `PATH`:
+
+```sh
+npm install --global @wyrd-company/kiroshi-plugin-git-identity
+export PATH="$(npm root --global)/@wyrd-company/kiroshi-plugin-git-identity/shim:$PATH"
+```
+
+Set `PATH` where the T3 Code server gets its environment, such as its service unit. A login shell that puts other folders first can hide the shim, so check from a thread that `command -v git` prints the shim's path.
+
+### When the Agent runs under another account
+
+By default the Agent and the threads share one account and one folder, `~/.local/state/kiroshi-git-identity`, that only this account can read. If the Agent runs in a container or under a service account:
+
+1. Mount one folder at the same path for both, and set `KIROSHI_GIT_IDENTITY_STATE_DIR` to that path for both.
+2. Give both accounts a common group that owns the folder, and set `KIROSHI_GIT_IDENTITY_GROUP_READABLE=1` for the Agent. If the group is not the Agent's primary group, set the folder's set-group-ID bit (`chmod g+s`), so new files get the right group.
+
+## Provide the identities
+
+### From OpenBao or Vault
+
+Store one KV version 2 secret for each identity. The secret's name is the identity's ID:
+
+```sh
+bao kv put -mount=secret git/identities/ana - <<'JSON'
+{
+  "name": "Ana Lee",
+  "defaultEmail": "ana@example.com",
+  "emailOverrides": { "acme": "ana@acme.example" },
+  "sshPublicKey": "ssh-ed25519 AAAA... ana@laptop"
+}
+JSON
+```
+
+Set `KIROSHI_GIT_IDENTITY_BAO_PATH=git/identities` for the Controller, and give it an address and a token that can list and read that path. It runs the `bao` command, so the command must be installed there.
+
+### From Kiroshi settings
+
+Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities` setting. Publish it in the team base to give everyone the same list. If the team base has none, each user can add their own identities in **Settings → Plugins**.
+
+### Fields
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Up to 64 lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit. In OpenBao and Vault, this is the secret's name. |
+| `name` | The author and committer name. |
+| `defaultEmail` | The email to use when no override matches. |
+| `emailOverrides` | Optional. Emails by repository owner or by host, in lowercase. An owner wins over a host. |
+| `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes with the matching key in the SSH agent, and offers no other. |
+
+The email follows the remote that a push would go to, not always `origin`.
+
+## Choose when threads get an identity
+
+**Automatic thread binding** in **Settings → Plugins** has three choices:
+
+| Choice | A thread gets your identity |
+| --- | --- |
+| `on-thread-open`, also when not set | When you open it in Desktop. |
+| `on-thread-created` | As soon as it is created, on servers that allow it. On others, when you open it. |
+| `manual` | When you choose **Use my identity** in the thread details card. |
+
+A server cannot tell whose new thread it is. Allow `on-thread-created` only on a server that one person uses, by setting `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER=1` for its Agent. To be safe if others are ever paired with it, also set `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` to that person's identity ID.
+
+A thread keeps the identity it has. **Switch to mine** in its details card changes it, and **Use my identity** also picks up changes made to your identity in the catalog.
+
+### Threads that agents start
+
+A thread that another thread started may never be opened in Desktop. It can take its parent's identity, when threads can write to the state folder:
+
+```sh
+kiroshi-git-identity copy --from <parent-thread-id>
+```
+
+## Environment variables
+
+| Variable | Set it for | Meaning |
+| --- | --- | --- |
+| `KIROSHI_GIT_IDENTITY_BAO_PATH` | Controller | Path of the identities in OpenBao or Vault. Turns that catalog on. |
+| `KIROSHI_GIT_IDENTITY_BAO_MOUNT` | Controller | KV version 2 mount. Default `secret`. |
+| `KIROSHI_GIT_IDENTITY_BAO_CLI` | Controller | Command to run, such as `vault`. Default `bao`. |
+| `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
+| `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it. |
+| `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
+| `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity that may be bound that way. |
+| `KIROSHI_REAL_GIT` | Threads | Path of the real `git`. Default: the next one on `PATH`. |
+
+The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
+| `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
+| Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread. Check `command -v git`. |
+| `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |
