@@ -19,18 +19,19 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 const bindings = {
   listeners: new Set(),
-  /** The last identity seen for each thread, so only a change is announced. */
-  known: new Map(),
+  /** How many identities were announced for each thread. A request that began before the latest is out of date. */
+  announced: new Map(),
   /** Reads and automatic binds under way, by operation and thread, so surfaces share one request. */
   pending: new Map(),
 
-  publish(thread, identity) {
-    const key = keyOf(thread);
-    // A thread first seen without an identity is no news.
-    const before = this.known.get(key) ?? null;
-    this.known.set(key, identity);
-    if (same(before, identity)) return;
-    for (const listener of [...this.listeners]) listener({ ...thread, identity });
+  /** Tells every other surface the identity that `source` just read or bound. */
+  publish(source, thread, identity) {
+    this.announced.set(keyOf(thread), this.version(thread) + 1);
+    for (const listener of [...this.listeners]) if (listener !== source) listener({ ...thread, identity });
+  },
+
+  version(thread) {
+    return this.announced.get(keyOf(thread)) ?? 0;
   },
 
   subscribe(listener, signal) {
@@ -48,12 +49,21 @@ async function callThread(host, name, thread, input = {}) {
   return result;
 }
 
-/** Like `callThread`, but surfaces that ask the same question at the same time get one answer. */
+/** The answer to a call that no announcement overtook. Only for calls that can be repeated. */
+async function callUntilCurrent(host, name, thread, input) {
+  for (;;) {
+    const version = bindings.version(thread);
+    const result = await callThread(host, name, thread, input);
+    if (version === bindings.version(thread)) return result;
+  }
+}
+
+/** Surfaces that ask the same question at the same time get one answer. */
 function shareCall(host, name, thread, input) {
   const key = `${name} ${keyOf(thread)}`;
   let call = bindings.pending.get(key);
   if (!call) {
-    call = callThread(host, name, thread, input).finally(() => bindings.pending.delete(key));
+    call = callUntilCurrent(host, name, thread, input).finally(() => bindings.pending.delete(key));
     bindings.pending.set(key, call);
   }
   return call;
@@ -76,6 +86,8 @@ function watchThread({ host, signal, render }) {
   let thread = null;
   let turn = 0;
   let state = { status: "none" };
+  /** The user's own switch under way. Nothing else changes this surface until it settles. */
+  let switching = null;
 
   const settings = () => host.getSettings()?.effective ?? null;
   const isOnline = () => onlineAgents(host.activeTargets()).some(({ environmentId }) => environmentId === thread.environmentId);
@@ -84,7 +96,8 @@ function watchThread({ host, signal, render }) {
     render({ ...state, settings: settings(), thread });
   };
   const accept = ({ identity, createTriggerAllowed = state.createTriggerAllowed }) => {
-    bindings.publish(thread, identity);
+    // A thread first seen without an identity is no news.
+    if (identity || state.identity) bindings.publish(onBinding, thread, identity);
     show({ status: "ready", identity, createTriggerAllowed });
   };
 
@@ -122,6 +135,7 @@ function watchThread({ host, signal, render }) {
 
   function refresh() {
     if (!thread) return;
+    if (switching) return show(state);
     if (!isOnline()) {
       turn += 1;
       return show({ ...state, status: "offline" });
@@ -135,12 +149,39 @@ function watchThread({ host, signal, render }) {
     });
   }
 
-  bindings.subscribe((event) => {
-    if (!thread || keyOf(event) !== keyOf(thread) || same(state.identity, event.identity)) return;
+  /** Binds the user's selected identity, whatever refreshes or thread changes happen meanwhile. */
+  async function useMine() {
+    const target = thread;
+    const isShown = () => !signal.aborted && thread !== null && keyOf(thread) === keyOf(target);
+    const current = (switching = {});
+    turn += 1;
+    show({ ...state, status: "binding" });
+    let next;
+    try {
+      const { identity } = await callThread(host, "bind-thread-identity", target, { replace: true });
+      bindings.publish(onBinding, target, identity);
+      next = { status: "ready", identity };
+    } catch (error) {
+      next = { status: "failed", message: describeFailure(error) };
+    }
+    if (switching === current) switching = null;
+    if (!isShown()) return;
+    turn += 1;
+    show({ ...state, ...next });
+    // The server may have gone offline while this waited.
+    if (!isOnline()) void refresh();
+  }
+
+  function onBinding({ identity, ...bound }) {
+    if (!thread || keyOf(bound) !== keyOf(thread) || switching) return;
+    // This surface's own read answers a thread without an identity, and may go on to bind it.
+    if (identity === null && !state.identity) return;
+    if (state.status === "ready" && same(state.identity, identity)) return;
     // Newer than anything under way here.
     turn += 1;
-    show({ ...state, status: "ready", identity: event.identity });
-  }, signal);
+    show({ ...state, status: "ready", identity });
+  }
+  bindings.subscribe(onBinding, signal);
   host.onSettingsChange(() => (thread ? void refresh() : show(state)));
   host.onActiveTargetsChange(() => void refresh());
 
@@ -149,16 +190,12 @@ function watchThread({ host, signal, render }) {
     follow(next, status = "none") {
       if (next && thread && keyOf(next) === keyOf(thread)) return;
       turn += 1;
+      switching = null;
       thread = next && { environmentId: next.environmentId, threadId: next.threadId };
       show({ status: thread ? "loading" : status });
       void refresh();
     },
-    useMine: () =>
-      run(async (isStale) => {
-        show({ ...state, status: "binding" });
-        const bound = await callThread(host, "bind-thread-identity", thread, { replace: true });
-        if (!isStale()) accept(bound);
-      }),
+    useMine,
   };
 }
 
@@ -344,14 +381,17 @@ function observeThreads({ threads, sink, signal, callOperation, activeTargets, o
   async function readServer(environmentId, wanted, isStale) {
     for (let start = 0; start < wanted.length; start += THREADS_PER_CALL) {
       const batch = wanted.slice(start, start + THREADS_PER_CALL);
+      const versions = batch.map((thread) => bindings.version(thread));
       const { result } = await callOperation(operation("list-thread-identities"), {
         target: { kind: "server", environmentId },
         input: { threadIds: batch.map(({ threadId }) => threadId) },
         signal,
       });
       if (isStale()) return;
-      for (const thread of batch) values.set(keyOf(thread), toText(result.entries[thread.threadId]));
-      show(batch);
+      // A thread announced since the request began already has a newer value.
+      const current = batch.filter((thread, index) => bindings.version(thread) === versions[index]);
+      for (const thread of current) values.set(keyOf(thread), toText(result.entries[thread.threadId]));
+      show(current);
     }
   }
 
@@ -369,7 +409,7 @@ function observeThreads({ threads, sink, signal, callOperation, activeTargets, o
 
   bindings.subscribe((event) => {
     const thread = listed.find((candidate) => keyOf(candidate) === keyOf(event));
-    if (!thread) return;
+    if (!thread || values.get(keyOf(thread)) === toText(event.identity)) return;
     values.set(keyOf(thread), toText(event.identity));
     show([thread]);
   }, signal);
@@ -441,11 +481,15 @@ function mountPicker({ element, scope: initial, host, signal }) {
   let turn = 0;
   let saving = 0;
   let signature;
+  /** What the open form was filled from: `{ index, basis }`. */
+  let editing = null;
 
   const settings = () => scope.settings.effective;
   const layerOf = (key) => scope.settings.provenance.settings[key]?.layerKind;
   const configured = () => (Array.isArray(settings().identities) ? settings().identities : []);
   const editable = () => catalog?.source === "config" && layerOf("identities") !== "base";
+  /** Who owns the catalog, and the entry at `index`, which is `null` for a new one. */
+  const editorBasis = (index) => JSON.stringify([editable(), layerOf("identities"), index === null ? null : configured()[index]]);
   const button = createButtons(h, () => saving > 0);
   const say = (...children) => replaceContent(root, notice, ...children);
   const complain = (message, ...actions) => say(h("p", { role: "alert", class: "alert" }, message), ...actions);
@@ -520,6 +564,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
   }
 
   function renderList() {
+    closeOutdatedEditor();
     if (!catalog) return replaceContent(root, list, h("p", { class: "muted", role: "status" }, "Loading identities…"));
     if (catalog.failure) {
       return replaceContent(root, list, h("p", { role: "alert", class: "alert" }, catalog.failure), h("div", { class: "row" }, button("retry", "Retry", () => ((catalog = null), void load()))));
@@ -560,8 +605,16 @@ function mountPicker({ element, scope: initial, host, signal }) {
   }
 
   function closeEditor(origin) {
+    editing = null;
     editor.replaceChildren();
     if (origin) focusKey(list, origin);
+  }
+
+  /** Saving a form writes the whole catalog, so a form must not outlive the entry or the catalog it came from. */
+  function closeOutdatedEditor() {
+    if (editing === null || saving > 0 || editing.basis === editorBasis(editing.index)) return;
+    closeEditor();
+    notice.append(h("p", null, "This catalog changed, so the open form was closed without saving."));
   }
 
   function openEditor(index) {
@@ -605,7 +658,12 @@ function mountPicker({ element, scope: initial, host, signal }) {
       }
       const wrong = fields.find(({ key }) => errors[key]);
       if (wrong) return wrong.input.focus();
-      if (await saveCatalog(index === null ? [...current, identity] : current.with(index, identity))) closeEditor(origin);
+      // Kiroshi may send the saved catalog back before the save ends, and that is no reason to give up the form.
+      const openedFrom = editing;
+      editing = null;
+      if (await saveCatalog(index === null ? [...current, identity] : current.with(index, identity))) return closeEditor(origin);
+      editing = openedFrom;
+      closeOutdatedEditor();
     };
     editor.replaceChildren(
       h(
@@ -616,6 +674,7 @@ function mountPicker({ element, scope: initial, host, signal }) {
         h("div", { class: "row" }, h("button", { type: "submit", class: "primary" }, "Save identity"), button("cancel", "Cancel", () => closeEditor(origin), { class: "quiet" })),
       ),
     );
+    editing = { index, basis: editorBasis(index) };
     fields.find(({ input }) => !input.readOnly).input.focus();
   }
 

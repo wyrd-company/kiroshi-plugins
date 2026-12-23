@@ -275,6 +275,111 @@ test("a late answer for the previous thread is dropped, and a failure offers a r
   assert.doesNotMatch(card.text(), /could not/u);
 });
 
+/** Holds back the answers to one operation. The answer itself is decided when the call is made. */
+function holdAnswers(desktop, name) {
+  const real = desktop.host.callOperation;
+  const held = [];
+  desktop.host.callOperation = async (operation, options) => {
+    const answer = real(operation, options);
+    await Promise.allSettled([answer]);
+    if (operation.endsWith(`/${name}`)) await new Promise((resolve) => held.push(resolve));
+    return answer;
+  };
+  return {
+    async release() {
+      desktop.host.callOperation = real;
+      for (const resolve of held.splice(0)) resolve();
+      await settled();
+    },
+  };
+}
+
+const observeField = (desktop, threadIds) => {
+  const values = new Map();
+  const observer = desktop.find("git-identity").observe({
+    ...desktop.host,
+    callOperation: (...args) => desktop.host.callOperation(...args),
+    threads: threadIds.map((id) => desktop.openThread(id).thread),
+    signal: new AbortController().signal,
+    sink: { set: (entries) => entries.forEach(({ thread, value }) => values.set(thread.threadId, value)), fail: assert.fail },
+  });
+  return { values, observer };
+};
+
+test("a switch finishes on every surface, whatever refreshes meanwhile", async (t) => {
+  const desktop = await openDesktop(t, { settings: { identity: "ben" }, threads: { t1: summary(ANA), t2: summary(ANA) } });
+  const { values } = observeField(desktop, ["t1", "t2"]);
+  const card = desktop.mount("thread-identity", desktop.openThread("t1"));
+  const strip = desktop.mount("identity-status", { activeThread: desktop.openThread("t1").thread, activeProject: null });
+  await settled();
+  const switchWhile = async (change) => {
+    const answers = holdAnswers(desktop, "bind-thread-identity");
+    await card.click("Switch to mine");
+    await change();
+    await settled();
+    await answers.release();
+  };
+
+  // Another server coming online refreshes every surface.
+  await switchWhile(() => {
+    assert.match(card.text(), /Setting Git identity/u);
+    desktop.changeTargets([...desktop.targets, { kind: "agent", agentId: "b", environmentId: "env2" }]);
+  });
+  for (const surface of [card, strip]) assert.match(surface.text(), /ben@example\.com/u);
+  assert.doesNotMatch(card.text(), /ana@|Setting Git/u);
+  assert.match(values.get("t1"), /ben@/u);
+
+  // The user can look at another thread before the switch ends.
+  desktop.threads.t1 = summary(ANA);
+  await card.click("Refresh");
+  await switchWhile(() => card.update(desktop.openThread("t2")));
+  assert.match(card.text(), /ana@example\.com/u);
+  assert.match(values.get("t1"), /ben@/u);
+  assert.match(values.get("t2"), /ana@/u);
+  await switchWhile(async () => {
+    card.update(desktop.openThread("t1"));
+    await settled();
+    card.update(desktop.openThread("t2"));
+  });
+  assert.match(card.text(), /ben@example\.com/u);
+
+  // A server that goes offline during a switch shows as offline once the switch fails.
+  desktop.threads.t2 = summary(ANA);
+  await card.click("Refresh");
+  desktop.failures["bind-thread-identity"] = new Error("offline");
+  await switchWhile(() => desktop.changeTargets([{ kind: "controller" }]));
+  assert.match(card.text(), /ana@example\.com.*Server offline/u);
+});
+
+test("an answer from before a switch does not bring the previous identity back", async (t) => {
+  const desktop = await openDesktop(t, { settings: { identity: "ben" }, threads: { t1: summary(ANA), t2: summary(ANA) } });
+  const card = desktop.mount("thread-identity", desktop.openThread("t1"));
+  await settled();
+  const lists = holdAnswers(desktop, "list-thread-identities");
+  const { values } = observeField(desktop, ["t1", "t2"]);
+  await settled();
+  await card.click("Switch to mine");
+  assert.match(values.get("t1"), /ben@/u);
+  await lists.release();
+  assert.match(values.get("t1"), /ben@/u);
+  assert.match(values.get("t2"), /ana@/u);
+
+  // The same holds for the read that the sidebar has under way.
+  desktop.threads.t1 = summary(ANA);
+  await card.click("Refresh");
+  const reads = holdAnswers(desktop, "get-thread-identity");
+  const strip = desktop.mount("identity-status", { activeThread: desktop.openThread("t1").thread, activeProject: null });
+  await settled();
+  await card.click("Switch to mine");
+  await reads.release();
+  for (const surface of [card, strip]) assert.match(surface.text(), /ben@example\.com/u);
+
+  // Another Desktop changed the thread, so the card's refresh corrects the list.
+  desktop.threads.t1 = summary(ANA);
+  await card.click("Refresh");
+  assert.match(values.get("t1"), /ana@/u);
+});
+
 test("the thread field asks each online server and fails only when all of them do", async (t) => {
   const targets = [{ kind: "controller" }, { kind: "agent", agentId: "a", environmentId: "env" }, { kind: "agent", agentId: "b", environmentId: "env2" }];
   const desktop = await openDesktop(t, { threads: { t1: summary(BEN) }, targets });
@@ -401,6 +506,69 @@ test("a personal catalog can be added to, edited, removed and restored", async (
   assert.deepEqual(desktop.saves.at(-1), { reset: "identities" });
   await picker.click("Undo");
   assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, broken] });
+});
+
+test("an open form closes when its entry or its catalog is no longer the one it came from", async (t) => {
+  const personal = { identities: layer("personal") };
+  const desktop = await openDesktop(t, { settings: { identities: [ANA, BEN] }, provenance: personal });
+  const picker = desktop.mount("identity-picker", sectionScope(desktop));
+  const apply = async (identities, provenance) => {
+    desktop.changeSettings({ identities }, provenance);
+    picker.update(sectionScope(desktop));
+    await settled();
+  };
+  const form = () => picker.root.querySelector("form");
+  await settled();
+
+  // Unrelated entries come and go without costing the user what they typed.
+  await picker.click("Edit Ben Ito");
+  picker.root.querySelector("#name").value = "Ben I.";
+  await apply([ANA, BEN, { ...BEN, id: "ben2", name: "Ben Two" }], personal);
+  assert.equal(picker.root.querySelector("#name").value, "Ben I.");
+  form().requestSubmit();
+  await settled();
+  assert.deepEqual(desktop.saves.at(-1), { identities: [ANA, { ...BEN, name: "Ben I." }, { ...BEN, id: "ben2", name: "Ben Two" }] });
+
+  await apply([ANA, BEN], personal);
+  await picker.click("Edit Ben Ito");
+  await apply([BEN], personal);
+  assert.equal(form(), null);
+  assert.match(picker.text(), /form was closed without saving/u);
+
+  for (const open of ["Edit Ben Ito", "Add identity"]) {
+    await apply([BEN], personal);
+    await picker.click(open);
+    await picker.click("Remove personal catalog");
+    assert.ok(form());
+    await apply([ANA], { identities: layer("base") });
+    assert.equal(form(), null, open);
+    assert.match(picker.text(), /Removed your personal catalog.*Your team maintains this catalog/u);
+  }
+  assert.deepEqual(desktop.saves.at(-1), { reset: "identities" });
+});
+
+test("a form survives a failed save, and closes after one that Kiroshi has already sent back", async (t) => {
+  const personal = { identities: layer("personal") };
+  const desktop = await openDesktop(t, { settings: { identities: [BEN] }, provenance: personal });
+  const picker = desktop.mount("identity-picker", sectionScope(desktop));
+  await settled();
+  await picker.click("Edit Ben Ito");
+  picker.root.querySelector("#name").value = "Ben I.";
+  desktop.saveResult = { ok: false, message: "Try again." };
+  picker.root.querySelector("form").requestSubmit();
+  await settled();
+  assert.equal(picker.root.querySelector("#name").value, "Ben I.");
+  desktop.host.updateSettings = async ({ identities }) => {
+    desktop.changeSettings({ identities }, personal);
+    picker.update(sectionScope(desktop));
+    await settle();
+    return { ok: true };
+  };
+  picker.root.querySelector("form").requestSubmit();
+  await settled();
+  assert.equal(picker.root.querySelector("form"), null);
+  assert.match(picker.text(), /Ben I\./u);
+  assert.doesNotMatch(picker.text(), /without saving/u);
 });
 
 test("the form accepts what the backend accepts", async () => {
