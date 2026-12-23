@@ -292,13 +292,15 @@ is_write() {
 
 # These run other git commands, some of them in other repositories. Git looks for those in its own
 # directory first, so name the shim's directory as that one. Each command then comes back here, where its
-# own subcommand and repository decide whether it needs an identity and which address it gets.
+# own subcommand and repository decide whether it needs an identity and which address it gets. It also runs
+# the same real git as this one, which may be a wrapper on PATH.
 run_git() {
   local git_dir
   case "${shell_alias:+!}$sub $action" in
     !* | pull\ * | rebase\ * | 'bisect run' | bisect--helper\ * | 'submodule update' | 'submodule foreach' | submodule--helper\ * | for-each-repo\ *)
       git_dir=$(query_git "${prefix[@]}" --exec-path) || exit
-      export KIROSHI_GIT_EXEC_PATH=$git_dir PATH=$git_dir:$PATH
+      case "$real_git" in /*) ;; *) real_git=$PWD/$real_git ;; esac
+      export KIROSHI_GIT_EXEC_PATH=$git_dir KIROSHI_REAL_GIT=$real_git PATH=$git_dir:$PATH
       prefix+=("--exec-path=$self_dir")
       ;;
   esac

@@ -582,6 +582,23 @@ test("a record the shim cannot use stops the command instead of falling back", (
   }
 });
 
+test("commands that Git starts run the same git as the outer one", (t) => {
+  const { home, real, repo, run, env } = setUp(t);
+  const wrappers = join(repo, "wrappers");
+  const log = join(home, "log");
+  mkdirSync(wrappers);
+  writeFileSync(join(wrappers, "git"), `#!/bin/sh\necho "$*" >>'${log}'\nexec '${join(REAL_GIT_DIR, "git")}' "$@"\n`, { mode: 0o755 });
+  mkdirSync(join(repo, "folder"));
+  real("config", "alias.st", "!cd folder && git status --short --branch");
+  // A relative folder on PATH still means the same git after the alias changes directory.
+  for (const folder of [wrappers, "wrappers"]) {
+    writeFileSync(log, "");
+    const { status, stderr } = run(["st"], { PATH: `${SHIM_DIR}:${folder}:${env.PATH}` });
+    assert.equal(status, 0, stderr);
+    assert.match(readFileSync(log, "utf8"), /^status --short --branch$/mu, folder);
+  }
+});
+
 test("a PATH that leads back to the shim fails", (t) => {
   const { run } = setUp(t);
   const { status, stderr } = run(["status"], { KIROSHI_REAL_GIT: join(SHIM_DIR, "git") });
