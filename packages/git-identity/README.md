@@ -92,7 +92,7 @@ The email follows the remote that a push would go to, not always `origin`.
 | `on-thread-created` | As soon as it is created, on servers that allow it. On others, when you open it. |
 | `manual` | When you choose **Use my identity** in the thread details card. |
 
-A server cannot tell whose new thread it is. Allow `on-thread-created` only on a server that one person uses, by setting `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER=1` for its Agent. To be safe if others are ever paired with it, also set `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` to that person's identity ID.
+A server cannot tell whose new thread it is. Allow `on-thread-created` only on a server that one person uses, by setting `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER=1` for its Agent. Remove that setting before you pair anyone else with the server, or a new thread can get the wrong person's identity. `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` does not prevent that, because two people's own catalogs can use the same ID.
 
 A thread keeps the identity it has. **Switch to mine** in its details card changes it, and **Use my identity** also picks up changes made to your identity in the catalog.
 
@@ -114,7 +114,7 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
 | `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it. |
 | `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
-| `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity that may be bound that way. |
+| `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity ID that may be bound that way. |
 | `KIROSHI_REAL_GIT` | Threads | Path of the real `git`. Default: the next one on `PATH`. |
 
 The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
