@@ -392,6 +392,19 @@ test("a merge can be previewed without an identity", (t) => {
   }
 });
 
+test("a commit made while bisecting gets the thread's name", (t) => {
+  const { git, real, run, who } = setUp(t);
+  for (const message of ["good", "middle", "bad"]) real("commit", "-q", "--allow-empty", "-m", message);
+  const script = ["bisect", "run", "sh", "-c", "git commit -q --allow-empty -m found && git branch -f found"];
+  real("bisect", "start", "HEAD", "HEAD~2");
+  assert.match(run(script, { T3CODE_THREAD_ID: "another" }).stderr, /needs a Git identity/u);
+  real("bisect", "reset");
+  real("bisect", "start", "HEAD", "HEAD~2");
+  git(...script);
+  const ana = signature("ana@example.com");
+  assert.equal(who("found"), `${ana} | ${ana}`);
+});
+
 test("aliases and repository iterators cannot go around the shim", (t) => {
   const { git, home, real, repo, run, who } = setUp(t);
   const ana = signature("ana@example.com");

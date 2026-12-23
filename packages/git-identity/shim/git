@@ -296,7 +296,7 @@ is_write() {
 run_git() {
   local git_dir
   case "${shell_alias:+!}$sub $action" in
-    !* | pull\ * | 'submodule update' | 'submodule foreach' | submodule--helper\ * | for-each-repo\ *)
+    !* | pull\ * | 'bisect run' | 'submodule update' | 'submodule foreach' | submodule--helper\ * | for-each-repo\ *)
       git_dir=$(query_git "${prefix[@]}" --exec-path) || exit
       export KIROSHI_GIT_EXEC_PATH=$git_dir PATH=$git_dir:$PATH
       prefix+=("--exec-path=$self_dir")
