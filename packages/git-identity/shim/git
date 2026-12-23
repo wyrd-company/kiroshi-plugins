@@ -376,7 +376,11 @@ remote_url() { # prints the URL that a remote name or a literal URL stands for
 
 current_branch() {
   local dir file ref
-  in_repo symbolic-ref --short -q HEAD && return
+  # Not --short, which prints `heads/<name>` when a tag has the same name.
+  if ref=$(in_repo symbolic-ref -q HEAD); then
+    printf '%s\n' "${ref#refs/heads/}"
+    return
+  fi
   # In the middle of a rebase, Git keeps the name of the branch here.
   dir=$(in_repo rev-parse --absolute-git-dir) || return
   for file in "$dir/rebase-merge/head-name" "$dir/rebase-apply/head-name"; do

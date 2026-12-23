@@ -72,6 +72,9 @@ test("the address follows the remote a push would go to", (t) => {
   assert.equal(commitEmail(), "ana@example.com");
   real("remote", "set-url", "--push", "origin", "ssh://git@github.com:22/acme/app.git");
   assert.equal(commitEmail(), "ana@acme.example");
+  real("config", "branch.main.pushRemote", "only");
+  real("tag", "main");
+  assert.equal(commitEmail(), "ana@org.example");
 });
 
 test("a rebase uses the address of the branch it rebases", (t) => {
