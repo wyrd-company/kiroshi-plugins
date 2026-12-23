@@ -38,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates and deletes the release's claim, a custom ref
-      actions: read # verifies the approval environment has required reviewers before approve
     outputs:
       claimed: ${{ steps.claim.outputs.claimed }}
       tags: ${{ steps.claim.outputs.tags }}
@@ -53,12 +52,6 @@ jobs:
           RELEASE: ${{ inputs.release }}
           PLAN: ${{ inputs.plan }}
         run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN"
-      - name: Check the approval environment
-        if: steps.claim.outputs.claimed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APPROVAL_ENVIRONMENT: "production"
-        run: bash .github/actions/intentional-release/release/check-environment.sh "$APPROVAL_ENVIRONMENT"
 
   build:
     needs: claim
@@ -84,22 +77,8 @@ jobs:
       step: "smoked:npm"
       staged: ${{ needs.build.outputs.staged }}
 
-  approve:
-    name: Approve production
-    needs: [claim, build, smoke-npm]
-    if: >-
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
-    environment: "production"
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Record approval
-        env:
-          RELEASE: ${{ inputs.release }}
-        run: echo "Approved release $RELEASE for production."
-
   publish-npm:
-    needs: [claim, build, smoke-npm, approve]
+    needs: [claim, build, smoke-npm]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).targets['npm'].kind == 'npm'
@@ -113,7 +92,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [claim, build, smoke-npm, approve, publish-npm]
+    needs: [claim, build, smoke-npm, publish-npm]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest

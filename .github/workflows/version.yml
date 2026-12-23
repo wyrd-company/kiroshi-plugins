@@ -64,7 +64,6 @@ jobs:
           route: direct
           default-branch: ${{ github.event.repository.default_branch }}
           ci-workflow: "Checks"
-          approval-environment: "production"
 
   start:
     name: Start

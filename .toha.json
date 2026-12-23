@@ -5,9 +5,7 @@
       "answers": {
         "after_apply": "",
         "announce": false,
-        "approval": true,
-        "approval_environment": "production",
-        "approval_path": "github-environment",
+        "approval": false,
         "ci_workflow": "Checks",
         "cloudflare_worker": false,
         "hooks": [],
@@ -165,11 +163,6 @@
           "mode": "100644",
           "origin": "toha"
         },
-        ".github/actions/intentional-release/release/check-environment.sh": {
-          "blob": "337b349df7f820db5068e4a2e21ee82ec4b94a83",
-          "mode": "100644",
-          "origin": "toha"
-        },
         ".github/actions/intentional-release/release/claim.sh": {
           "blob": "bfcfcd878c7c4fa9d1edcf59d3a89527424732e5",
           "mode": "100644",
@@ -251,7 +244,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "05c8edf07e3bf94f4a1a7fd01e2c2ccd1114f208",
+          "blob": "c4440de5198d2970c4ddb8ac2d449dd1a0a2bb8d",
           "mode": "100644",
           "origin": "toha"
         },
@@ -261,9 +254,15 @@
           "origin": "toha"
         },
         ".github/workflows/version.yml": {
-          "blob": "753c20d1d9958f7b3ff47fcb28153db3be9723b2",
+          "blob": "1e22450ecfc36b8fe4015489cfb6f40263a1aeff",
           "mode": "100644",
           "origin": "toha"
+        }
+      },
+      "render_inputs": {
+        "skipped": {
+          "approval_environment": "production",
+          "approval_path": "github-environment"
         }
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
