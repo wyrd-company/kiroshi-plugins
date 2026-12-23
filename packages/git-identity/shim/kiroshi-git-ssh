@@ -8,7 +8,8 @@ if [ ! -r "$1" ]; then
   exit 1
 fi
 
-only=(-i "$1" -o IdentitiesOnly=yes -o PKCS11Provider=none -o PreferredAuthentications=publickey -o ControlPath=none)
+only=(-i "$1" -o IdentitiesOnly=yes -o IdentityAgent=SSH_AUTH_SOCK -o PKCS11Provider=none)
+only+=(-o PreferredAuthentications=publickey -o ControlPath=none)
 shift
 settings=$(ssh "${only[@]}" -G "$@" </dev/null) || exit
 
@@ -26,7 +27,7 @@ while IFS= read -r setting; do
       for start in / '~' '%d/' "\${"; do files=${files// "$start"/'" "'"$start"}; done
       resolved+=(-o "${setting%% *} \"$files\"")
       ;;
-    certificatefile\ * | identityagent\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
+    certificatefile\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
       resolved+=(-o "${setting%% *} \"${setting#* }\"")
       ;;
     setenv\ *) environment+=" \"${setting#* }\"" ;; # Only the first SetEnv counts, so give them all at once.
