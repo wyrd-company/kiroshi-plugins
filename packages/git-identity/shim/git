@@ -370,6 +370,19 @@ fi
 
 # The plugin writes one JSON member per line, and its values never need an escape other than \" and \\.
 version='' name='' default_email='' ssh_key='' override_keys=() override_emails=()
+current_branch() {
+  local dir file ref
+  in_repo symbolic-ref --short -q HEAD && return
+  # In the middle of a rebase, Git keeps the name of the branch here.
+  dir=$(in_repo rev-parse --absolute-git-dir) || return
+  for file in "$dir/rebase-merge/head-name" "$dir/rebase-apply/head-name"; do
+    if [ -r "$file" ] && read -r ref <"$file"; then
+      case "$ref" in refs/heads/*) printf '%s\n' "${ref#refs/heads/}" && return ;; esac
+    fi
+  done
+  return 1
+}
+
 unescape() {
   value=${1//\\\"/\"}
   value=${value//\\\\/\\}
@@ -412,14 +425,18 @@ remote_url() { # prints the URL that a remote name or a literal URL stands for
 }
 
 target_url() {
-  local explicit='' branch remotes
+  local explicit='' branch='' remotes
   case "$sub" in push | send-pack) explicit=${action:-$repo_option} ;; esac
   # send-pack may name its remote beside the URL, and the URL is where it publishes.
   if [ -n "$explicit" ]; then
     remote_url "$explicit"
     return
   fi
-  if branch=$(in_repo symbolic-ref --short -q HEAD); then
+  # `git rebase <upstream> <branch>` switches to that branch first.
+  if [ "$sub" = rebase ]; then
+    if is_on '--ro.*' '--no-ro.*'; then branch=$action; else branch=${positionals[1]:-}; fi
+  fi
+  if [ -n "$branch" ] || branch=$(current_branch); then
     remote_url "$(in_repo config "branch.$branch.pushRemote")" && return
   fi
   remote_url "$(in_repo config remote.pushDefault)" && return

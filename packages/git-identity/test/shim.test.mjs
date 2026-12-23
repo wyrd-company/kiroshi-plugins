@@ -74,6 +74,45 @@ test("the address follows the remote a push would go to", (t) => {
   assert.equal(commitEmail(), "ana@acme.example");
 });
 
+test("a rebase uses the address of the branch it rebases", (t) => {
+  const { git, real, repo, run, who } = setUp(t);
+  const change = (text) => {
+    writeFileSync(join(repo, "file"), text);
+    real("add", "file");
+    real("commit", "-qm", text);
+  };
+  real("remote", "add", "origin", "git@github.com:someone/app.git");
+  real("remote", "add", "fork", "git@github.com:acme/app.git");
+  real("config", "branch.feature.pushRemote", "fork");
+  change("base");
+  real("checkout", "-qb", "feature");
+  change("ours");
+  const ours = real("rev-parse", "HEAD");
+  real("checkout", "-q", "main");
+  change("theirs");
+  const expected = `Host Account <host@example.com> | ${signature("ana@acme.example")}`;
+
+  for (const [backend, start] of [["--merge", ["main", "feature"]], ["--apply", ["main", "feature"]], ["--merge", ["main"]]]) {
+    real("branch", "-f", "feature", ours);
+    real("checkout", "-q", start.length === 1 ? "feature" : "main");
+    assert.notEqual(run(["rebase", backend, ...start]).status, 0);
+    writeFileSync(join(repo, "file"), "resolved");
+    real("add", "file");
+    git("-c", "core.editor=true", "rebase", "--continue");
+    assert.equal(who("feature"), expected, `${backend} ${start}`);
+    real("checkout", "-q", "main");
+  }
+
+  // Naming the branch switches to it, so its address applies from the start.
+  real("branch", "-f", "feature", ours);
+  git("rebase", "-X", "theirs", "main", "feature");
+  assert.equal(who("feature"), expected);
+  real("checkout", "-q", "main");
+  real("branch", "-f", "feature", ours);
+  git("rebase", "--force-rebase", "--root", "feature");
+  assert.equal(who("feature"), expected);
+});
+
 test("replayed commits keep their author, and a revert is newly authored", (t) => {
   const { env, git, real, repo, who } = setUp(t);
   const file = join(repo, "file");
