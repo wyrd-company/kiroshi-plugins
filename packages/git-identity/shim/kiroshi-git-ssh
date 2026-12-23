@@ -8,11 +8,22 @@ settings=$(ssh "${only[@]}" -G "$@" </dev/null) || exit
 
 # OpenSSH offers every IdentityFile in the server's configuration as well as `-i`, and no option turns
 # that off. When there are any, connect with the settings it resolved for this host, without those keys.
-resolved=() keys=0
+resolved=() keys=0 environment=''
 while IFS= read -r setting; do
   case "$setting" in
     identityfile\ *) keys=$((keys + 1)) ;;
     host\ *) ;; # Newer versions print the argument itself, which is not a setting.
+    localforward\ * | remoteforward\ * | dynamicforward\ *) ;; # Git uses none, and they do not all read back.
+    # `ssh -G` leaves out the quotes that a value with spaces needs.
+    globalknownhostsfile\ * | userknownhostsfile\ *)
+      files=${setting#* }
+      for start in / '~' '%d/' "\${"; do files=${files// "$start"/'" "'"$start"}; done
+      resolved+=(-o "${setting%% *} \"$files\"")
+      ;;
+    certificatefile\ * | identityagent\ * | revokedhostkeys\ * | securitykeyprovider\ * | xauthlocation\ *)
+      resolved+=(-o "${setting%% *} \"${setting#* }\"")
+      ;;
+    setenv\ *) environment+=" \"${setting#* }\"" ;; # Only the first SetEnv counts, so give them all at once.
     proxyjump\ *)
       # The jump hosts keep the server's own configuration, which `-F none` would take from them.
       hops=${setting#* }
@@ -24,5 +35,6 @@ while IFS= read -r setting; do
     *) resolved+=(-o "$setting") ;;
   esac
 done <<<"$settings"
+if [ -n "$environment" ]; then resolved+=(-o "setenv$environment"); fi
 if [ "$keys" -gt 1 ]; then only+=(-F none "${resolved[@]}"); fi
 exec ssh "${only[@]}" "$@"

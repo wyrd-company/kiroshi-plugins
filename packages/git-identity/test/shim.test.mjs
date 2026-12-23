@@ -118,6 +118,7 @@ case " $* " in
 esac
 case " $* " in *' -G '*) exec '${ssh}' "\${config[@]}" "$@" ;; esac
 '${ssh}' "\${config[@]}" -G "$@" >'${path("connection")}'
+printf '%s\\n' "$@" >'${path("arguments")}'
 printf '%s' "$GIT_COMMITTER_EMAIL" >'${path("email")}'
 exit 1
 `,
@@ -166,10 +167,26 @@ Host *
   ControlMaster auto
   ControlPath ${home}/%C
   HostKeyAlias alias.example
+  UserKnownHostsFile "${home}/known hosts" ~/.ssh/known_hosts2 "%d/more hosts"
+  GlobalKnownHostsFile "/etc/ssh/all hosts"
+  CertificateFile "${home}/a certificate"
+  IdentityAgent "${home}/an agent"
+  RevokedHostKeys "${home}/revoked keys"
+  SetEnv "A=1 2" B=3
+  SendEnv LANG LC_*
+  LocalForward 8080 [::1]:80
+  RemoteForward 9000
+  ServerAliveInterval 30
+  StrictHostKeyChecking yes
 `,
   );
   push("git@code:acme/app.git", "main");
   assertOnlyThreadKey();
+  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|preferredauthentications|pkcs11provider|control\w+|proxy\w+|(?:local|remote)forward) /u.test(line));
+  const configured = execFileSync(ssh, ["-F", path("ssh_config"), "-G", "git@code"], { encoding: "utf8" });
+  assert.deepEqual(settings(readFileSync(path("connection"), "utf8")), settings(configured));
+  // `ssh -G` shows the same text whether or not these are quoted, so look at what the helper passed.
+  assert.match(readFileSync(path("arguments"), "utf8"), /^userknownhostsfile "[^"]+\/known hosts" "[^"]+\/known_hosts2" "[^"]+\/more hosts"$/mu);
   assert.deepEqual([connection("hostname"), connection("port"), connection("user"), connection("hostkeyalias")], [["git.example.org"], ["2222"], ["git"], ["alias.example"]]);
   assert.deepEqual(connection("proxycommand"), ["ssh -W '[%h]:%p' -J 'first@one.example' 'ssh://second@two.example:2200'"]);
 });
