@@ -78,29 +78,68 @@
           },
           "result": {
             "type": "object",
-            "required": ["source", "identities"],
+            "required": [
+              "source",
+              "identities"
+            ],
             "properties": {
-              "source": { "enum": ["openbao", "config"] },
-              "identities": { "type": "array", "items": { "type": "object", "required": ["id", "name", "defaultEmail"] } }
+              "source": {
+                "enum": [
+                  "openbao",
+                  "config"
+                ]
+              },
+              "identities": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "defaultEmail"
+                  ]
+                }
+              }
             }
           },
-          "access": ["config.read"],
+          "access": [
+            "config.read"
+          ],
           "thread": "none"
         },
         {
           "name": "wyrd.git-identity/v1/resolve-identity",
           "input": {
             "type": "object",
-            "required": ["id"],
-            "properties": { "id": { "type": "string" } },
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
             "additionalProperties": false
           },
           "result": {
             "type": "object",
-            "required": ["identity"],
-            "properties": { "identity": { "type": "object", "required": ["id", "name", "defaultEmail"] } }
+            "required": [
+              "identity"
+            ],
+            "properties": {
+              "identity": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "defaultEmail"
+                ]
+              }
+            }
           },
-          "access": ["config.read"],
+          "access": [
+            "config.read"
+          ],
           "thread": "none"
         },
         {
@@ -108,39 +147,82 @@
           "input": {
             "type": "object",
             "properties": {
-              "replace": { "type": "boolean" },
-              "identityId": { "type": "string" }
+              "replace": {
+                "type": "boolean"
+              },
+              "identityId": {
+                "type": "string"
+              }
             },
             "additionalProperties": false
           },
           "result": {
             "type": "object",
-            "required": ["status", "threadId", "identity"],
+            "required": [
+              "status",
+              "threadId",
+              "identity"
+            ],
             "properties": {
-              "status": { "enum": ["bound", "unchanged", "unconfigured"] },
-              "threadId": { "type": "string" },
-              "identity": { "type": ["object", "null"] }
+              "status": {
+                "enum": [
+                  "bound",
+                  "unchanged",
+                  "unconfigured"
+                ]
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "identity": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
             }
           },
-          "access": ["config.read", "plugin.invoke:wyrd.git-identity"],
+          "access": [
+            "config.read",
+            "plugin.invoke:wyrd.git-identity"
+          ],
           "thread": "required"
         },
         {
           "name": "wyrd.git-identity/v1/on-thread-created",
           "input": {
             "type": "object",
-            "required": ["event"],
+            "required": [
+              "event"
+            ],
             "properties": {
-              "event": { "const": "thread.created" },
-              "thread": { "type": "object" }
+              "event": {
+                "const": "thread.created"
+              },
+              "thread": {
+                "type": "object"
+              }
             }
           },
           "result": {
             "type": "object",
-            "required": ["status"],
-            "properties": { "status": { "enum": ["bound", "unchanged", "skipped"] } }
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "bound",
+                  "unchanged",
+                  "skipped"
+                ]
+              }
+            }
           },
-          "access": ["config.read", "plugin.invoke:wyrd.git-identity"],
+          "access": [
+            "config.read",
+            "plugin.invoke:wyrd.git-identity"
+          ],
           "thread": "required"
         },
         {
@@ -151,12 +233,28 @@
           },
           "result": {
             "type": "object",
-            "required": ["bound", "threadId", "identity", "createTriggerAllowed"],
+            "required": [
+              "bound",
+              "threadId",
+              "identity",
+              "createTriggerAllowed"
+            ],
             "properties": {
-              "bound": { "type": "boolean" },
-              "threadId": { "type": "string" },
-              "identity": { "type": ["object", "null"] },
-              "createTriggerAllowed": { "type": "boolean" }
+              "bound": {
+                "type": "boolean"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "identity": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "createTriggerAllowed": {
+                "type": "boolean"
+              }
             }
           },
           "access": [],
@@ -166,17 +264,34 @@
           "name": "wyrd.git-identity/v1/list-thread-identities",
           "input": {
             "type": "object",
-            "required": ["threadIds"],
+            "required": [
+              "threadIds"
+            ],
             "properties": {
-              "threadIds": { "type": "array", "items": { "type": "string" } }
+              "threadIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             },
             "additionalProperties": false
           },
           "result": {
             "type": "object",
-            "required": ["entries"],
+            "required": [
+              "entries"
+            ],
             "properties": {
-              "entries": { "type": "object", "additionalProperties": { "type": ["object", "null"] } }
+              "entries": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              }
             }
           },
           "access": [],
@@ -192,5 +307,8 @@
         }
       ]
     }
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
   }
 }
