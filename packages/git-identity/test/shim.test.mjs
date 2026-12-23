@@ -574,12 +574,25 @@ test("a record the shim cannot use stops the command instead of falling back", (
   const { run, state } = setUp(t);
   const file = join(state, "threads", "thread%3A1%2Fa%25b.json");
   const good = readFileSync(file, "utf8");
-  for (const bad of ["{", good.replace('"version": 1', '"version": 2'), good.replace(/ {2}"defaultEmail".*\n/u, "")]) {
+  const lines = good.trimEnd().split("\n");
+  const damaged = [
+    good.replace('"version": 1', '"version": 2'),
+    good.replace(/ {2}"defaultEmail".*\n/u, ""),
+    // Without the line that names the SSH key, the rest would look like an identity that has none.
+    ...lines.map((_, count) => lines.slice(0, count).join("\n")),
+    good.replace(/("sshPublicKeyPath": ".*)",/u, "$1"),
+    good.replace('"sshPublicKeyPath": "', '"sshPublicKeyPath": 1, "'),
+  ];
+  for (const bad of damaged) {
     writeFileSync(file, bad);
-    const { status, stderr } = run(["commit", "--allow-empty", "-m", "x"]);
-    assert.equal(status, 1);
-    assert.match(stderr, /cannot be read/u);
+    for (const args of [["commit", "--allow-empty", "-m", "x"], ["push", "--dry-run", "origin", "main"]]) {
+      const { status, stderr } = run(args);
+      assert.equal(status, 1, bad);
+      assert.match(stderr, /cannot be read/u, bad);
+    }
   }
+  writeFileSync(file, good.trimEnd());
+  assert.equal(run(["commit", "--allow-empty", "-m", "x"]).status, 0);
 });
 
 test("a dry run does not fall back to the server's account when the record is unusable", { skip: process.getuid() === 0 && "root can read everything" }, (t) => {

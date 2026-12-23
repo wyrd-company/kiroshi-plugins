@@ -358,30 +358,50 @@ unescape() {
   value=${1//\\\"/\"}
   value=${value//\\\\/\\}
 }
-top_level='^  "([A-Za-z]+)": "(.*)",?$'
-nested='^    "([^"]+)": "(.*)",?$'
-section=''
-while IFS= read -r line; do
-  if [[ $line =~ $top_level ]]; then
-    unescape "${BASH_REMATCH[2]}"
-    case "${BASH_REMATCH[1]}" in
-      name) name=$value ;;
-      defaultEmail) default_email=$value ;;
-      sshPublicKeyPath) ssh_key=$value ;;
-    esac
-  elif [[ $line =~ $nested ]] && [ "$section" = emailOverrides ]; then
-    unescape "${BASH_REMATCH[2]}"
-    override_keys+=("${BASH_REMATCH[1]}")
-    override_emails+=("$value")
-  else
+string='"(([^"\\]|\\["\\])*)"'
+top_level="^  $string: $string,?\$"
+nested="^    $string: $string,?\$"
+# A record that lost its SSH key would look like one without a key, and Git would go on with the server's
+# keys. So this fails unless the record is whole and every line is one that the plugin writes.
+read_record() {
+  local line last='' section=''
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      '  "version": 1,') version=1 ;;
-      '  "emailOverrides": {') section=emailOverrides ;;
-      '  }'*) section='' ;;
+      '{') [ -z "$last" ] || return ;;
+      '}') [ -z "$section" ] && [ "$last" != '}' ] && [ "$last" = "${last%,}" ] || return ;;
+      '  }' | '  },')
+        [ -n "$section" ] && [ "$last" = "${last%,}" ] || return
+        section=''
+        ;;
+      *)
+        case "$last" in *, | *'{') ;; *) return 1 ;; esac
+        if [ -n "$section" ]; then
+          [[ $line =~ $nested ]] || return
+          if [ "$section" = emailOverrides ]; then
+            override_keys+=("${BASH_REMATCH[1]}")
+            unescape "${BASH_REMATCH[3]}"
+            override_emails+=("$value")
+          fi
+        elif [[ $line =~ $top_level ]]; then
+          unescape "${BASH_REMATCH[3]}"
+          case "${BASH_REMATCH[1]}" in
+            name) name=$value ;;
+            defaultEmail) default_email=$value ;;
+            sshPublicKeyPath) ssh_key=$value ;;
+          esac
+        elif [[ $line =~ ^\ \ \"([A-Za-z]+)\":\ \{$ ]]; then
+          section=${BASH_REMATCH[1]}
+        else
+          [ "$line" = '  "version": 1,' ] || return
+          version=1
+        fi
+        ;;
     esac
-  fi
-done <"$thread_file"
-if [ "$version" != 1 ] || [ -z "$name" ] || [ -z "$default_email" ]; then
+    last=$line
+  done
+  [ "$last" = '}' ]
+}
+if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ]; then
   die "the Git identity saved for this thread cannot be read. Ask the user to click \"Switch to mine\" or \"Use my identity\" in the thread details card."
 fi
 
