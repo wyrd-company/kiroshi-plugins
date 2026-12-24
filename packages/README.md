@@ -2,6 +2,10 @@
 
 Each Kiroshi plugin lives in its own directory under `packages/` and publishes independently to npm as `@wyrd-company/kiroshi-plugin-<name>`.
 
+| Package | Plugin |
+| --- | --- |
+| [git-identity](git-identity/README.md) | Gives supported T3 Code threads their user's Git author, email, and SSH key |
+
 ## Package conventions
 
 - Declare `"license": "Apache-2.0"` and compatible runtime ranges in `package.json`.

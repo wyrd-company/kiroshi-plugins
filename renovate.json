@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>wyrd-company/.github:renovate-config"
+    "github>wyrd-company/.github:renovate-config",
+    "local>wyrd-company/kiroshi-plugins//.github/intentional/renovate"
   ],
   "ignorePaths": [
     "**/node_modules/**"
@@ -9,14 +10,35 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Keep PyPI lint tools pinned via uvx in Taskfile.yml current.",
+      "description": "Keep PyPI lint tools pinned via uvx current.",
       "managerFilePatterns": [
-        "/^Taskfile\\.yml$/"
+        "/^Taskfile\\.yml$/",
+        "/^packages/[^/]+/package\\.json$/"
       ],
       "matchStrings": [
         "--from (?<depName>[a-z0-9-]+)==(?<currentValue>[^\\s'\"]+)"
       ],
       "datasourceTemplate": "pypi"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The release-chain template owns the Node.js version in these generated workflows.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "matchPackageNames": [
+        "actions/node-versions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/build.yml",
+        ".github/workflows/publish-npm.yml",
+        ".github/workflows/smoke.yml"
+      ],
+      "enabled": false
     }
   ]
 }

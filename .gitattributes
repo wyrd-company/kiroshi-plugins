@@ -16,3 +16,4 @@ pnpm-lock.yaml linguist-generated=true
 *.gif binary
 *.woff2 binary
 *.wasm binary
+.intentional/release-model.json text eol=lf

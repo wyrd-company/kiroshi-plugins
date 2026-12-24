@@ -1,0 +1,119 @@
+// Thread records on the server host. The `git` shim reads them on every commit and push, so each write
+// appears whole or not at all, and the JSON keeps one member per line for the shim's parser.
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const RECORD_VERSION = 1;
+
+/** The file name for a thread ID. Throws for an ID that cannot name a file inside `threads/`. */
+export function encodeThreadId(threadId) {
+  if (threadId === "" || threadId === "." || threadId === ".." || threadId.includes("\0")) {
+    throw new Error("The thread ID cannot name a thread record.");
+  }
+  return threadId.replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll(":", "%3A");
+}
+
+export function stateDirectory(env) {
+  if (env.KIROSHI_GIT_IDENTITY_STATE_DIR) return env.KIROSHI_GIT_IDENTITY_STATE_DIR;
+  return join(env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local", "state"), "kiroshi-git-identity");
+}
+
+function isMissing(error) {
+  return error.code === "ENOENT";
+}
+
+export function createThreadStore(env) {
+  const root = stateDirectory(env);
+  const threads = join(root, "threads");
+  const keys = join(root, "keys");
+  const groupReadable = env.KIROSHI_GIT_IDENTITY_GROUP_READABLE === "1";
+  const directoryMode = groupReadable ? 0o750 : 0o700;
+  const fileMode = groupReadable ? 0o640 : 0o600;
+
+  const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
+
+  function ensureDirectory(path) {
+    mkdirSync(path, { recursive: true, mode: directoryMode });
+    // The umask can narrow the mode, and an earlier run may have used the other topology. A directory
+    // that another account owns, such as a mount point, keeps the mode its owner chose.
+    const { mode, uid } = statSync(path);
+    if (uid === process.getuid() && (mode & 0o777) !== directoryMode) chmodSync(path, (mode & 0o7000) | directoryMode);
+  }
+
+  /** Writes `content` beside `path`, then hands the temporary file to `publish`. */
+  function publishFile(path, content, publish) {
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, content, { flag: "wx", mode: fileMode });
+      chmodSync(temporary, fileMode);
+      return publish(temporary);
+    } finally {
+      try {
+        unlinkSync(temporary);
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+  }
+
+  function cachePublicKey(sshPublicKey) {
+    const content = `${sshPublicKey}\n`;
+    const path = join(keys, `${createHash("sha256").update(content).digest("hex")}.pub`);
+    ensureDirectory(keys);
+    publishFile(path, content, (temporary) => renameSync(temporary, path));
+    return path;
+  }
+
+  return {
+    /** The thread's record, or `null` when it has none that this version can read. */
+    read(threadId) {
+      let text;
+      try {
+        text = readFileSync(recordPath(threadId), "utf8");
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+      try {
+        const record = JSON.parse(text);
+        return record?.version === RECORD_VERSION ? record : null;
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * Binds an identity to a thread. Without `replace`, an existing readable record wins and the
+     * result is `false`, even when another writer published it a moment ago.
+     */
+    write(threadId, identity, { replace, sourceTarget }) {
+      const path = recordPath(threadId);
+      ensureDirectory(root);
+      ensureDirectory(threads);
+      const { sshPublicKey, ...publicFields } = identity;
+      const record = {
+        version: RECORD_VERSION,
+        ...publicFields,
+        ...(sshPublicKey ? { sshPublicKeyPath: cachePublicKey(sshPublicKey) } : {}),
+        boundAt: new Date().toISOString(),
+        sourceTarget,
+      };
+      return publishFile(path, `${JSON.stringify(record, null, 2)}\n`, (temporary) => {
+        if (!replace) {
+          try {
+            linkSync(temporary, path);
+            return true;
+          } catch (error) {
+            if (error.code !== "EEXIST") throw error;
+            // A damaged record binds nothing, so it must not block the first bind forever.
+            if (this.read(threadId)) return false;
+          }
+        }
+        renameSync(temporary, path);
+        return true;
+      });
+    },
+  };
+}
