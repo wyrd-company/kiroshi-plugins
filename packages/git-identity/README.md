@@ -18,6 +18,7 @@ Private SSH keys never leave your SSH agent.
 
 - **Pushes and pulls over HTTPS.** They log in with the credentials that Git on the server finds, such as its credential helper. Only the author and committer are the thread's. Use SSH remotes if the login must be the user's too.
 - **SSH, when the identity has no SSH public key.** Pushes and pulls then use the server's own keys. The picker shows which identities have a key.
+- **SSH keys named in the server's SSH configuration.** Git asks SSH for the identity's key. If the server's SSH configuration also names a key for the host (`IdentityFile`), SSH can use that one when the identity's key is not available, such as when your SSH agent is disconnected. The push then goes out as the server's account. Do not name keys there for hosts that threads push to.
 - **`git fetch` and annotated tags.** The thread's identity is for commits, pushes and pulls. `git fetch` connects with the server's own SSH configuration, and `git tag -a` names the server's account as the tagger.
 - **Commit signing.** The identity's SSH key is for pushing and pulling only. If the server's configuration signs commits (`commit.gpgSign`), Git signs them with the key set there (`user.signingKey`), even when it belongs to another account. The commit then has the thread's name and someone else's signature. Turn signing off for threads if that is not what you want.
 - **Add-on commands**, such as `git subtree`, and **hooks of commands that need no identity**, such as a `post-checkout` hook. Git runs them in a way that goes around the shim, so commits they make get the server's name, without a warning ([issue](https://github.com/wyrd-company/kiroshi-plugins/issues/6)). Hooks of `git commit` and other commands that need an identity do get the thread's name.
@@ -104,7 +105,7 @@ Without `KIROSHI_GIT_IDENTITY_BAO_PATH`, the catalog is the plugin's `identities
 | `name` | The author and committer name. |
 | `defaultEmail` | The email to use when no override matches. |
 | `emailOverrides` | Optional. Emails by repository owner or by host, in lowercase. An owner wins over a host. |
-| `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes and pulls with the matching key in the SSH agent, and offers no other, not even one from the server's own SSH configuration. |
+| `sshPublicKey` | Optional. One OpenSSH public key line. Git pushes and pulls with the matching key in the SSH agent. [Keys in the server's SSH configuration](#what-still-uses-the-servers-own-git-configuration) can still be used. |
 
 The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
 
@@ -158,6 +159,6 @@ The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
 | Commits use the server's own Git configuration | The shim is not first on `PATH` in the thread, or the agent is [not covered](#which-agents-are-covered). Check `command -v git` and `echo "$T3CODE_THREAD_ID"`. |
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
-| `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. Git uses the agent in the thread's `SSH_AUTH_SOCK`, not an `IdentityAgent` from the server's SSH configuration. |
-| `cannot read this thread's SSH public key` on a push or pull | The key file is missing from the state folder, or this account cannot read it. Choose **Use my identity** in the thread details card to write it again, or share the folder, as [above](#when-the-agent-runs-under-another-account). |
+| `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. An `IdentityAgent` in the server's SSH configuration replaces the agent in the thread's `SSH_AUTH_SOCK`. |
+| A push or pull uses another account's SSH key | The server's SSH configuration [names a key](#what-still-uses-the-servers-own-git-configuration) for the host, or the thread's key file is missing from the state folder. Choose **Use my identity** in the thread details card to write the file again. |
 | `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |

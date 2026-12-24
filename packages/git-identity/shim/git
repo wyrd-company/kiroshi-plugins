@@ -518,8 +518,7 @@ if [ "$sub" = rebase ]; then
 fi
 if [ -n "$ssh_key" ]; then
   unset GIT_SSH
-  # Git tells the options of `ssh` by the command's name, unless this says which they are.
-  export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="'${self_dir//\'/\'\\\'\'}'/kiroshi-git-ssh '${ssh_key//\'/\'\\\'\'}'"
+  export GIT_SSH_COMMAND="ssh -i '${ssh_key//\'/\'\\\'\'}' -o IdentitiesOnly=yes"
   identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
 fi
 run_git "${identity[@]}" "${words[@]}"

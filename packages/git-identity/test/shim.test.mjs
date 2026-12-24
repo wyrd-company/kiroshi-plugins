@@ -210,126 +210,36 @@ test("a commit that a rebase starts in another repository gets that repository's
   assert.equal(inOther("log", "-1", "--format=%an <%ae> | %cn <%ce>"), `${acme} | ${acme}`);
 });
 
-test("pushes offer only the thread's key and use the address of the named remote", (t) => {
+test("pushes use the thread's key and the address of the named remote", (t) => {
   const { home, real, run, state } = setUp(t);
   const bin = join(home, "bin");
   mkdirSync(bin);
-  const keys = join(home, "keys used");
   const path = (name) => join(home, name);
-  // The real OpenSSH, reading a server configuration that this test controls, and stopping before it connects.
-  const ssh = execFileSync("sh", ["-c", "command -v ssh"], { encoding: "utf8" }).trim();
-  writeFileSync(
-    join(bin, "ssh"),
-    `#!/bin/bash
-case " $* " in
-  *' -F '*) config=() ;;
-  *) config=(-F '${path("ssh_config")}') ;;
-esac
-case " $* " in *' -G '*) exec '${ssh}' "\${config[@]}" "$@" ;; esac
-'${ssh}' "\${config[@]}" -G "$@" >'${path("connection")}'
-printf '%s\\n' "$@" >'${path("arguments")}'
-printf '%s' "$GIT_COMMITTER_EMAIL" >'${path("email")}'
-exit 1
-`,
-  );
+  writeFileSync(join(bin, "ssh"), `#!/bin/sh\nprintf '%s\\n' "$@" >'${path("arguments")}'\nprintf '%s' "$GIT_COMMITTER_EMAIL" >'${path("email")}'\nexit 1\n`);
   chmodSync(join(bin, "ssh"), 0o755);
-  writeFileSync(path("ssh_config"), "");
   real("commit", "--allow-empty", "-qm", "x");
   real("remote", "add", "origin", "git@github.com:someone/app.git");
   real("remote", "add", "work", "git@github.com:acme/app.git");
-  const push = (...args) => {
-    const { status, stderr } = run(["push", ...args], { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, GIT_SSH: "/bin/false" });
-    assert.notEqual(status, 0);
-    assert.doesNotMatch(stderr, /line \d+|option/u);
-    return readFileSync(path("email"), "utf8");
-  };
-  const connection = (name) => {
-    const lines = readFileSync(path("connection"), "utf8").split("\n");
-    return lines.filter((line) => line.startsWith(`${name} `)).map((line) => line.slice(name.length + 1));
-  };
-  const assertOnlyThreadKey = () => {
-    const [key, ...others] = connection("identityfile");
-    assert.deepEqual(others, []);
+  const connect = (...args) => {
+    rmSync(path("arguments"), { force: true });
+    assert.notEqual(run(args, { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, GIT_SSH: "/bin/false" }).status, 0);
+    const [option, key, ...others] = readFileSync(path("arguments"), "utf8").split("\n");
+    assert.equal(option, "-i");
     assert.match(key, /\/keys\/[0-9a-f]{64}\.pub$/u);
     assert.ok(key.startsWith(state), key);
     assert.equal(readFileSync(key, "utf8"), `${ANA.sshPublicKey}\n`);
-    assert.deepEqual(connection("identitiesonly"), ["yes"]);
-    assert.deepEqual(connection("preferredauthentications"), ["publickey"]);
-    assert.deepEqual(connection("controlpath"), []);
-    assert.deepEqual(connection("identityagent"), ["SSH_AUTH_SOCK"]);
+    assert.deepEqual(others.slice(0, 2), ["-o", "IdentitiesOnly=yes"]);
+    return readFileSync(path("email"), "utf8");
   };
-  assert.equal(push("origin", "main"), "ana@example.com");
-  assertOnlyThreadKey();
-  assert.equal(push("-o", "ci.skip", "work", "main"), "ana@acme.example");
-  assert.equal(push("--repo=work"), "ana@acme.example");
-  assert.equal(push("ssh://git@github.com/ACME/other.git", "main"), "ana@acme.example");
+  assert.equal(connect("push", "origin", "main"), "ana@example.com");
+  assert.equal(connect("push", "-o", "ci.skip", "work", "main"), "ana@acme.example");
+  assert.equal(connect("push", "--repo=work"), "ana@acme.example");
+  assert.equal(connect("push", "ssh://git@github.com/ACME/other.git", "main"), "ana@acme.example");
 
   // A dry run or a preview connects too.
-  for (const args of [["push", "--dry-run", "origin", "main"], ["pull", "--dry-run", "origin", "main"], ["pull", "--no-rebase", "--no-commit", "origin", "main"]]) {
-    rmSync(path("connection"));
-    assert.notEqual(run(args, { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin` }).status, 0);
-    assertOnlyThreadKey();
-  }
-
-  // The server has keys of its own for this host. Everything else it says about the host still applies.
-  writeFileSync(
-    path("ssh_config"),
-    `Host code
-  HostName git.example.org
-  Port 2222
-  ProxyJump first@one.example,second@two.example:2200
-Host *
-  IdentityFile "${keys}/server"
-  IdentityFile ${home}/other
-  ControlMaster auto
-  ControlPath ${home}/%C
-  HostKeyAlias alias.example
-  UserKnownHostsFile "${home}/known hosts" ~/.ssh/known_hosts2 "%d/more hosts"
-  GlobalKnownHostsFile "/etc/ssh/all hosts"
-  IdentityAgent "${home}/an agent"
-  RevokedHostKeys "${home}/revoked keys"
-  SetEnv "A=1 2" B=3 "C=\\\\" "D=say \\"hi\\""
-  EscapeChar ^B
-  ForwardAgent "${home}/a socket"
-  IgnoreUnknown ObscureKeystrokeTiming,VersionAddendum
-  ObscureKeystrokeTiming interval:40
-  VersionAddendum none
-  SendEnv LANG LC_*
-  LocalForward 8080 [::1]:80
-  RemoteForward 9000
-  ServerAliveInterval 30
-  StrictHostKeyChecking yes
-`,
-  );
-  push("git@code:acme/app.git", "main");
-  assertOnlyThreadKey();
-  const settings = (text) => text.split("\n").filter((line) => !/^(?:host|identityfile|identitiesonly|identityagent|preferredauthentications|pkcs11provider|control\w+|escapechar|obscurekeystroketiming|versionaddendum|proxy\w+|(?:local|remote)forward) /u.test(line));
-  const configured = execFileSync(ssh, ["-F", path("ssh_config"), "-G", "git@code"], { encoding: "utf8" });
-  assert.deepEqual(settings(readFileSync(path("connection"), "utf8")), settings(configured));
-  // `ssh -G` shows the same text whether or not these are quoted, so look at what the helper passed.
-  assert.match(readFileSync(path("arguments"), "utf8"), /^userknownhostsfile "[^"]+\/known hosts" "[^"]+\/known_hosts2" "[^"]+\/more hosts"$/mu);
-  assert.deepEqual([connection("hostname"), connection("port"), connection("user"), connection("hostkeyalias")], [["git.example.org"], ["2222"], ["git"], ["alias.example"]]);
-  assert.deepEqual(connection("proxycommand"), ["ssh -W '[%h]:%p' -J 'first@one.example' 'ssh://second@two.example:2200'"]);
-
-  // OpenSSH offers a configured certificate too, whether or not the server also has keys for the host.
-  for (const key of ["", `IdentityFile ${home}/other\n`]) {
-    writeFileSync(path("ssh_config"), `${key}CertificateFile "${home}/a certificate"\nPort 2222\n`);
-    push("git@code:acme/app.git", "main");
-    assertOnlyThreadKey();
-    assert.deepEqual([connection("certificatefile"), connection("port")], [[], ["2222"]]);
-  }
-
-  // Without the thread's key file, OpenSSH would go on with the server's keys, or with its default ones.
-  const [key] = connection("identityfile");
-  rmSync(key);
-  for (const config of [readFileSync(path("ssh_config"), "utf8"), ""]) {
-    writeFileSync(path("ssh_config"), config);
-    rmSync(path("connection"), { force: true });
-    const { status, stderr } = run(["push", "git@code:acme/app.git", "main"], { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin` });
-    assert.notEqual(status, 0);
-    assert.match(stderr, /cannot read this thread's SSH public key.*Use my identity/u);
-    assert.equal(existsSync(path("connection")), false);
-  }
+  connect("push", "--dry-run", "origin", "main");
+  connect("pull", "--dry-run", "origin", "main");
+  connect("pull", "--no-rebase", "--no-commit", "origin", "main");
 });
 
 test("without an identity, writes stop and everything else runs", (t) => {
