@@ -11,7 +11,7 @@ This repository is a public pnpm monorepo for first-party [Kiroshi](https://gith
 
 - Every plugin package in `packages/` is self-contained, licensed under Apache-2.0, and publishable independently as `@wyrd-company/kiroshi-plugin-<name>`.
 - All repository prose, examples, fixtures, and configuration remain public and product-general with no internal hostnames, local workspace paths, or private deployment details.
-- Builds and checks stay reproducible and gated by `task check` with pinned toolchains, frozen lockfile installs, a 3-day release cooldown, disabled install scripts by default, and offline Apache-2.0-compatible license verification.
+- Builds and checks stay reproducible and gated by `task check` with pinned toolchains, frozen lockfile installs, a 3-day release cooldown for every package except those we maintain (`@wyrd-company/*` and `@danielmarbach/mnemonic-mcp`), disabled install scripts by default, and offline Apache-2.0-compatible license verification.
 
 ## Glossary
 
