@@ -65,3 +65,6 @@ includes:
   git-identity:
     taskfile: ./packages/git-identity/Taskfile.yml
     dir: ./packages/git-identity
+  quick-prompts:
+    taskfile: ./packages/quick-prompts/Taskfile.yml
+    dir: ./packages/quick-prompts
