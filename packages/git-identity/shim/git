@@ -518,7 +518,10 @@ if [ "$sub" = rebase ]; then
 fi
 if [ -n "$ssh_key" ]; then
   unset GIT_SSH
-  export GIT_SSH_COMMAND="ssh -i '${ssh_key//\'/\'\\\'\'}' -o IdentitiesOnly=yes"
+  # Bash 3.2 keeps the backslashes if this replacement is inside double quotes.
+  quoted_key=${ssh_key//\'/\'\\\'\'}
+  # The server may have named the options of another SSH program, for its own command.
+  export GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="ssh -i '$quoted_key' -o IdentitiesOnly=yes"
   identity+=(-c "core.sshCommand=$GIT_SSH_COMMAND")
 fi
 run_git "${identity[@]}" "${words[@]}"

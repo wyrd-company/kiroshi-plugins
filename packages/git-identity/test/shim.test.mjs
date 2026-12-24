@@ -222,7 +222,7 @@ test("pushes use the thread's key and the address of the named remote", (t) => {
   real("remote", "add", "work", "git@github.com:acme/app.git");
   const connect = (...args) => {
     rmSync(path("arguments"), { force: true });
-    assert.notEqual(run(args, { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, GIT_SSH: "/bin/false" }).status, 0);
+    assert.notEqual(run(args, { PATH: `${SHIM_DIR}:${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, GIT_SSH: "/bin/false", GIT_SSH_VARIANT: "simple" }).status, 0);
     const [option, key, ...others] = readFileSync(path("arguments"), "utf8").split("\n");
     assert.equal(option, "-i");
     assert.match(key, /\/keys\/[0-9a-f]{64}\.pub$/u);
@@ -235,6 +235,10 @@ test("pushes use the thread's key and the address of the named remote", (t) => {
   assert.equal(connect("push", "-o", "ci.skip", "work", "main"), "ana@acme.example");
   assert.equal(connect("push", "--repo=work"), "ana@acme.example");
   assert.equal(connect("push", "ssh://git@github.com/ACME/other.git", "main"), "ana@acme.example");
+
+  // The server's own SSH command may be a program with other options, which Git must not use for this one.
+  assert.equal(connect("push", "ssh://git@github.com:2222/acme/app.git", "main"), "ana@acme.example");
+  assert.match(readFileSync(path("arguments"), "utf8"), /^-p\n2222$/mu);
 
   // A dry run or a preview connects too.
   connect("push", "--dry-run", "origin", "main");
