@@ -5,6 +5,7 @@ Each Kiroshi plugin lives in its own directory under `packages/` and publishes i
 | Package | Plugin |
 | --- | --- |
 | [git-identity](git-identity/README.md) | Gives supported T3 Code threads their user's Git author, email, and SSH key |
+| [quick-prompts](quick-prompts/README.md) | Saves prompts, shares them with your team, and inserts them in the T3 Code message box |
 
 ## Package conventions
 

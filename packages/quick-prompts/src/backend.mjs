@@ -4,8 +4,10 @@
 const PLUGIN_ID = "wyrd.quick-prompts";
 const TEAM_PREFIX = "prompt/";
 const BUCKETS = [..."0123456789abcdef"];
-/** Three full values fit the 256 KB that one result can carry. */
-const BUCKETS_PER_PAGE = 3;
+/** Leaves room for the envelope of a page within the 256 KB that one result can carry. */
+const MAX_PAGE_BYTES = 200 * 1024;
+
+const bytesOf = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 class PluginError extends Error {
   constructor(code, message) {
@@ -60,11 +62,17 @@ function* readBucket(bucket) {
 
 const mine = {
   *list({ after }) {
-    const start = after ? BUCKETS.indexOf(after) + 1 : 0;
-    const page = BUCKETS.slice(start, start + BUCKETS_PER_PAGE);
     const prompts = [];
-    for (const bucket of page) prompts.push(...(yield* readBucket(bucket)));
-    return { prompts, next: start + page.length < BUCKETS.length ? page.at(-1) : null };
+    let bytes = 0;
+    let last = after;
+    for (const bucket of BUCKETS.slice(after ? BUCKETS.indexOf(after) + 1 : 0)) {
+      const found = yield* readBucket(bucket);
+      bytes += bytesOf(found);
+      if (bytes > MAX_PAGE_BYTES) return { prompts, next: last };
+      prompts.push(...found);
+      last = bucket;
+    }
+    return { prompts, next: null };
   },
 
   *save({ id, title, text }) {

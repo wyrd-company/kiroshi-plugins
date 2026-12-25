@@ -191,7 +191,11 @@ importers:
         specifier: 21.0.4
         version: 21.0.4
 
-  packages/quick-prompts: {}
+  packages/quick-prompts:
+    devDependencies:
+      happy-dom:
+        specifier: 21.0.4
+        version: 21.0.4
 
 packages:
 

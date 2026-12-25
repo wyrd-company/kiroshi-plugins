@@ -23,6 +23,9 @@
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""
   },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  },
   "kiroshi": {
     "pluginId": "wyrd.quick-prompts",
     "hostApi": "^1.0.0",
@@ -33,6 +36,9 @@
         "shared.read",
         "shared.write"
       ]
+    },
+    "frontend": {
+      "module": "src/frontend.mjs"
     },
     "backend": {
       "runtime": "javascript",
