@@ -323,7 +323,7 @@ function createPromptForm({ h, window, host, signal, scope, prompt, onSaved, onC
 
 const REFUSALS = {
   "no-composer": "The message box is not available right now.",
-  "other-thread": "You moved to another thread. Choose the prompt again to insert it here.",
+  "other-thread": "You moved to another thread. Try again to use this one.",
   "not-accepting": "The message box cannot take text right now. Try again in a moment.",
 };
 
@@ -369,7 +369,8 @@ function mountPopup({ element, scope, host, signal }) {
     },
   });
   const status = h("div", { role: "status", "aria-live": "polite", class: "stack" });
-  const actions = h("div", { class: "row" }, button("manage", "Manage prompts", () => (host.openSettings(), host.close()), { class: "quiet" }));
+  const complain = (message) => status.replaceChildren(h("p", { role: "alert", class: "alert" }, message));
+  const actions = h("div", { class: "row" }, button("save-message", "Save message as prompt", saveMessage, { class: "quiet" }), button("manage", "Manage prompts", () => (host.openSettings(), host.close()), { class: "quiet" }));
   const browse = h("div", { class: "stack" }, search, results, status, actions);
   const editor = h("div", { hidden: true });
   root.append(h("div", { class: "stack popup" }, browse, editor));
@@ -398,7 +399,14 @@ function mountPopup({ element, scope, host, signal }) {
   function choose({ prompt }) {
     const result = host.insertComposerText(prompt.text, { thread });
     if (result.ok) return host.close();
-    status.replaceChildren(h("p", { role: "alert", class: "alert" }, REFUSALS[result.reason] ?? "The prompt could not be inserted. Try again."));
+    complain(REFUSALS[result.reason] ?? "The prompt could not be inserted. Try again.");
+  }
+
+  function saveMessage() {
+    const result = host.readComposerText({ thread });
+    if (!result.ok) return complain(REFUSALS[result.reason] ?? "The message could not be read. Try again.");
+    if (result.text.trim() === "") return complain("The message box is empty. Write the message you want to save first.");
+    openForm({ text: result.text });
   }
 
   function renderRow(group, prompt, index) {

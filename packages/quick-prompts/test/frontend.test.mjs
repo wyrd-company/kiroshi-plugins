@@ -42,6 +42,8 @@ async function openDesktop(t, { mine = [], team = [] } = {}) {
     settings: Object.freeze({}),
     insertResult: { ok: true },
     inserted: [],
+    message: { ok: true, text: "" },
+    readFor: null,
     opened: 0,
   };
   const put = (scope, id, prompt) => {
@@ -83,6 +85,7 @@ async function openDesktop(t, { mine = [], team = [] } = {}) {
         openSettings: () => (desktop.opened += 1),
         close: () => (closed = true),
         insertComposerText: (text, options) => (desktop.inserted.push({ text, ...options }), desktop.insertResult),
+        readComposerText: ({ thread }) => ((desktop.readFor = thread.threadId), desktop.message),
         async callOperation(operation, { target, input }) {
           const name = operation.slice("wyrd.quick-prompts/v1/".length);
           assert.deepEqual(target, { kind: "controller" });
@@ -254,6 +257,25 @@ test("without prompts, the popup offers to add one and then lists it", async (t)
 
   await popup.click("Manage prompts");
   assert.deepEqual([desktop.opened, popup.isClosed()], [1, true]);
+});
+
+test("the popup saves the unsent message as a prompt", async (t) => {
+  const desktop = await openDesktop(t, { mine: [REVIEW] });
+  const popup = await desktop.open("composer-button");
+  assert.equal(desktop.readFor, null);
+  await popup.click("Save message as prompt");
+  assert.match(popup.text(), /The message box is empty/u);
+  desktop.message = { ok: false, reason: "no-composer" };
+  await popup.click("Save message as prompt");
+  assert.match(popup.text(), /The message box is not available right now/u);
+
+  desktop.message = { ok: true, text: "Explain this\nstep by step" };
+  await popup.click("Save message as prompt");
+  assert.equal(desktop.readFor, "t1");
+  popup.type("#title", "Explain");
+  await popup.submit();
+  assert.deepEqual(desktop.stored.mine.map(({ title, text }) => ({ title, text })).at(-1), { title: "Explain", text: "Explain this\nstep by step" });
+  assert.deepEqual([popup.titles(), popup.selected(), popup.isClosed()], [["Explain", "Review this"], "Explain", false]);
 });
 
 test("the panel adds, edits, deletes and restores, and an open popup follows", async (t) => {
