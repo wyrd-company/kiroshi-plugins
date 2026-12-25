@@ -119,7 +119,8 @@ const STYLES = `
   [hidden] { display: none !important; }
   /* The host's --input colour is too faint for the outline of a control. */
   button, input, textarea { --control-border: color-mix(in srgb, var(--foreground, currentColor) 50%, transparent); }
-  .stack { display: grid; gap: 8px; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
+  /* A title can be one long word, and it must never push the rest out of view. */
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
   .stack.wide { gap: 16px; }
   .popup { width: min(26rem, calc(100vw - 64px)); }
   /* An empty live region stays in the page, so that what appears in it is announced, but takes no room. */
@@ -137,7 +138,7 @@ const STYLES = `
   .prompts { border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
   .prompt { padding: 8px 12px; }
   .prompt + .prompt { border-top: 1px solid var(--border, currentColor); }
-  .text { display: grid; min-width: 0; }
+  .text { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .results { max-height: min(20rem, 45vh); overflow-y: auto; overscroll-behavior: contain; }
   .results .heading { padding: 6px 8px 2px; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground, inherit); }
   .option { display: grid; padding: 6px 8px; border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer; }
@@ -154,7 +155,7 @@ const STYLES = `
   button.quiet { border-color: transparent; }
   button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
   :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
-  form { display: grid; gap: 12px; }
+  form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .field { display: grid; gap: 4px; min-width: 0; }
   .input {
     width: 100%; min-height: 32px; padding: 4px 8px; font: inherit; color: inherit; background: var(--background, transparent);
@@ -165,8 +166,8 @@ const STYLES = `
   .choice { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; margin-right: 16px; cursor: pointer; }
   .choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary, auto); }
   .prompt .other { flex-basis: 100%; }
-  .other { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
-  .other .body { max-height: 10rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .other { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
+  .other .body { max-height: 10rem; overflow: auto; white-space: pre-wrap; }
 `;
 
 /** A scoped root, so Desktop's styles and this plugin's do not reach each other. Theme variables do. */
