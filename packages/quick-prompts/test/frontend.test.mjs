@@ -187,8 +187,11 @@ test("the popup finds a prompt by keyboard and inserts it for the thread on scre
   assert.deepEqual(desktop.inserted, [{ text: REVIEW.text, thread: { environmentId: "env", threadId: "t2" } }]);
   assert.ok(popup.isClosed());
 
+  assert.equal(popup.root.querySelector("label[for=search]").textContent, "Search prompts");
+  assert.equal(popup.focused().getAttribute("aria-expanded"), "true");
   popup.type("[role=combobox]", "nothing");
   assert.match(popup.text(), /No prompt matches your search/u);
+  assert.equal(popup.focused().getAttribute("aria-expanded"), "false");
   popup.key("Enter");
   assert.equal(desktop.inserted.length, 1);
 });
@@ -314,9 +317,11 @@ test("an edit or delete that someone else overtook changes nothing until the use
   desktop.stored.team = [theirs];
   await panel.click("Delete “Plan first”");
   await panel.click("Delete");
-  assert.match(panel.text(), /Ben changed “Plan first” in the meantime, so it was not deleted/u);
-  assert.match(panel.text(), /Ben's newer text/u);
+  assert.match(panel.text(), /Ben changed this prompt in the meantime, so it is not deleted.*Ben's newer text.*Delete “Plan first” for everyone\?/u);
+  assert.equal(panel.focused().textContent, "Keep");
   assert.deepEqual(desktop.stored.team, [theirs]);
+  await panel.click("Keep");
+  assert.doesNotMatch(panel.text(), /in the meantime/u);
 
   await panel.click("Edit “Plan first”");
   panel.type("#text", "My text.");
@@ -335,6 +340,39 @@ test("an edit or delete that someone else overtook changes nothing until the use
   assert.deepEqual(panel.buttons(), ["Save mine as new", "Discard mine"]);
   await panel.click("Discard mine");
   assert.deepEqual([desktop.stored.team, panel.titles()], [[], []]);
+});
+
+test("a refresh never changes which version a delete confirmation is about", async (t) => {
+  const desktop = await openDesktop(t, { team: [PLAN] });
+  (await desktop.open("settings-section")).close();
+  const change = "x".repeat(300) + " The change is far past the preview.";
+  const theirs = { ...PLAN, text: change, revision: 5 };
+  desktop.stored.team = [theirs];
+
+  // The panel shows the list it remembers, and the newer one arrives while the user is being asked.
+  const panel = desktop.mount("settings-section");
+  panel.root.querySelector('[aria-label="Delete “Plan first”"]').click();
+  await settle();
+  await panel.click("Delete");
+  assert.equal(desktop.calls.at(-1).input.revision, PLAN.revision);
+  assert.deepEqual(desktop.stored.team, [theirs]);
+  assert.match(panel.text(), /The change is far past the preview/u);
+
+  // Now that they have seen it, the user can delete it. A later change still stops them.
+  const latest = { ...theirs, text: "Changed again.", revision: 6 };
+  desktop.stored.team = [latest];
+  await panel.click("Delete");
+  assert.deepEqual(desktop.stored.team, [latest]);
+  assert.match(panel.text(), /Changed again\./u);
+  await panel.click("Delete");
+  assert.deepEqual(desktop.stored.team, []);
+
+  await panel.click("Undo");
+  await panel.click("Delete “Plan first”");
+  desktop.stored.team = [];
+  await desktop.open("composer-button");
+  assert.match(panel.text(), /Someone else already deleted “Plan first”/u);
+  assert.deepEqual(panel.titles(), []);
 });
 
 test("a failure explains itself, keeps what the user has, and can be retried", async (t) => {

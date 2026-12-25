@@ -13,7 +13,7 @@ Keep the prompts you type again and again in one list. Open it from a button in 
 - **Add, edit and delete prompts.** Choose **Manage prompts** in the popup, or open **Settings → Plugins** in T3 Code Desktop. When you delete a prompt, **Undo** appears until you do something else there.
 - **Share a prompt.** When you add it, choose **Everyone on my team**. Every user of the plugin on the same Kiroshi service can then use it, change it and delete it, and sees who last changed it and when. A prompt cannot move between your own and the team's list. Add it again in the other one instead.
 
-If someone else changes a team prompt while you edit it, nothing is overwritten. You see their version next to yours, and choose which one stays.
+If someone else changes a team prompt while you edit it or are about to delete it, nothing is lost. You see their version first, and then decide.
 
 ## Prerequisites
 

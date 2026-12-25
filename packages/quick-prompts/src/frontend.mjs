@@ -141,7 +141,8 @@ const STYLES = `
   .results { max-height: min(20rem, 45vh); overflow-y: auto; overscroll-behavior: contain; }
   .results .heading { padding: 6px 8px 2px; font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground, inherit); }
   .option { display: grid; padding: 6px 8px; border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer; }
-  .option[aria-selected="true"] { background: var(--accent, transparent); outline: 1px solid var(--border, currentColor); outline-offset: -1px; }
+  .option[aria-selected="true"] { background: var(--accent, transparent); outline: 1px solid color-mix(in srgb, var(--foreground, currentColor) 65%, transparent); outline-offset: -1px; }
+  .option[aria-selected="true"] .muted { color: inherit; }
   button {
     min-height: 28px; padding: 2px 10px; font: inherit; font-size: 0.75rem; font-weight: 500; color: var(--foreground, inherit);
     background: transparent; border: 1px solid var(--control-border); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
@@ -163,6 +164,7 @@ const STYLES = `
   textarea.input { resize: vertical; }
   .choice { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; margin-right: 16px; cursor: pointer; }
   .choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary, auto); }
+  .prompt .other { flex-basis: 100%; }
   .other { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
   .other .body { max-height: 10rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 `;
@@ -212,6 +214,16 @@ function createButtons(h, isBusy) {
 
 /** The first line of a prompt's text that says something, short enough for a list. */
 const previewOf = ({ text }) => text.trim().slice(0, PREVIEW_LENGTH).replaceAll(/\s+/gu, " ");
+
+/** A team prompt as somebody else left it, in full, so that the user decides about what they have seen. */
+const otherVersion = (h, message, { title, text }) =>
+  h(
+    "section",
+    { class: "other", role: "alert" },
+    h("p", { class: "strong" }, message),
+    h("p", { class: "strong" }, title),
+    h("p", { class: "body", tabindex: "0", "aria-label": "Text of the other version" }, text),
+  );
 
 // --- The add and edit form -----------------------------------------------------------------------------
 
@@ -264,13 +276,7 @@ function createPromptForm({ h, window, host, signal, scope, prompt, onSaved, onC
     cancel.textContent = "Discard mine";
     conflict.replaceChildren(
       current
-        ? h(
-            "section",
-            { class: "other", role: "alert" },
-            h("p", { class: "strong" }, `${authorOf(current)} changed this prompt while you were editing, so yours is not saved yet. This is the other version:`),
-            h("p", { class: "strong" }, current.title),
-            h("p", { class: "body", tabindex: "0", "aria-label": "Text of the other version" }, current.text),
-          )
+        ? otherVersion(h, `${authorOf(current)} changed this prompt while you were editing, so yours is not saved yet. This is the other version:`, current)
         : h("p", { class: "other", role: "alert" }, "Someone deleted this prompt while you were editing, so yours is not saved."),
     );
     conflict.hidden = false;
@@ -344,14 +350,12 @@ function mountPopup({ element, scope, host, signal }) {
   let outdated = false;
 
   const search = h("input", {
+    id: "search",
     class: "input",
     type: "text",
     role: "combobox",
-    placeholder: "Search prompts",
     autocomplete: "off",
     spellcheck: "false",
-    "aria-label": "Search prompts",
-    "aria-expanded": "true",
     "aria-controls": "results",
     "aria-autocomplete": "list",
     oninput: () => ((active = null), render()),
@@ -371,7 +375,8 @@ function mountPopup({ element, scope, host, signal }) {
   const status = h("div", { role: "status", "aria-live": "polite", class: "stack" });
   const complain = (message) => status.replaceChildren(h("p", { role: "alert", class: "alert" }, message));
   const actions = h("div", { class: "row" }, button("save-message", "Save message as prompt", saveMessage, { class: "quiet" }), button("manage", "Manage prompts", () => (host.openSettings(), host.close()), { class: "quiet" }));
-  const browse = h("div", { class: "stack" }, search, results, status, actions);
+  const searchField = h("div", { class: "field" }, h("label", { for: "search" }, "Search prompts"), search);
+  const browse = h("div", { class: "stack" }, searchField, results, status, actions);
   const editor = h("div", { hidden: true });
   root.append(h("div", { class: "stack popup" }, browse, editor));
 
@@ -437,6 +442,7 @@ function mountPopup({ element, scope, host, signal }) {
     const shown = found.filter((group) => group.rows.length > 0);
     rows = shown.flatMap((group) => group.rows);
     results.hidden = rows.length === 0;
+    search.setAttribute("aria-expanded", String(rows.length > 0));
     results.replaceChildren(
       ...shown.map(({ scope: name, title, rows: options }) =>
         h("div", { role: "group", "aria-labelledby": `group-${name}` }, h("div", { id: `group-${name}`, class: "heading", role: "presentation" }, title), options.map(({ node }) => node)),
@@ -445,7 +451,7 @@ function mountPopup({ element, scope, host, signal }) {
     setActive(rows.find(({ key }) => key === active) ?? rows[0]);
 
     const none = lists !== null && lists.mine.length + lists.team.length === 0;
-    search.hidden = none || (!lists && failure !== null);
+    searchField.hidden = none || (!lists && failure !== null);
     replaceContent(root, status, [
       !lists && !failure && h("p", { class: "muted" }, "Loading prompts…"),
       failure && h("p", { role: "alert", class: "alert" }, failure),
@@ -486,7 +492,7 @@ function mountPopup({ element, scope, host, signal }) {
 
   function focus() {
     if (form) form.focus();
-    else if (search.hidden) focusKey(browse, "add", "retry", "manage");
+    else if (searchField.hidden) focusKey(browse, "add", "retry", "manage");
     else search.focus();
   }
 
@@ -495,7 +501,7 @@ function mountPopup({ element, scope, host, signal }) {
     const searching = root.activeElement === search;
     render();
     // Without prompts there is nothing to search, and the field the user was in has gone.
-    if (searching && search.hidden) focus();
+    if (searching && searchField.hidden) focus();
   });
   void load();
   return {
@@ -517,7 +523,10 @@ function mountPanel({ element, host, signal }) {
 
   let failure = null;
   let busy = false;
-  /** The key of the prompt that the user is asked about before it is deleted. */
+  /**
+   * The prompt that the user is asked about before it is deleted, as `{ scope, prompt, changed }`. It keeps
+   * the version the user was asked about, whatever a refresh brings, so Kiroshi refuses to delete another one.
+   */
   let confirming = null;
 
   const button = createButtons(h, () => busy);
@@ -542,10 +551,15 @@ function mountPanel({ element, host, signal }) {
       const result = await library.delete(host, scope, prompt);
       if (signal.aborted) return;
       confirming = null;
+      if (result.current) {
+        confirming = { scope, prompt: result.current, changed: true };
+        say();
+        render();
+        return focusKey(list, `keep ${keyOf(scope, prompt)}`);
+      }
       if (result.deleted) say(h("p", null, `Deleted ${quoted(prompt)}.`), button("undo", "Undo", () => void restore(scope, prompt), { class: "quiet", "aria-disabled": null }));
-      else if (result.current) complain(`${authorOf(result.current)} changed ${quoted(prompt)} in the meantime, so it was not deleted. Look at the new version first.`);
       else say(h("p", null, `Someone else already deleted ${quoted(prompt)}.`));
-      focusKey(result.deleted ? notice : list, "undo", `edit ${keyOf(scope, prompt)}`, "add");
+      focusKey(result.deleted ? notice : list, "undo", "add");
     });
 
   const restore = (scope, prompt) =>
@@ -588,6 +602,7 @@ function mountPanel({ element, host, signal }) {
 
   function renderPrompt(scope, prompt) {
     const key = keyOf(scope, prompt);
+    const asked = confirming && keyOf(confirming.scope, confirming.prompt) === key ? confirming : null;
     const ask = (next) => {
       confirming = next;
       render();
@@ -603,23 +618,29 @@ function mountPanel({ element, host, signal }) {
         h("span", { class: "line muted" }, previewOf(prompt)),
         scope === "team" && h("span", { class: "muted" }, `Last changed by ${authorOf(prompt, "someone")} on ${dateOf(prompt)}`),
       ),
-      confirming === key
+      asked?.changed && otherVersion(h, `${authorOf(asked.prompt)} changed this prompt in the meantime, so it is not deleted. This is the new version:`, asked.prompt),
+      asked
         ? h(
             "div",
-            { class: "row", role: "group", "aria-label": `Delete ${quoted(prompt)}?` },
-            h("p", { id: "confirm" }, scope === "team" ? `Delete ${quoted(prompt)} for everyone?` : `Delete ${quoted(prompt)}?`),
-            button(`confirm ${key}`, "Delete", () => void remove(scope, prompt), { class: "destructive", "aria-describedby": "confirm" }),
+            { class: "row", role: "group", "aria-label": `Delete ${quoted(asked.prompt)}?` },
+            h("p", { id: "confirm" }, scope === "team" ? `Delete ${quoted(asked.prompt)} for everyone?` : `Delete ${quoted(asked.prompt)}?`),
+            button(`confirm ${key}`, "Delete", () => void remove(scope, asked.prompt), { class: "destructive", "aria-describedby": "confirm" }),
             button(`keep ${key}`, "Keep", () => ask(null), { class: "quiet", "aria-describedby": "confirm" }),
           )
         : [
             button(`edit ${key}`, "Edit", () => openForm(scope, prompt), { class: "quiet", "aria-label": `Edit ${quoted(prompt)}` }),
-            button(`delete ${key}`, "Delete", () => ask(key), { class: "quiet destructive", "aria-label": `Delete ${quoted(prompt)}` }),
+            button(`delete ${key}`, "Delete", () => ask({ scope, prompt }), { class: "quiet destructive", "aria-label": `Delete ${quoted(prompt)}` }),
           ],
     );
   }
 
   function render() {
     const { lists } = library;
+    // Someone else can delete the prompt that the user is still being asked about.
+    if (confirming && !busy && lists && !lists[confirming.scope].some(({ id }) => id === confirming.prompt.id)) {
+      say(h("p", null, `Someone else already deleted ${quoted(confirming.prompt)}.`));
+      confirming = null;
+    }
     const none = lists && lists.mine.length + lists.team.length === 0;
     replaceContent(root, list, [
       failure && h("p", { role: "alert", class: "alert" }, failure),
