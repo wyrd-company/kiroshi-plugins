@@ -601,7 +601,7 @@ function mountPanel({ element, host, signal }) {
         { class: "text grow" },
         h("span", { class: "line strong" }, prompt.title),
         h("span", { class: "line muted" }, previewOf(prompt)),
-        scope === "team" && h("span", { class: "line muted" }, `Last changed by ${authorOf(prompt, "someone")} on ${dateOf(prompt)}`),
+        scope === "team" && h("span", { class: "muted" }, `Last changed by ${authorOf(prompt, "someone")} on ${dateOf(prompt)}`),
       ),
       confirming === key
         ? h(

@@ -37,6 +37,11 @@
         "shared.write"
       ]
     },
+    "configuration": {
+      "title": "Quick Prompts",
+      "description": "Keeps the prompts you use often, yours and your team's, and inserts them in the message box.",
+      "settings": {}
+    },
     "frontend": {
       "module": "src/frontend.mjs"
     },

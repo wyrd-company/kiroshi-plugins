@@ -4,6 +4,8 @@ Kiroshi plugin that saves prompts, shares them with your team, and inserts them 
 
 Keep the prompts you type again and again in one list. Open it from a button in the message box, find one, and it goes in at your cursor. Nothing is sent until you send it. Some prompts are yours alone, and others belong to everyone on your team.
 
+![The Quick prompts popup above the message box, with a search field, two prompts under Mine and two under Team](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/quick-prompts/assets/popup.png)
+
 ## Use it
 
 - **Insert a prompt.** Choose the **Quick prompts** button in the message box. Type to search titles and texts, use the arrow keys to move, and press Enter or click a prompt to insert it.

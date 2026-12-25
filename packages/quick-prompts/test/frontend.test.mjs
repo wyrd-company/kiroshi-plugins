@@ -105,7 +105,7 @@ async function openDesktop(t, { mine = [], team = [] } = {}) {
       ...instance,
       isClosed: () => closed,
       close: () => controller.abort(),
-      text: () => [...root.querySelectorAll("p, h4, .heading, .line, legend, label")].filter(visible).map((node) => node.textContent).join(" | "),
+      text: () => [...root.querySelectorAll("p, h4, .heading, .text > span, .option > span, legend, label")].filter(visible).map((node) => node.textContent).join(" | "),
       buttons: () => buttons().map(nameOf),
       focused: () => root.activeElement,
       titles: () => [...root.querySelectorAll('[role="option"], [role="listitem"]')].filter(visible).map((row) => row.querySelector(".strong").textContent),

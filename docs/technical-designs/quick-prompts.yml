@@ -8,7 +8,7 @@ proposed-design:
   high-level-overview: >-
     The package holds a self-contained browser module and a JavaScript backend. The browser module contributes a composer button for finding, inserting and saving prompts, and a panel in **Settings → Plugins** for managing them. The backend runs on the Controller and is the only part that stores anything. Nothing runs on an Agent, so prompts are available whichever server a thread is on.
   package-and-manifest: >-
-    The package lives at `packages/quick-prompts/` and declares `hostApi: "^1.0.0"`, `backendContract: "1.2"` and frontend `contractVersion: "1.2"`. It requires `state.read`, `state.write`, `shared.read` and `shared.write`. It declares no settings, jobs, triggers or tools for coding agents. The service owner binds it to the Controller.
+    The package lives at `packages/quick-prompts/` and declares `hostApi: "^1.0.0"`, `backendContract: "1.2"` and frontend `contractVersion: "1.2"`. It requires `state.read`, `state.write`, `shared.read` and `shared.write`. It declares a display name for its card in **Settings → Plugins**, and no settings, jobs, triggers or tools for coding agents. The service owner binds it to the Controller.
   prompt: >-
     A prompt has an `id` (a UUID the browser module makes), a `title` of 1 to 100 characters and a `text` of 1 to 20,000 characters. A team prompt also has the `revision`, `updatedAt` and `updatedBy` that Kiroshi keeps for its shared entry.
   operations: |
