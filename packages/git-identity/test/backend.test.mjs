@@ -5,13 +5,13 @@ import { beforeEach, test } from "node:test";
 
 import { invoke, resume } from "../src/backend.mjs";
 import { encodeThreadId } from "../src/thread-store.mjs";
-import { ANA, BEN, scratchDirectory } from "./support.mjs";
+import { ANA, BEN, scratchDirectory, startBao } from "./support.mjs";
 
 const AGENT = { kind: "agent", agentId: "agent-1", environmentId: "env-1", label: "Devbox" };
 const CONTROLLER = { kind: "controller" };
 
 beforeEach(() => {
-  for (const name of Object.keys(process.env)) if (name.startsWith("KIROSHI_GIT_IDENTITY_")) delete process.env[name];
+  for (const name of Object.keys(process.env)) if (/^(?:KIROSHI|BAO|VAULT)_/u.test(name)) delete process.env[name];
 });
 
 /** Runs one operation to its last step, answering host operations as Kiroshi would. */
@@ -49,18 +49,16 @@ function useStore(t) {
   return { root, read: (id) => JSON.parse(readFileSync(join(root, "threads", `${id}.json`), "utf8")) };
 }
 
-/** Installs a stand-in for the OpenBao CLI that answers as `script` says. */
-function useBao(t, script) {
-  const directory = scratchDirectory(t);
-  const cli = join(directory, "fake bao");
-  writeFileSync(cli, `#!/bin/sh\nprintf '%s\\n' "$*" >>'${directory}/calls'\n${script}\n`);
-  chmodSync(cli, 0o755);
-  process.env.KIROSHI_GIT_IDENTITY_BAO_CLI = cli;
-  process.env.KIROSHI_GIT_IDENTITY_BAO_PATH = "/team/git/";
-  return () => readFileSync(join(directory, "calls"), "utf8").trimEnd().split("\n");
+/** Starts a stand-in for OpenBao that answers as `routes` says, and points the plugin at it. */
+async function useBao(t, routes, options) {
+  const bao = await startBao(t, routes, options);
+  Object.assign(process.env, { BAO_ADDR: bao.address, BAO_TOKEN: "test-token", KIROSHI_GIT_IDENTITY_BAO_PATH: "/team/git/" });
+  return bao;
 }
 
-const secret = (data) => `printf '%s' '${JSON.stringify({ data: { data, metadata: { version: 1 } } }).replaceAll("'", "'\\''")}'`;
+const secret = (data) => ({ body: { data: { data, metadata: { version: 1 } } } });
+const listCatalog = () => call("list-identities", { target: CONTROLLER });
+const resolveInCatalog = (id) => call("resolve-identity", { target: CONTROLLER, input: { id } });
 
 test("each operation refuses the other target", () => {
   for (const operation of ["list-identities", "resolve-identity"]) {
@@ -89,48 +87,83 @@ test("a name or key that the shim could not parse is not a valid identity", () =
   }
 });
 
-test("OpenBao lists one secret per identity and never reads a path outside the prefix", (t) => {
-  const { id: _id, ...ana } = ANA;
-  const calls = useBao(
-    t,
-    `case "$*" in
-      *list*) echo '["ana","broken","gone","nested/"]' ;;
-      */ana) ${secret(ana)} ;;
-      */broken) ${secret({ name: "Broken" })} ;;
-      *) echo '{"data":{"data":null,"metadata":{"deletion_time":"2026-01-01T00:00:00Z"}}}' ;;
-    esac`,
-  );
-  process.env.KIROSHI_GIT_IDENTITY_BAO_MOUNT = "kv";
-  assert.deepEqual(call("list-identities", { target: CONTROLLER }).result, { source: "openbao", identities: [ANA] });
-  assert.deepEqual(calls().slice(0, 2), ["kv list -mount=kv -format=json team/git", "kv get -mount=kv -format=json team/git/ana"]);
-  assert.equal(calls().some((line) => line.includes("nested")), false);
+const { id: _id, ...ANA_SECRET } = ANA;
+const CATALOG = {
+  "/v1/kv/metadata/team/git?list=true": { body: { data: { keys: ["ana", "broken", "gone", "nested/"] } } },
+  "/v1/kv/data/team/git/ana": secret(ANA_SECRET),
+  "/v1/kv/data/team/git/broken": secret({ name: "Broken" }),
+  "/v1/kv/data/team/git/gone": { status: 404, body: { data: { data: null, metadata: { deletion_time: "2026-01-01T00:00:00Z" } } } },
+};
 
-  assert.deepEqual(call("resolve-identity", { target: CONTROLLER, input: { id: "ana" } }).result, { identity: ANA });
-  assert.equal(call("resolve-identity", { target: CONTROLLER, input: { id: "gone" } }).error.code, "wyrd.git-identity/identity_not_found");
-  assert.equal(call("resolve-identity", { target: CONTROLLER, input: { id: "broken" } }).error.code, "wyrd.git-identity/catalog_unavailable");
-  const before = calls().length;
-  assert.equal(call("resolve-identity", { target: CONTROLLER, input: { id: "../../secret" } }).error.code, "wyrd.git-identity/invalid_identity_id");
-  assert.equal(calls().length, before);
+test("OpenBao lists one secret per identity and never reads a path outside the prefix", async (t) => {
+  const bao = await useBao(t, CATALOG);
+  process.env.KIROSHI_GIT_IDENTITY_BAO_MOUNT = "kv";
+  assert.deepEqual(listCatalog().result, { source: "openbao", identities: [ANA] });
+  assert.deepEqual((await bao.requests()).map(({ url }) => url).sort(), Object.keys(CATALOG).sort());
+
+  assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
+  assert.equal(resolveInCatalog("gone").error.code, "wyrd.git-identity/identity_not_found");
+  assert.equal(resolveInCatalog("zed").error.code, "wyrd.git-identity/identity_not_found");
+  assert.equal(resolveInCatalog("broken").error.code, "wyrd.git-identity/catalog_unavailable");
+  const before = (await bao.requests()).length;
+  assert.equal(resolveInCatalog("../../secret").error.code, "wyrd.git-identity/invalid_identity_id");
+  assert.equal((await bao.requests()).length, before);
 });
 
-test("OpenBao's empty and not-found answers differ from its failures", (t) => {
-  const attempt = (script) => {
-    useBao(t, script);
-    return [call("list-identities", { target: CONTROLLER }), call("resolve-identity", { target: CONTROLLER, input: { id: "ana" } })];
+test("OpenBao is reached over a Unix socket, without a token", async (t) => {
+  const bao = await useBao(t, CATALOG, { socket: true });
+  delete process.env.BAO_TOKEN;
+  process.env.KIROSHI_GIT_IDENTITY_BAO_MOUNT = "kv";
+  assert.match(bao.address, /^unix:\/\/\//u);
+  assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
+  assert.equal((await bao.requests())[0].headers["x-vault-token"], undefined);
+});
+
+test("the connection settings of Kiroshi win over the common ones", async (t) => {
+  const bao = await useBao(t, CATALOG);
+  const tokenFile = join(scratchDirectory(t), "token");
+  writeFileSync(tokenFile, "file-token\n");
+  const connect = async (variables) => {
+    Object.assign(process.env, variables);
+    assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
+    const { headers } = (await bao.requests()).at(-1);
+    return [headers["x-vault-token"], headers["x-vault-namespace"]];
   };
-  for (const absent of ["echo '{}'; exit 2", "echo 'No value found at team/git' >&2; exit 2"]) {
-    const [list, resolved] = attempt(absent);
-    assert.deepEqual(list.result, { source: "openbao", identities: [] });
-    assert.equal(resolved.error.code, "wyrd.git-identity/identity_not_found");
-  }
-  for (const failure of ["echo 'Code: 403. permission denied at https://vault.internal' >&2; exit 2", "exit 1", "echo not-json"]) {
-    for (const { error } of attempt(failure)) {
+  process.env.KIROSHI_VAULT_MOUNT = "kv";
+  process.env.VAULT_ADDR = "http://127.0.0.1:1";
+  assert.deepEqual(await connect({ VAULT_TOKEN: "other", BAO_NAMESPACE: "team" }), ["test-token", "team"]);
+  process.env.BAO_ADDR = "http://127.0.0.1:1";
+  assert.deepEqual(await connect({ KIROSHI_VAULT_ADDRESS: bao.address, KIROSHI_VAULT_AUTH_TOKEN: "kiroshi-token" }), ["kiroshi-token", "team"]);
+  for (const name of ["KIROSHI_VAULT_AUTH_TOKEN", "BAO_TOKEN", "VAULT_TOKEN"]) delete process.env[name];
+  assert.deepEqual(await connect({ KIROSHI_VAULT_AUTH_TOKEN_FILE: tokenFile }), ["file-token", "team"]);
+});
+
+test("OpenBao's empty and not-found answers differ from its failures, which say what to check", async (t) => {
+  const attempt = async (answer) => {
+    await useBao(t, { "*": answer });
+    return [listCatalog(), resolveInCatalog("ana")];
+  };
+  const [list, resolved] = await attempt({ status: 404, body: { errors: [] } });
+  assert.deepEqual(list.result, { source: "openbao", identities: [] });
+  assert.equal(resolved.error.code, "wyrd.git-identity/identity_not_found");
+
+  const failsWith = (outcomes, expected) => {
+    for (const { error } of outcomes) {
       assert.equal(error.code, "wyrd.git-identity/catalog_unavailable");
-      assert.doesNotMatch(error.message, /vault\.internal|team\/git/u);
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.message, /127\.0\.0\.1|team\/git|test-token/u);
     }
-  }
-  process.env.KIROSHI_GIT_IDENTITY_BAO_CLI = "/nonexistent/bao";
-  assert.match(call("list-identities", { target: CONTROLLER }).error.message, /cannot find/u);
+  };
+  failsWith(await attempt({ status: 403, body: { errors: ["permission denied"] } }), /refused .* token/u);
+  failsWith(await attempt({ status: 404, body: { errors: ['no handler for route "secret/metadata/team/git"'] } }), /no such mount/u);
+  failsWith(await attempt({ status: 503, body: { errors: ["Vault is sealed"] } }), /HTTP 503/u);
+  failsWith(await attempt({ status: 200, body: "<html>" }), /could not read/u);
+  process.env.BAO_ADDR = "http://127.0.0.1:1";
+  failsWith([listCatalog()], /could not connect .*ECONNREFUSED/u);
+  process.env.BAO_ADDR = "bao.example.com:8200";
+  failsWith([listCatalog()], /not valid/u);
+  delete process.env.BAO_ADDR;
+  failsWith([listCatalog()], /set BAO_ADDR/u);
 });
 
 test("binding writes a record and key only this account can read", (t) => {
