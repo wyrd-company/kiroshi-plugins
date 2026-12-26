@@ -17,9 +17,12 @@ const notFound = () => new PluginError("identity_not_found", "That Git identity 
 
 const firstSet = (env, ...names) => names.map((name) => env[name]).find(Boolean);
 
+/** A path from a variable. Only a leading `~/` is expanded, as Kiroshi does. */
+const toPath = (path) => resolve(path.replace(/^~(?=\/)/u, homedir()));
+
 function readBaoFile(path, what) {
   try {
-    return readFileSync(path, "utf8").trim();
+    return readFileSync(toPath(path), "utf8").trim();
   } catch {
     throw unavailable(`The Controller cannot read its OpenBao ${what} file. Ask the service owner to check it.`);
   }
@@ -37,7 +40,7 @@ function baoConnection(env) {
   let address = firstSet(env, "KIROSHI_VAULT_ADDRESS", "BAO_ADDR", "VAULT_ADDR");
   if (!address) throw unavailable("The Controller has no OpenBao address. Ask the service owner to set BAO_ADDR for it.");
   const [, socket] = /^unix:\/\/(.+)$/u.exec(address) ?? [];
-  if (socket) address = `unix://${resolve(socket.replace(/^~(?=\/)/u, homedir()))}`;
+  if (socket) address = `unix://${toPath(socket)}`;
   else if (!/^https?:\/\/[^/]/u.test(address) || !URL.canParse(address)) {
     throw unavailable("The Controller's OpenBao address is not valid. Ask the service owner to use https://, http:// or unix:///path/to/socket.");
   }
@@ -69,19 +72,20 @@ function readBao(env, paths) {
 }
 
 function readBaoResponse({ status, body }) {
+  if (status === 403) throw unavailable("OpenBao refused the Controller's request. Ask the service owner to check its token, and that the token may list and read the identities.");
+  // A proxy in front of OpenBao can answer this too, without JSON.
+  if (status === 503) throw unavailable("OpenBao is sealed or not available. Ask the service owner to check it.");
+  if (status !== 200 && status !== 404) throw unavailable(`OpenBao could not answer (HTTP ${status}). Ask the service owner to check it.`);
   let content;
   try {
     content = JSON.parse(body);
   } catch {
-    throw unavailable(`OpenBao gave an answer the Controller could not read (HTTP ${status}).`);
+    throw unavailable(`The Controller's OpenBao address gave an answer that is not from OpenBao (HTTP ${status}). Ask the service owner to check the address.`);
   }
   if (status === 200) return content.data;
   // A path that holds nothing has no errors to report. A mount that does not exist has.
-  if (status === 404 && !content.errors?.length) return null;
-  if (status === 404) throw unavailable("OpenBao has no such mount. Ask the service owner to check KIROSHI_GIT_IDENTITY_BAO_MOUNT.");
-  if (status === 403) throw unavailable("OpenBao refused the Controller's request. Ask the service owner to check its token, and that the token may list and read the identities.");
-  if (status === 503) throw unavailable("OpenBao is sealed or not available. Ask the service owner to check it.");
-  throw unavailable(`OpenBao could not answer (HTTP ${status}). Ask the service owner to check it.`);
+  if (content.errors?.length) throw unavailable("OpenBao has no such mount. Ask the service owner to check KIROSHI_GIT_IDENTITY_BAO_MOUNT.");
+  return null;
 }
 
 function readBaoSecrets(env, prefix, ids) {
