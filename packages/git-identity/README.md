@@ -91,7 +91,25 @@ bao kv put -mount=secret git/identities/ana - <<'JSON'
 JSON
 ```
 
-Set `KIROSHI_GIT_IDENTITY_BAO_PATH=git/identities` for the Controller, and give it an address and a token that can list and read that path. It runs the `bao` command, so the command must be installed there.
+Then set these variables for the Controller and restart it. It needs nothing else installed:
+
+```sh
+KIROSHI_GIT_IDENTITY_BAO_PATH=git/identities
+BAO_ADDR=https://bao.example.com:8200
+BAO_TOKEN=<token>
+```
+
+- If the identities are not in the mount `secret`, set `KIROSHI_GIT_IDENTITY_BAO_MOUNT` too.
+- `BAO_ADDR` can also be a Unix socket, such as `unix:///run/openbao/bao.sock`. Leave out the token if the socket adds one itself, as an OpenBao Agent can.
+- If the Controller already has `KIROSHI_VAULT_*` variables for its own OpenBao connection, the plugin uses [some of them](#the-openbao-connection) too. It cannot see settings in Kiroshi's `config.yml`.
+
+The token needs a policy like this one:
+
+```hcl
+path "secret/metadata/git/identities" { capabilities = ["list"] }
+path "secret/metadata/git/identities/" { capabilities = ["list"] }
+path "secret/data/git/identities/*" { capabilities = ["read"] }
+```
 
 ### From Kiroshi settings
 
@@ -140,15 +158,28 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | Variable | Set it for | Meaning |
 | --- | --- | --- |
 | `KIROSHI_GIT_IDENTITY_BAO_PATH` | Controller | Path of the identities in OpenBao or Vault. Turns that catalog on. |
-| `KIROSHI_GIT_IDENTITY_BAO_MOUNT` | Controller | KV version 2 mount. Default `secret`. |
-| `KIROSHI_GIT_IDENTITY_BAO_CLI` | Controller | Command to run, such as `vault`. Default `bao`. |
+| `KIROSHI_GIT_IDENTITY_BAO_MOUNT` | Controller | KV version 2 mount. Default `KIROSHI_VAULT_MOUNT`, or `secret`. |
 | `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
 | `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it. |
 | `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
 | `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` | Agent | The only identity ID that may be bound that way. Threads of a user who selected another one [stay without an identity](#choose-when-threads-get-an-identity). |
 | `KIROSHI_REAL_GIT` | Threads | Full path of the real `git`. Default: the next one on `PATH`. |
 
-The usual `BAO_*` and `VAULT_*` variables also apply to the Controller.
+### The OpenBao connection
+
+The plugin logs in with a token, or uses a Unix socket that logs in for it. If Kiroshi itself logs in another way, such as with AppRole, Kubernetes or a client certificate, set `BAO_TOKEN` for the plugin.
+
+It uses the first variable that is set in each row, and ignores Kiroshi's other `KIROSHI_VAULT_*` variables:
+
+| Setting | Variables |
+| --- | --- |
+| Address | `KIROSHI_VAULT_ADDRESS`, `BAO_ADDR`, `VAULT_ADDR` |
+| Token | `KIROSHI_VAULT_AUTH_TOKEN`, the file that `KIROSHI_VAULT_AUTH_TOKEN_FILE` names, `BAO_TOKEN`, `VAULT_TOKEN`. None of them if `KIROSHI_VAULT_AUTH_MODE` is `none` |
+| Mount | `KIROSHI_GIT_IDENTITY_BAO_MOUNT`, `KIROSHI_VAULT_MOUNT`. The mount must be KV version 2 |
+| Namespace | `KIROSHI_VAULT_NAMESPACE`, `BAO_NAMESPACE`, `VAULT_NAMESPACE` |
+| CA certificate file | `KIROSHI_VAULT_CA_CERT`, `BAO_CACERT`, `VAULT_CACERT` |
+
+It reads the token file for every request, so a renewed token needs no restart.
 
 ## Troubleshooting
 
