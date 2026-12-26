@@ -2,6 +2,8 @@
 // path, otherwise the `identities` setting.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PluginError } from "./errors.mjs";
@@ -23,18 +25,26 @@ function readBaoFile(path, what) {
   }
 }
 
+function baoToken(env) {
+  if (env.KIROSHI_VAULT_AUTH_MODE === "none") return undefined;
+  if (env.KIROSHI_VAULT_AUTH_TOKEN) return env.KIROSHI_VAULT_AUTH_TOKEN;
+  if (env.KIROSHI_VAULT_AUTH_TOKEN_FILE) return readBaoFile(env.KIROSHI_VAULT_AUTH_TOKEN_FILE, "token");
+  return firstSet(env, "BAO_TOKEN", "VAULT_TOKEN");
+}
+
 /** The connection, from the variables that Kiroshi's own OpenBao connection uses, in the same order. */
 function baoConnection(env) {
-  const address = firstSet(env, "KIROSHI_VAULT_ADDRESS", "BAO_ADDR", "VAULT_ADDR");
+  let address = firstSet(env, "KIROSHI_VAULT_ADDRESS", "BAO_ADDR", "VAULT_ADDR");
   if (!address) throw unavailable("The Controller has no OpenBao address. Ask the service owner to set BAO_ADDR for it.");
-  if (!/^(?:https?:\/\/[^/]|unix:\/\/\/)/u.test(address) || (!address.startsWith("unix:") && !URL.canParse(address))) {
+  const [, socket] = /^unix:\/\/(.+)$/u.exec(address) ?? [];
+  if (socket) address = `unix://${resolve(socket.replace(/^~(?=\/)/u, homedir()))}`;
+  else if (!/^https?:\/\/[^/]/u.test(address) || !URL.canParse(address)) {
     throw unavailable("The Controller's OpenBao address is not valid. Ask the service owner to use https://, http:// or unix:///path/to/socket.");
   }
-  const tokenFile = env.KIROSHI_VAULT_AUTH_TOKEN_FILE;
   const caFile = address.startsWith("https:") && firstSet(env, "KIROSHI_VAULT_CA_CERT", "BAO_CACERT", "VAULT_CACERT");
   return {
     address,
-    token: firstSet(env, "KIROSHI_VAULT_AUTH_TOKEN", "BAO_TOKEN", "VAULT_TOKEN") ?? (tokenFile && readBaoFile(tokenFile, "token")),
+    token: baoToken(env),
     namespace: firstSet(env, "KIROSHI_VAULT_NAMESPACE", "BAO_NAMESPACE", "VAULT_NAMESPACE"),
     ca: caFile ? readBaoFile(caFile, "CA certificate") : undefined,
   };
@@ -70,7 +80,8 @@ function readBaoResponse({ status, body }) {
   if (status === 404 && !content.errors?.length) return null;
   if (status === 404) throw unavailable("OpenBao has no such mount. Ask the service owner to check KIROSHI_GIT_IDENTITY_BAO_MOUNT.");
   if (status === 403) throw unavailable("OpenBao refused the Controller's request. Ask the service owner to check its token, and that the token may list and read the identities.");
-  throw unavailable(`OpenBao could not answer (HTTP ${status}). Try again.`);
+  if (status === 503) throw unavailable("OpenBao is sealed or not available. Ask the service owner to check it.");
+  throw unavailable(`OpenBao could not answer (HTTP ${status}). Ask the service owner to check it.`);
 }
 
 function readBaoSecrets(env, prefix, ids) {

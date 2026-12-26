@@ -101,7 +101,7 @@ BAO_TOKEN=<token>
 
 - If the identities are not in the mount `secret`, set `KIROSHI_GIT_IDENTITY_BAO_MOUNT` too.
 - `BAO_ADDR` can also be a Unix socket, such as `unix:///run/openbao/bao.sock`. Leave out the token if the socket adds one itself, as an OpenBao Agent can.
-- If the Controller already has `KIROSHI_VAULT_*` variables for its own OpenBao connection, the plugin uses [that connection](#the-openbao-connection). It cannot see one that is set in Kiroshi's `config.yml`.
+- If the Controller already has `KIROSHI_VAULT_*` variables for its own OpenBao connection, the plugin uses [some of them](#the-openbao-connection) too. It cannot see settings in Kiroshi's `config.yml`.
 
 The token needs a policy like this one:
 
@@ -167,12 +167,15 @@ kiroshi-git-identity copy --from <parent-thread-id>
 
 ### The OpenBao connection
 
-The Controller uses the first variable that is set in each row:
+The plugin logs in with a token, or uses a Unix socket that logs in for it. If Kiroshi itself logs in another way, such as with AppRole, Kubernetes or a client certificate, set `BAO_TOKEN` for the plugin.
+
+It uses the first variable that is set in each row, and ignores Kiroshi's other `KIROSHI_VAULT_*` variables:
 
 | Setting | Variables |
 | --- | --- |
 | Address | `KIROSHI_VAULT_ADDRESS`, `BAO_ADDR`, `VAULT_ADDR` |
-| Token | `KIROSHI_VAULT_AUTH_TOKEN`, `BAO_TOKEN`, `VAULT_TOKEN`, or the file that `KIROSHI_VAULT_AUTH_TOKEN_FILE` names |
+| Token | `KIROSHI_VAULT_AUTH_TOKEN`, the file that `KIROSHI_VAULT_AUTH_TOKEN_FILE` names, `BAO_TOKEN`, `VAULT_TOKEN`. None of them if `KIROSHI_VAULT_AUTH_MODE` is `none` |
+| Mount | `KIROSHI_GIT_IDENTITY_BAO_MOUNT`, `KIROSHI_VAULT_MOUNT`. The mount must be KV version 2 |
 | Namespace | `KIROSHI_VAULT_NAMESPACE`, `BAO_NAMESPACE`, `VAULT_NAMESPACE` |
 | CA certificate file | `KIROSHI_VAULT_CA_CERT`, `BAO_CACERT`, `VAULT_CACERT` |
 

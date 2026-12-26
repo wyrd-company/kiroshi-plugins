@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { beforeEach, test } from "node:test";
 
 import { invoke, resume } from "../src/backend.mjs";
@@ -117,6 +117,17 @@ test("OpenBao is reached over a Unix socket, without a token", async (t) => {
   assert.match(bao.address, /^unix:\/\/\//u);
   assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
   assert.equal((await bao.requests())[0].headers["x-vault-token"], undefined);
+
+  const socket = bao.address.slice("unix://".length);
+  process.env.BAO_ADDR = `unix://${relative(process.cwd(), socket)}`;
+  assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
+  const home = process.env.HOME;
+  t.after(() => (process.env.HOME = home));
+  process.env.HOME = dirname(socket);
+  process.env.BAO_ADDR = `unix://~/${basename(socket)}`;
+  assert.deepEqual(resolveInCatalog("ana").result, { identity: ANA });
+  process.env.BAO_ADDR = "unix://";
+  assert.match(resolveInCatalog("ana").error.message, /not valid/u);
 });
 
 test("the connection settings of Kiroshi win over the common ones", async (t) => {
@@ -134,8 +145,9 @@ test("the connection settings of Kiroshi win over the common ones", async (t) =>
   assert.deepEqual(await connect({ VAULT_TOKEN: "other", BAO_NAMESPACE: "team" }), ["test-token", "team"]);
   process.env.BAO_ADDR = "http://127.0.0.1:1";
   assert.deepEqual(await connect({ KIROSHI_VAULT_ADDRESS: bao.address, KIROSHI_VAULT_AUTH_TOKEN: "kiroshi-token" }), ["kiroshi-token", "team"]);
-  for (const name of ["KIROSHI_VAULT_AUTH_TOKEN", "BAO_TOKEN", "VAULT_TOKEN"]) delete process.env[name];
+  delete process.env.KIROSHI_VAULT_AUTH_TOKEN;
   assert.deepEqual(await connect({ KIROSHI_VAULT_AUTH_TOKEN_FILE: tokenFile }), ["file-token", "team"]);
+  assert.deepEqual(await connect({ KIROSHI_VAULT_AUTH_MODE: "none" }), [undefined, "team"]);
 });
 
 test("OpenBao's empty and not-found answers differ from its failures, which say what to check", async (t) => {
@@ -156,7 +168,7 @@ test("OpenBao's empty and not-found answers differ from its failures, which say 
   };
   failsWith(await attempt({ status: 403, body: { errors: ["permission denied"] } }), /refused .* token/u);
   failsWith(await attempt({ status: 404, body: { errors: ['no handler for route "secret/metadata/team/git"'] } }), /no such mount/u);
-  failsWith(await attempt({ status: 503, body: { errors: ["Vault is sealed"] } }), /HTTP 503/u);
+  failsWith(await attempt({ status: 503, body: { errors: ["Vault is sealed"] } }), /sealed or not available.*service owner/u);
   failsWith(await attempt({ status: 200, body: "<html>" }), /could not read/u);
   process.env.BAO_ADDR = "http://127.0.0.1:1";
   failsWith([listCatalog()], /could not connect .*ECONNREFUSED/u);
