@@ -2,4 +2,4 @@
 git-identity: patch
 ---
 
-Find Git Identity in the Kiroshi plugin list and see what changed before updating.
+The package now includes its changelog and carries the npm keyword `kiroshi-plugin`.

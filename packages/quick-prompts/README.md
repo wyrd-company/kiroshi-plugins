@@ -30,7 +30,7 @@ As the service owner, open `/controller` on your Kiroshi service:
 
 ## Limits and privacy
 
-- A title holds up to 100 characters and a text up to 20,000. A user's own prompts can take about 1 MB together, and the team's 4 MB.
+- A title holds up to 100 characters and a text up to 20,000. A user's own prompts can take up to about 1 MB together, and the team's 4 MB.
 - Prompts are stored on the Kiroshi Controller, not in Desktop, so you have them on every computer you sign in from. Whoever runs the Controller can read its files, so do not save passwords or keys in a prompt.
 - Your team sees your name on the prompts you change, never your email address. If your sign-in provider gives Kiroshi no name, it shows “Someone”.
 - A deleted prompt is gone for good once **Undo** has disappeared.
