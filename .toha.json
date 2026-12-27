@@ -7,7 +7,7 @@
         "announce": false,
         "approval": false,
         "ci_workflow": "Checks",
-        "cloudflare_worker": false,
+        "deploy_target": "none",
         "hooks": [],
         "keep_staged_files": false,
         "npm_build_recipe": "",
@@ -103,7 +103,7 @@
           "npm"
         ]
       },
-      "commit": "94919af259c8f2869710d64a754523174e353681",
+      "commit": "138dab2ecbdcb9633cfc66068dfb9c8a77ee9087",
       "context": {},
       "generated": "2026-12-22T23:54:15.068094015-08:00[America/Los_Angeles]",
       "parts": [],
@@ -144,7 +144,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/cut/cut.sh": {
-          "blob": "ad46e77a7e1f9b6406414b64293721066739399d",
+          "blob": "ea9fb2bcae86e767cbfd2d3976f03631b5b138d9",
           "mode": "100644",
           "origin": "toha"
         },
@@ -224,7 +224,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/release/end.sh": {
-          "blob": "c6315d49751af5f371889a1672b59a0c4befc058",
+          "blob": "2dd03e56b47f199b1a01be1863df3eaf1148afd0",
           "mode": "100644",
           "origin": "toha"
         },
@@ -249,7 +249,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/check-draft.sh": {
-          "blob": "8481416032eb9821fce2bc0a96362200f3041f4e",
+          "blob": "a8ab6249f01ebb8a8a0de6e13ab381ca621f7f41",
           "mode": "100644",
           "origin": "toha"
         },
@@ -259,12 +259,12 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/publish-notes.sh": {
-          "blob": "b9d76aa9541b4112bac052a2e0966c9eea442865",
+          "blob": "f275632ebdb72adffe65c5cbe4d6f41e4cb849b2",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/standalone-refs.sh": {
-          "blob": "345958c40c4bdc63c001a6ca89ce404b937630de",
+          "blob": "3c6892515fd2385a5de4be2f08a1efa71de4fa9d",
           "mode": "100644",
           "origin": "toha"
         },
@@ -284,7 +284,7 @@
           "origin": "toha"
         },
         ".github/intentional/renovate.json": {
-          "blob": "0701f6857d71dcde34dc6b32910922a5c451def0",
+          "blob": "f94533e338ea32e6dcaadeaf99f562e0f2033c19",
           "mode": "100644",
           "origin": "toha"
         },
@@ -319,10 +319,117 @@
           "origin": "toha"
         }
       },
+      "render_inputs": {
+        "previous": {
+          "answers": {
+            "after_apply": "",
+            "announce": false,
+            "approval": false,
+            "ci_workflow": "Checks",
+            "cloudflare_worker": false,
+            "hooks": [],
+            "keep_staged_files": false,
+            "npm_build_recipe": "",
+            "npm_node_version": "26.14.0",
+            "npm_packages": [
+              "@wyrd-company/kiroshi-plugin-git-identity",
+              "@wyrd-company/kiroshi-plugin-quick-prompts"
+            ],
+            "npm_unit": "git-identity",
+            "release_model": {
+              "$schema": "https://intentional.foo/schemas/release-model/1",
+              "paths": {
+                "config": ".intentional/config.yml",
+                "intents": ".intentional/intents",
+                "model": ".intentional/release-model.json"
+              },
+              "release_groups": {
+                "fixed": [],
+                "linked": []
+              },
+              "release_units": {
+                "git-identity": {
+                  "changelog": "packages/git-identity/CHANGELOG.md",
+                  "depends_on": [],
+                  "disposition": "managed",
+                  "ecosystems": [
+                    "npm"
+                  ],
+                  "path": "packages/git-identity",
+                  "projections": [
+                    {
+                      "adapter": "npm",
+                      "file": "package.json",
+                      "generic": false,
+                      "mode": "committed",
+                      "native_identity": "@wyrd-company/kiroshi-plugin-git-identity",
+                      "workspace_file": "packages/git-identity/package.json"
+                    }
+                  ],
+                  "release_record": "required",
+                  "sources": [
+                    {
+                      "detector": "npm-package",
+                      "path": "packages/git-identity/package.json"
+                    }
+                  ],
+                  "tags": {
+                    "primary": {
+                      "role": "primary",
+                      "tag_after": [],
+                      "template": "{id}@{version}"
+                    }
+                  }
+                },
+                "quick-prompts": {
+                  "changelog": "packages/quick-prompts/CHANGELOG.md",
+                  "depends_on": [],
+                  "disposition": "managed",
+                  "ecosystems": [
+                    "npm"
+                  ],
+                  "path": "packages/quick-prompts",
+                  "projections": [
+                    {
+                      "adapter": "npm",
+                      "file": "package.json",
+                      "generic": false,
+                      "mode": "committed",
+                      "native_identity": "@wyrd-company/kiroshi-plugin-quick-prompts",
+                      "workspace_file": "packages/quick-prompts/package.json"
+                    }
+                  ],
+                  "release_record": "required",
+                  "sources": [
+                    {
+                      "detector": "npm-package",
+                      "path": "packages/quick-prompts/package.json"
+                    }
+                  ],
+                  "tags": {
+                    "primary": {
+                      "role": "primary",
+                      "tag_after": [],
+                      "template": "{id}@{version}"
+                    }
+                  }
+                }
+              },
+              "workspace_tags": {}
+            },
+            "requires_pull_requests": false,
+            "targets": [
+              "npm"
+            ]
+          },
+          "exists": true
+        },
+        "projection": 2
+      },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release@94919af259c8f2869710d64a754523174e353681#templates/release-chain",
-      "template_version": "0.5.11"
+      "template": "gh:wyrd-company/intentional-release@138dab2ecbdcb9633cfc66068dfb9c8a77ee9087#templates/release-chain",
+      "template_version": "0.6.1"
     }
   ]
 }
