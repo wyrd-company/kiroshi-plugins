@@ -9,12 +9,12 @@
         "ci_workflow": "Checks",
         "cloudflare_worker": false,
         "hooks": [],
+        "keep_staged_files": false,
         "npm_build_recipe": "",
         "npm_node_version": "26.14.0",
         "npm_packages": [
           "@wyrd-company/kiroshi-plugin-git-identity"
         ],
-        "npm_stand_in": true,
         "release_model": {
           "$schema": "https://intentional.foo/schemas/release-model/1",
           "paths": {
@@ -68,13 +68,18 @@
           "npm"
         ]
       },
-      "commit": "f84eacd72057b782e3f53352927314f8c3261cf0",
+      "commit": "94919af259c8f2869710d64a754523174e353681",
       "context": {},
       "generated": "2026-12-22T23:54:15.068094015-08:00[America/Los_Angeles]",
       "parts": [],
       "paths": {
         ".github/actions/intentional-release/branch-refs.sh": {
           "blob": "ebbcd80d71e482ff65f6c21ca32b97d8ba2792ec",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/builds/check-npm.mjs": {
+          "blob": "04c49c1181c9ad24accd7bce7bd861831c4d4aca",
           "mode": "100644",
           "origin": "toha"
         },
@@ -119,17 +124,22 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/describe/describe.sh": {
-          "blob": "d3adea5cc9cc6c4f278ff59666d0877c3874a3be",
+          "blob": "43520f1df5bca4480d5574a7757a1c85a75ead29",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/download/smoke-homebrew.sh": {
-          "blob": "f82e77dc599fb4ac0e1cbd659f1253b2e80208f2",
+          "blob": "bb31c62ad077df6bcc734f5a17bbc9f53ecb33e3",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/download/smoke-npm.mjs": {
+          "blob": "52e4ede55ef9e959ccd37fc32879cc594b2b3f38",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/download/smoke-npm.sh": {
-          "blob": "8a80dcb962645afc5ecb5f349abd277ccc253a74",
+          "blob": "33eef2f8c4f9b14e5082e4a71e6b166e996da321",
           "mode": "100644",
           "origin": "toha"
         },
@@ -143,13 +153,18 @@
           "mode": "100644",
           "origin": "toha"
         },
+        ".github/actions/intentional-release/npm-packages.mjs": {
+          "blob": "c782121e59167127b0a367c39d195508a6b09acd",
+          "mode": "100644",
+          "origin": "toha"
+        },
         ".github/actions/intentional-release/publish/download.sh": {
           "blob": "81d69264b9816ef85df2021ebbb695539e5d8cd8",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/publish/npm.sh": {
-          "blob": "bbf86118fa91e9bdbd39decabc05c4b374443899",
+          "blob": "3cc4ff8012c7a71c0d319ba048ac51fb1496b969",
           "mode": "100644",
           "origin": "toha"
         },
@@ -159,7 +174,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/release-targets.jq": {
-          "blob": "cbea90985820544e5641a05cd9ed61aed5a7487f",
+          "blob": "431d5307b954b786499aa043ec961d68cc4f54ae",
           "mode": "100644",
           "origin": "toha"
         },
@@ -184,17 +199,17 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/stage/action.yml": {
-          "blob": "c18ccb02bed0c4cd08a5a32748458b5099a59cb0",
+          "blob": "a18627e44eb3878ab4c5c5b8e3d39f6f8f6a20dd",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/stage/index.mjs": {
-          "blob": "47c6ee2771ead625a4369f279414352bb9c5535f",
+          "blob": "665ba81d575f42163ecc0a75b27445c043e93ec4",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/check-draft.sh": {
-          "blob": "05778e23c4edb778a5ee1666e35de2b0a52c47d1",
+          "blob": "8481416032eb9821fce2bc0a96362200f3041f4e",
           "mode": "100644",
           "origin": "toha"
         },
@@ -204,7 +219,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/publish-notes.sh": {
-          "blob": "c01d4c9cf02b41174e6a34f31d88bb485cd83343",
+          "blob": "b9d76aa9541b4112bac052a2e0966c9eea442865",
           "mode": "100644",
           "origin": "toha"
         },
@@ -239,22 +254,22 @@
           "origin": "toha"
         },
         ".github/workflows/build.yml": {
-          "blob": "042ce122284e825dc860add83435d78206d2408d",
+          "blob": "47e3a81b3238cfd4890f516c2a7fd08588bf33ba",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/publish-npm.yml": {
-          "blob": "352deeb61d1ef32c703d19af6fb2864ba3af9bdf",
+          "blob": "149f76ed09a17739c23bdf64f7e21d3481778794",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "30b99c342d341294cecc89e2c47423753f7ef8d5",
+          "blob": "a9dd853056f08e6c0314bba956e01a5fcfd3fd01",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/smoke.yml": {
-          "blob": "55b3aa8ca33534e8ea4906947c465a722868c01b",
+          "blob": "d019d4dce7db7ef47e2c2cbec589e83ea9378e73",
           "mode": "100644",
           "origin": "toha"
         },
@@ -266,8 +281,8 @@
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release#templates/release-chain",
-      "template_version": "0.5.1"
+      "template": "gh:wyrd-company/intentional-release@94919af259c8f2869710d64a754523174e353681#templates/release-chain",
+      "template_version": "0.5.11"
     }
   ]
 }
