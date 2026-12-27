@@ -42,6 +42,39 @@
           "template": "{id}@{version}"
         }
       }
+    },
+    "quick-prompts": {
+      "changelog": "packages/quick-prompts/CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "npm"
+      ],
+      "path": "packages/quick-prompts",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "@wyrd-company/kiroshi-plugin-quick-prompts",
+          "workspace_file": "packages/quick-prompts/package.json"
+        }
+      ],
+      "release_record": "required",
+      "sources": [
+        {
+          "detector": "npm-package",
+          "path": "packages/quick-prompts/package.json"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
     }
   },
   "workspace_tags": {}

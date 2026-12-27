@@ -7,6 +7,9 @@ discovery:
   - detector: npm-package
     path: packages/git-identity/package.json
     release-unit: git-identity
+  - detector: npm-package
+    path: packages/quick-prompts/package.json
+    release-unit: quick-prompts
   excluded-paths:
   - detector: npm-package
     path: package.json
@@ -14,6 +17,16 @@ discovery:
 release-units:
   git-identity:
     path: packages/git-identity
+    projections:
+    - adapter: npm
+      file: package.json
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
+  quick-prompts:
+    path: packages/quick-prompts
     projections:
     - adapter: npm
       file: package.json
