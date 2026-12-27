@@ -79,17 +79,17 @@ jobs:
           echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
           cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: contains(fromJSON(env.TARGETS), 'npm')
+        if: contains(fromJSON(env.TARGETS), 'npm-git-identity') || contains(fromJSON(env.TARGETS), 'npm-quick-prompts')
         with:
           node-version: "26.14.0"
-      - name: Pack the npm packages
+      - name: Pack the npm packages (git-identity)
         # Each package's folder is the folder of its package.json, which the
         # release model's npm projection names.
-        if: contains(fromJSON(env.TARGETS), 'npm')
+        if: contains(fromJSON(env.TARGETS), 'npm-git-identity')
         env:
           PACKAGES: "[\"@wyrd-company/kiroshi-plugin-git-identity\"]"
         run: |
-          mkdir -p "$STAGED/npm"
+          mkdir -p "$STAGED/npm-git-identity"
           while IFS= read -r package; do
             folder="$(jq --raw-output --arg unit "git-identity" --arg name "$package" '
               [.release_units[$unit].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
@@ -97,10 +97,27 @@ jobs:
               | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
                 else error("the release model names \(length) package.json files for \($name)") end
             ' .intentional/release-model.json)"
-            npm pack "./$folder" --pack-destination "$STAGED/npm"
+            npm pack "./$folder" --pack-destination "$STAGED/npm-git-identity"
+          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+      - name: Pack the npm packages (quick-prompts)
+        # Each package's folder is the folder of its package.json, which the
+        # release model's npm projection names.
+        if: contains(fromJSON(env.TARGETS), 'npm-quick-prompts')
+        env:
+          PACKAGES: "[\"@wyrd-company/kiroshi-plugin-quick-prompts\"]"
+        run: |
+          mkdir -p "$STAGED/npm-quick-prompts"
+          while IFS= read -r package; do
+            folder="$(jq --raw-output --arg unit "quick-prompts" --arg name "$package" '
+              [.release_units[$unit].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+              | unique
+              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
+                else error("the release model names \(length) package.json files for \($name)") end
+            ' .intentional/release-model.json)"
+            npm pack "./$folder" --pack-destination "$STAGED/npm-quick-prompts"
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
       - name: Check the packed npm packages
-        if: contains(fromJSON(env.TARGETS), 'npm')
+        if: contains(fromJSON(env.TARGETS), 'npm-git-identity') || contains(fromJSON(env.TARGETS), 'npm-quick-prompts')
         env:
           TARGETS: ${{ env.TARGETS }}
           VERSIONS: ${{ steps.describe.outputs.versions }}

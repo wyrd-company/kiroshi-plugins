@@ -64,36 +64,63 @@ jobs:
     with:
       release: ${{ inputs.release }}
 
-  smoke-npm:
+  smoke-npm-git-identity:
     needs: [claim, build]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
-      fromJSON(inputs.plan).targets['npm'].kind == 'npm'
+      fromJSON(inputs.plan).targets['npm-git-identity'].kind == 'npm'
     permissions:
       contents: write # GitHub lists draft releases only to callers with push access.
     uses: ./.github/workflows/smoke.yml
     with:
       release: ${{ inputs.release }}
-      step: "smoked:npm"
+      step: "smoked:npm-git-identity"
       staged: ${{ needs.build.outputs.staged }}
 
-  publish-npm:
-    needs: [claim, build, smoke-npm]
+  smoke-npm-quick-prompts:
+    needs: [claim, build]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
-      fromJSON(inputs.plan).targets['npm'].kind == 'npm'
+      fromJSON(inputs.plan).targets['npm-quick-prompts'].kind == 'npm'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:npm-quick-prompts"
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-npm-git-identity:
+    needs: [claim, build, smoke-npm-git-identity, smoke-npm-quick-prompts]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['npm-git-identity'].kind == 'npm'
     permissions:
       contents: write
       id-token: write # the registry trusts the run's OIDC token through trusted publishing
     uses: ./.github/workflows/publish-npm.yml
     with:
       release: ${{ inputs.release }}
-      target: "npm"
+      target: "npm-git-identity"
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-npm-quick-prompts:
+    needs: [claim, build, smoke-npm-git-identity, smoke-npm-quick-prompts]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['npm-quick-prompts'].kind == 'npm'
+    permissions:
+      contents: write
+      id-token: write # the registry trusts the run's OIDC token through trusted publishing
+    uses: ./.github/workflows/publish-npm.yml
+    with:
+      release: ${{ inputs.release }}
+      target: "npm-quick-prompts"
       staged: ${{ needs.build.outputs.staged }}
 
   publish-notes:
     name: Publish the GitHub Release
-    needs: [claim, build, smoke-npm, publish-npm]
+    needs: [claim, build, smoke-npm-git-identity, smoke-npm-quick-prompts, publish-npm-git-identity, publish-npm-quick-prompts]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
@@ -113,7 +140,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [claim, build, smoke-npm, publish-npm, publish-notes]
+    needs: [claim, build, smoke-npm-git-identity, smoke-npm-quick-prompts, publish-npm-git-identity, publish-npm-quick-prompts, publish-notes]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest

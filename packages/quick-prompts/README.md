@@ -17,7 +17,7 @@ If someone else changes a team prompt while you edit it or are about to delete i
 
 ## Prerequisites
 
-- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.4.0 or later. The plugin runs on the Kiroshi Controller only, so your T3 Code servers need nothing for it.
+- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.3.2 or later. The plugin runs on the Kiroshi Controller only, so your T3 Code servers need nothing for it.
 
 ## Install the plugin
 

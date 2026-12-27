@@ -13,8 +13,10 @@
         "npm_build_recipe": "",
         "npm_node_version": "26.14.0",
         "npm_packages": [
-          "@wyrd-company/kiroshi-plugin-git-identity"
+          "@wyrd-company/kiroshi-plugin-git-identity",
+          "@wyrd-company/kiroshi-plugin-quick-prompts"
         ],
+        "npm_unit": "git-identity",
         "release_model": {
           "$schema": "https://intentional.foo/schemas/release-model/1",
           "paths": {
@@ -59,6 +61,39 @@
                   "template": "{id}@{version}"
                 }
               }
+            },
+            "quick-prompts": {
+              "changelog": "packages/quick-prompts/CHANGELOG.md",
+              "depends_on": [],
+              "disposition": "managed",
+              "ecosystems": [
+                "npm"
+              ],
+              "path": "packages/quick-prompts",
+              "projections": [
+                {
+                  "adapter": "npm",
+                  "file": "package.json",
+                  "generic": false,
+                  "mode": "committed",
+                  "native_identity": "@wyrd-company/kiroshi-plugin-quick-prompts",
+                  "workspace_file": "packages/quick-prompts/package.json"
+                }
+              ],
+              "release_record": "required",
+              "sources": [
+                {
+                  "detector": "npm-package",
+                  "path": "packages/quick-prompts/package.json"
+                }
+              ],
+              "tags": {
+                "primary": {
+                  "role": "primary",
+                  "tag_after": [],
+                  "template": "{id}@{version}"
+                }
+              }
             }
           },
           "workspace_tags": {}
@@ -90,6 +125,11 @@
         },
         ".github/actions/intentional-release/builds/extract.sh": {
           "blob": "cc4effda2d17b34143224ee043a5bcfbd4bdaf9a",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/builds/npm-packages.jq": {
+          "blob": "4d48f676e0c1c815be7ff406bd9ed1f221b5fed0",
           "mode": "100644",
           "origin": "toha"
         },
@@ -239,7 +279,7 @@
           "origin": "toha"
         },
         ".github/intentional/plan.json": {
-          "blob": "32aa5e8c07156792bd4b3131b5456a0b0ba606b1",
+          "blob": "40b37295773c2ad7d853dac510eff0975dce3731",
           "mode": "100644",
           "origin": "toha"
         },
@@ -254,7 +294,7 @@
           "origin": "toha"
         },
         ".github/workflows/build.yml": {
-          "blob": "47e3a81b3238cfd4890f516c2a7fd08588bf33ba",
+          "blob": "9909de2c2f113534813ac8a9118ab3b39af7910d",
           "mode": "100644",
           "origin": "toha"
         },
@@ -264,12 +304,12 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "a9dd853056f08e6c0314bba956e01a5fcfd3fd01",
+          "blob": "b8d1bab460082306e090f980e1a671645235f936",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/smoke.yml": {
-          "blob": "d019d4dce7db7ef47e2c2cbec589e83ea9378e73",
+          "blob": "fd938c85a2d7ed3803c3cb8f679454a5862d1276",
           "mode": "100644",
           "origin": "toha"
         },

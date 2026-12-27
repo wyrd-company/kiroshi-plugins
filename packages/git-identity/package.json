@@ -14,7 +14,11 @@
   "publishConfig": {
     "access": "public"
   },
+  "keywords": [
+    "kiroshi-plugin"
+  ],
   "files": [
+    "CHANGELOG.md",
     "src",
     "shim"
   ],

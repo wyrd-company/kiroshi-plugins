@@ -33,6 +33,7 @@ jobs:
     outputs:
       target: ${{ steps.select.outputs.target }}
       kind: ${{ steps.select.outputs.kind }}
+      npm-dependencies: ${{ steps.select.outputs.npm-dependencies }}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}
@@ -66,6 +67,16 @@ jobs:
           case "$kind" in
             npm)
               files="$(jq -c --arg version "$version" '.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz")' <<<"$settings")"
+              dependencies="$(jq -c -L .github/actions/intentional-release/builds --arg target "$target" --argjson targets "$TARGETS" --argjson versions "$VERSIONS" '
+                include "npm-packages";
+                . as $config | .targets as $plan
+                | [$target | recurse($plan[.].follows[] | . as $name
+                    | select($plan[$name].kind == "npm" and ($targets | index($name)) != null))]
+                | (unique - [$target]) as $dependencies
+                | $config | npm_packages($dependencies; $versions)
+              ' .github/intentional/plan.json)"
+              files="$(jq -c --argjson deps "$dependencies" '. + ($deps | map(.file))' <<<"$files")"
+              echo "npm-dependencies=$dependencies" >>"$GITHUB_OUTPUT"
               ;;
             *) echo "::error::Unsupported smoke target $target."; exit 1 ;;
           esac
@@ -148,6 +159,7 @@ jobs:
           TARGET: ${{ needs.download.outputs.target }}
           VERSION: ${{ needs.download.outputs.version }}
           NPM_SMOKE_INDEX: ${{ strategy.job-index }}
+          NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}
         run: bash .github/actions/intentional-release/download/smoke-npm.sh
       - name: Save the tested platform packages
         if: '!cancelled()'
@@ -184,4 +196,5 @@ jobs:
         env:
           TARGET: ${{ needs.download.outputs.target }}
           VERSION: ${{ needs.download.outputs.version }}
+          NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}
         run: node .github/actions/intentional-release/download/smoke-npm.mjs coverage "$RUNNER_TEMP/staged" "$TARGET" "$VERSION" "$RUNNER_TEMP/npm-tested"
