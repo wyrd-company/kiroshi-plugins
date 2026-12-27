@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+### Fixes
+
+- The package now includes its changelog and carries the npm keyword `kiroshi-plugin`.
+
 ## 0.2.0
 
 ### Breaking
