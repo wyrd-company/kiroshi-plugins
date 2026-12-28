@@ -627,7 +627,7 @@ test("a child thread copies its parent's identity once", (t) => {
 /** A server whose Agent has the state folder `state`, and where npm has put the helper's command on PATH. */
 function setUpServer(t, shell) {
   const home = scratchDirectory(t);
-  const state = join(home, "state");
+  const state = join(home, "it's state");
   const bin = join(home, "npm");
   mkdirSync(bin);
   symlinkSync(join(SHIM_DIR, "kiroshi-git-identity"), join(bin, "kiroshi-git-identity"));

@@ -59,6 +59,8 @@ function* listThreadIdentities({ input }) {
   return { entries: Object.fromEntries(input.threadIds.map((threadId) => [threadId, summarize(store.read(threadId))])) };
 }
 
+const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
 /** What a service owner still has to do on this server, which Kiroshi asks for as the plugin's check. */
 function* leftToDo({ target }) {
   // An owner's own policy can place the plugin on the Controller, where no thread runs git.
@@ -68,7 +70,7 @@ function* leftToDo({ target }) {
     title: "Put the Git helper in front of git",
     text: "Git Identity works through a small helper that runs in front of git. Run both commands on this server, as the account that runs T3 Code. Then restart T3 Code there.",
     // The shim has to read the records that this version writes, and to leave its mark where this Agent looks.
-    command: `npm install --global ${manifest.name}@${manifest.version}\nKIROSHI_GIT_IDENTITY_STATE_DIR='${stateDirectory(process.env)}' kiroshi-git-identity install`,
+    command: `npm install --global ${manifest.name}@${manifest.version}\nKIROSHI_GIT_IDENTITY_STATE_DIR=${shellQuote(stateDirectory(process.env))} kiroshi-git-identity install`,
   };
 }
 
