@@ -44,7 +44,30 @@ if [ -z "$real_git" ]; then
   exit 127
 fi
 
-[ -n "${T3CODE_THREAD_ID:-}" ] || exec "$real_git" "$@"
+state_dir=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
+
+# T3 Code calls git itself, with the PATH that it gives its agents, and names `safe.bareRepository` in the
+# environment of each call. The first such call by a T3 Code that started after `kiroshi-git-identity install`
+# shows that its threads get this shim, so it leaves a file for the plugin's check. One that was running
+# already can read the new PATH too, but the agents that it has started keep the old one.
+called_by_restarted_t3code() {
+  local key found='' elapsed age
+  for key in "${!GIT_CONFIG_KEY_@}"; do if [ "${!key}" = safe.bareRepository ]; then found=1; fi; done
+  [ -n "$found" ] || return
+  # [[days-]hours:]minutes:seconds since the caller started
+  IFS=-: read -r -a elapsed < <(ps -o etime= -p "$PPID" 2>/dev/null | tr -d ' ')
+  [ ${#elapsed[@]} -ge 2 ] || return
+  while [ ${#elapsed[@]} -lt 4 ]; do elapsed=(0 "${elapsed[@]}"); done
+  age=$((10#${elapsed[0]} * 86400 + 10#${elapsed[1]} * 3600 + 10#${elapsed[2]} * 60 + 10#${elapsed[3]}))
+  [ $(($(date +%s) - age)) -ge "$(<"$state_dir/helper/installed")" ]
+}
+
+if [ -z "${T3CODE_THREAD_ID:-}" ]; then
+  if [ -r "$state_dir/helper/installed" ] && [ ! -e "$state_dir/helper/running" ] && called_by_restarted_t3code 2>/dev/null; then
+    : 2>/dev/null >"$state_dir/helper/running"
+  fi
+  exec "$real_git" "$@"
+fi
 
 query_git() { KIROSHI_GIT_SHIM_QUERY=1 "$real_git" "$@"; }
 
@@ -309,7 +332,6 @@ run_git() {
 
 # --- Who is this thread? -----------------------------------------------------------------------------
 
-state_dir=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
 thread_file=${T3CODE_THREAD_ID//%/%25}
 thread_file=${thread_file//\//%2F}
 thread_file=$state_dir/threads/${thread_file//:/%3A}.json

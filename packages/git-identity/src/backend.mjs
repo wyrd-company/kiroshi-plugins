@@ -64,11 +64,20 @@ const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 /** What a service owner still has to do on this server, which Kiroshi asks for as the plugin's check. */
 function* leftToDo({ target }) {
   // An owner's own policy can place the plugin on the Controller, where no thread runs git.
-  if (target.kind === "controller" || createThreadStore(process.env).hasShim()) return { state: "ready" };
+  const shim = target.kind === "controller" ? "running" : createThreadStore(process.env).shimState();
+  if (shim === "running") return { state: "ready" };
+  if (shim === "installed") {
+    return {
+      state: "action-needed",
+      title: "Restart T3 Code",
+      text: "The Git helper is installed, and T3 Code has not used it since. It finds the helper when it starts. The command is for T3 Code as a background service. Otherwise, quit T3 Code on this server and open it again, or restart what runs it, such as its container. Give it a few seconds before you check again. If this step stays, run “kiroshi-git-identity install” as the account that runs T3 Code.",
+      command: "t3 service restart",
+    };
+  }
   return {
     state: "action-needed",
     title: "Put the Git helper in front of git",
-    text: "Git Identity works through a small helper that runs in front of git. Run both commands on this server, as the account that runs T3 Code. Then restart T3 Code there.",
+    text: "Git Identity works through a small helper that runs in front of git. Run both commands on this server, as the account that runs T3 Code.",
     // The shim has to read the records that this version writes, and to leave its mark where this Agent looks.
     command: `npm install --global ${manifest.name}@${manifest.version}\nKIROSHI_GIT_IDENTITY_STATE_DIR=${shellQuote(stateDirectory(process.env))} kiroshi-git-identity install`,
   };

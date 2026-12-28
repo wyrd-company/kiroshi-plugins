@@ -74,15 +74,16 @@ export function createThreadStore(env) {
 
   return {
     /**
-     * Whether `kiroshi-git-identity install` put the shim in front of git for the threads. An Agent under another
-     * account or in a container cannot see the shim, so the command leaves a file in a folder that the group may
-     * write. No identity is read from there.
+     * What the shim says about itself on this server: "missing", "installed", or "running" once T3 Code has used
+     * it since. An Agent under another account or in a container sees neither the shim nor T3 Code's PATH, so
+     * both leave files in a folder that the group may write. No identity is read from there.
      */
-    hasShim() {
+    shimState() {
       const helper = join(root, "helper");
       ensureDirectory(root);
       ensureDirectory(helper, groupReadable ? 0o770 : 0o700);
-      return existsSync(join(helper, "installed"));
+      if (!existsSync(join(helper, "installed"))) return "missing";
+      return existsSync(join(helper, "running")) ? "running" : "installed";
     },
 
     /** The thread's record, or `null` when it has none that this version can read. */
