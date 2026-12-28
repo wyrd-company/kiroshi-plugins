@@ -1,9 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SHIM_DIR = fileURLToPath(new URL("../shim", import.meta.url));
+// Git's own directory holds the real binary, whatever wrappers the PATH of the test run has.
+export const REAL_GIT_DIR = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
 
 /** The settings of two people. */
 export const ANA = {

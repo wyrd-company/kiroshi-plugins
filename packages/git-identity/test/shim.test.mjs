@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { invoke } from "../src/backend.mjs";
 import { createThreadStore } from "../src/thread-store.mjs";
-import { ANA, BEN, SHIM_DIR, scratchDirectory } from "./support.mjs";
+import { ANA, BEN, REAL_GIT_DIR, SHIM_DIR, scratchDirectory } from "./support.mjs";
 
-// Git's own directory holds the real binary, whatever wrappers the PATH of the test run has.
-const REAL_GIT_DIR = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
 const THREAD = "thread:1/a%b";
 
 function setUp(t, { identity = ANA, threadId = THREAD } = {}) {
@@ -622,65 +619,4 @@ test("a child thread copies its parent's identity once", (t) => {
   assert.equal(copy("other", { T3CODE_THREAD_ID: "" }).status, 1);
   assert.equal(spawnSync("kiroshi-git-identity", ["nonsense"], { env: child }).status, 2);
   assert.equal(existsSync(join(home, ".local")), false);
-});
-
-/** A server whose Agent has the state folder `state`, and where npm has put the helper's command on PATH. */
-function setUpServer(t, shell) {
-  const home = scratchDirectory(t);
-  const state = join(home, "it's state");
-  const bin = join(home, "npm");
-  mkdirSync(bin);
-  symlinkSync(join(SHIM_DIR, "kiroshi-git-identity"), join(bin, "kiroshi-git-identity"));
-  const env = { HOME: home, SHELL: shell, PATH: `${bin}:${REAL_GIT_DIR}:/usr/bin:/bin`, USER: "ana" };
-  const check = (target = { kind: "agent" }) => {
-    process.env.KIROSHI_GIT_IDENTITY_STATE_DIR = state;
-    const [tag, answer] = invoke({ operation: "wyrd.git-identity/v1/left-to-do", input: {}, target });
-    delete process.env.KIROSHI_GIT_IDENTITY_STATE_DIR;
-    assert.equal(tag, 0);
-    return answer;
-  };
-  const execute = (command) => spawnSync(shell, ["-c", command], { env, encoding: "utf8" });
-  /** Where a T3 Code server that starts now finds git. */
-  const findGit = () => spawnSync(shell, ["-ilc", "command -v git"], { env, encoding: "utf8" }).stdout.trim().split("\n").at(-1);
-  return { check, execute, findGit, home, state };
-}
-
-for (const [shell, profile] of [["/bin/bash", ".profile"], ["/bin/zsh", ".zshrc"]]) {
-  test(`the command of the check puts the shim in front of git for ${shell}, and nothing is left`, { skip: !existsSync(shell) && "not installed" }, (t) => {
-    const { check, execute, findGit, home } = setUpServer(t, shell);
-    writeFileSync(join(home, profile), "export PATH=/usr/local/bin:$PATH");
-    const { state, command, ...step } = check();
-    assert.equal(state, "action-needed");
-    assert.deepEqual(Object.keys(step), ["title", "text"]);
-    const [install, setup] = command.split("\n");
-    assert.match(install, /^npm install --global @wyrd-company\/kiroshi-plugin-git-identity@\d+\.\d+\.\d+$/u);
-    assert.notEqual(findGit(), join(SHIM_DIR, "git"));
-
-    for (let runs = 0; runs < 2; runs += 1) {
-      const { status, stdout, stderr } = execute(setup);
-      assert.equal(status, 0, stderr);
-      assert.match(stdout, /Restart T3 Code/u);
-    }
-    assert.equal(findGit(), join(SHIM_DIR, "git"));
-    assert.equal(readFileSync(join(home, profile), "utf8").split(SHIM_DIR).length, 2);
-    assert.deepEqual(check(), { state: "ready" });
-  });
-}
-
-test("the step stays while a new shell finds another git first, or the Agent's folder is out of reach", { skip: process.getuid() === 0 && "root can write everywhere" }, (t) => {
-  const { check, execute, home, state } = setUpServer(t, "/bin/bash");
-  const { command } = check();
-  const setup = command.split("\n")[1];
-  writeFileSync(join(home, ".bash_profile"), `. ~/.profile\nexport PATH="${REAL_GIT_DIR}:$PATH"\nreturn`);
-  const hidden = execute(setup);
-  assert.equal(hidden.status, 1);
-  assert.match(hidden.stderr, /still finds another git first/u);
-  assert.equal(check().state, "action-needed");
-
-  chmodSync(join(state, "helper"), 0o500);
-  const unreachable = execute(setup);
-  assert.equal(unreachable.status, 1);
-  assert.match(unreachable.stderr, /cannot write to .*state.*as the account that runs T3 Code/su);
-  assert.equal(check().state, "action-needed");
-  assert.deepEqual(check({ kind: "controller" }), { state: "ready" });
 });
