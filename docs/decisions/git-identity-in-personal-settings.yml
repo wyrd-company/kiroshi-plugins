@@ -1,0 +1,26 @@
+$schema: https://refinery.systems/ontology/decision-record
+title: Keep each person's Git identity in their own Kiroshi settings
+description: >-
+  Kiroshi lets a service owner require a plugin and name the settings that each person has to fill in. It keeps settings that are not secret in the Controller's store, and secrets in OpenBao. A Git identity is public information: a name, emails and an SSH public key. The plugin needs one place where it comes from, which people can fill in without help and an owner can see is complete.
+considered-options:
+  "1": >-
+    **Settings of each person:** `name`, `defaultEmail`, `emailOverrides` and `sshPublicKey` are separate settings with `own`. Kiroshi draws and validates the form, suggests name and email from the sign-in, and names what is missing.
+  "2": >-
+    **A catalog of identities:** The Controller reads a list from OpenBao, Vault or one `identities` setting, and each person selects an entry by its ID.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    An owner cannot require a member of a list entry, and Kiroshi cannot say which one is missing. A catalog also needs a maintainer, an OpenBao connection of the plugin's own on the Controller, and a picker beside the form that Kiroshi already draws. One identity for each person is what threads use.
+expected-outcomes:
+  positive:
+    - >-
+        An owner requires the identity like any other plugin setting, and sees who has not finished.
+    - >-
+        The plugin reads one thing, the settings of its caller, with one permission. It holds no credentials and runs on servers alone.
+  negative:
+    - >-
+        A person who works under several names has one identity, with other emails for particular owners and hosts.
+    - >-
+        Nobody can enter an identity for somebody else.
+    - >-
+        Identities from a catalog are not carried over, by the operator's decision: nobody had adopted the plugin. People enter theirs once.
