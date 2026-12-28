@@ -58,14 +58,14 @@ test("binding writes a record and key only this account can read", (t) => {
   assert.equal(readdirSync(join(store.root, "threads")).length, 1);
 });
 
-test("a shared store is readable by the group, whatever the umask, and also after it was private", (t) => {
+test("the group of a shared store reads its records and writes only beside them, whatever the umask, and also after it was private", (t) => {
   const store = useStore(t);
   const umask = process.umask(0o077);
   t.after(() => process.umask(umask));
   bind(ANA, { threadId: "t1" });
   process.env.KIROSHI_GIT_IDENTITY_GROUP_READABLE = "1";
   bind(ANA, { threadId: "t2" });
-  assert.deepEqual(modes(store.root, join(store.root, "threads"), join(store.root, "keys")), [0o750, 0o750, 0o750]);
+  assert.deepEqual(modes(store.root, join(store.root, "threads"), join(store.root, "keys")), [0o770, 0o750, 0o750]);
   assert.deepEqual(modes(store.read("t2").sshPublicKeyPath, join(store.root, "threads", "t2.json")), [0o640, 0o640]);
 });
 

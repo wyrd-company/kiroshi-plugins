@@ -1,6 +1,7 @@
 // Kiroshi backend contract 1.4. The Agent beside each T3 Code server keeps the thread records that the
 // `git` shim on that server reads.
-import { createThreadStore } from "./thread-store.mjs";
+import manifest from "../package.json" with { type: "json" };
+import { createThreadStore, stateDirectory } from "./thread-store.mjs";
 
 const PLUGIN_ID = "wyrd.git-identity";
 
@@ -58,11 +59,25 @@ function* listThreadIdentities({ input }) {
   return { entries: Object.fromEntries(input.threadIds.map((threadId) => [threadId, summarize(store.read(threadId))])) };
 }
 
+/** What a service owner still has to do on this server, which Kiroshi asks for as the plugin's check. */
+function* leftToDo({ target }) {
+  // An owner's own policy can place the plugin on the Controller, where no thread runs git.
+  if (target.kind === "controller" || createThreadStore(process.env).hasShim()) return { state: "ready" };
+  return {
+    state: "action-needed",
+    title: "Put the Git helper in front of git",
+    text: "Git Identity works through a small helper that runs in front of git. Run both commands on this server, as the account that runs T3 Code. Then restart T3 Code there.",
+    // The shim has to read the records that this version writes, and to leave its mark where this Agent looks.
+    command: `npm install --global ${manifest.name}@${manifest.version}\nKIROSHI_GIT_IDENTITY_STATE_DIR='${stateDirectory(process.env)}' kiroshi-git-identity install`,
+  };
+}
+
 const OPERATIONS = {
   "bind-thread-identity": bindThreadIdentity,
   "on-thread-created": onThreadCreated,
   "get-thread-identity": getThreadIdentity,
   "list-thread-identities": listThreadIdentities,
+  "left-to-do": leftToDo,
 };
 
 // Each worker process runs one invocation, so one generator holds its progress between steps.

@@ -1,7 +1,7 @@
 // Thread records on the server host. The `git` shim reads them on every commit and push, so each write
 // appears whole or not at all, and the JSON keeps one member per line for the shim's parser.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,12 +34,12 @@ export function createThreadStore(env) {
 
   const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
 
-  function ensureDirectory(path) {
-    mkdirSync(path, { recursive: true, mode: directoryMode });
+  function ensureDirectory(path, wanted = directoryMode) {
+    mkdirSync(path, { recursive: true, mode: wanted });
     // The umask can narrow the mode, and an earlier run may have used the other topology. A directory
     // that another account owns, such as a mount point, keeps the mode its owner chose.
     const { mode, uid } = statSync(path);
-    if (uid === process.getuid() && (mode & 0o777) !== directoryMode) chmodSync(path, (mode & 0o7000) | directoryMode);
+    if (uid === process.getuid() && (mode & 0o777) !== wanted) chmodSync(path, (mode & 0o7000) | wanted);
   }
 
   /** Writes `content` beside `path`, then hands the temporary file to `publish`. */
@@ -67,6 +67,12 @@ export function createThreadStore(env) {
   }
 
   return {
+    /**
+     * Whether `kiroshi-git-identity install` put the shim in front of git for the threads. It leaves this
+     * mark, because an Agent under another account or in a container cannot see the shim or their PATH.
+     */
+    hasShim: () => existsSync(join(root, "shim-installed")),
+
     /** The thread's record, or `null` when it has none that this version can read. */
     read(threadId) {
       let text;
@@ -90,7 +96,8 @@ export function createThreadStore(env) {
      */
     write(threadId, identity, { replace, sourceTarget }) {
       const path = recordPath(threadId);
-      ensureDirectory(root);
+      // The account of the threads leaves the shim's mark here, and cannot change what is in the folders below.
+      ensureDirectory(root, groupReadable ? 0o770 : 0o700);
       ensureDirectory(threads);
       const { sshPublicKey, ...publicFields } = identity;
       const record = {

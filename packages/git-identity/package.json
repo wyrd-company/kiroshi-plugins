@@ -22,6 +22,9 @@
     "src",
     "shim"
   ],
+  "bin": {
+    "kiroshi-git-identity": "shim/kiroshi-git-identity"
+  },
   "engines": {
     "node": ">=26.14.0"
   },
@@ -258,8 +261,23 @@
           },
           "access": [],
           "thread": "none"
+        },
+        {
+          "name": "wyrd.git-identity/v1/left-to-do",
+          "input": {
+            "type": "object"
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "state"
+            ]
+          },
+          "access": [],
+          "thread": "none"
         }
       ],
+      "check": "wyrd.git-identity/v1/left-to-do",
       "triggers": [
         {
           "name": "bind-new-thread",

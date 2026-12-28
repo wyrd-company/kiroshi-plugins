@@ -1,25 +1,58 @@
 #!/usr/bin/env bash
-# Companion to the Git shim. Gives a T3 Code thread the Git identity of the thread that started it.
+# Companion to the Git shim. Puts it in front of git on a T3 Code server, and gives a thread the Git identity
+# of the thread that started it.
 
-# shellcheck disable=SC2016 # The usage text names the variable.
-usage='Usage: kiroshi-git-identity copy --from <parent-thread-id>
+# shellcheck disable=SC2016 # The usage text names the variables.
+usage='Usage: kiroshi-git-identity install
+       kiroshi-git-identity copy --from <parent-thread-id>
 
-Gives this T3 Code thread ($T3CODE_THREAD_ID) the Git identity of another thread on the same server.
-Needs write access to the Git Identity plugin'"'"'s state directory.'
+install  Puts the Git helper in front of git for the T3 Code server that this account runs, with a line in
+         the profile of its shell ($SHELL). T3 Code takes PATH from there when it starts.
+copy     Gives this T3 Code thread ($T3CODE_THREAD_ID) the Git identity of another thread on the same server.
+
+Both need write access to the Git Identity plugin'"'"'s state directory.'
 
 fail() {
-  printf 'kiroshi-git-identity: %s\n' "$1" >&2
+  printf 'kiroshi-git-identity: %s\n' "$@" >&2
   exit 1
 }
 
 case "${1:-}" in -h | --help) printf '%s\n' "$usage" && exit ;; esac
+state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
+
+if [ "$*" = install ]; then
+  # npm puts a link to this file on PATH.
+  shim=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+  # Asks the shell for PATH as T3 Code does when it starts.
+  is_first() { [ "$("$SHELL" -ilc 'command -v git' 2>/dev/null </dev/null | tail -n 1)" = "$shim/git" ]; }
+
+  (umask 077 && mkdir -p -- "$state") && [ -w "$state" ] ||
+    fail "this account cannot write to $state." 'Run this as the account that runs T3 Code. If the Kiroshi Agent has another account, let this one write to that folder first.'
+  if ! is_first; then
+    case "${SHELL##*/}" in
+      zsh) profile=${ZDOTDIR:-$HOME}/.zshrc ;;
+      bash) for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do [ ! -e "$profile" ] || break; done ;;
+      *) profile='' ;;
+    esac
+    if [ -n "$profile" ]; then
+      printf '\n# Git Identity for Kiroshi\nexport PATH="%s:$PATH"\n' "$shim" >>"$profile" || exit
+      echo "Added the Git helper to PATH in $profile."
+    fi
+    is_first || fail "a new $SHELL still finds another git first." "Put $shim first on its PATH, then run this again."
+  fi
+  # The Kiroshi Agent looks for this file to tell whether something is left to do on this server.
+  touch -- "$state/shim-installed" || exit
+  echo 'New T3 Code threads get the Git helper. Restart T3 Code on this server to finish.'
+  exit
+fi
+
 if [ "$#" -ne 3 ] || [ "$1" != copy ] || [ "$2" != --from ] || [ -z "$3" ]; then
   printf '%s\n' "$usage" >&2
   exit 2
 fi
 [ -n "${T3CODE_THREAD_ID:-}" ] || fail 'run this inside a T3 Code thread. T3CODE_THREAD_ID is not set.'
 
-threads=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}/threads
+threads=$state/threads
 record_path() {
   local id=${1//%/%25}
   id=${id//\//%2F}
