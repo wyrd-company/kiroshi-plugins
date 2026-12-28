@@ -1,8 +1,8 @@
 // Kiroshi frontend contract 1.1. Kiroshi loads this file alone into T3 Code Desktop, so it imports nothing.
 //
-// Four surfaces share one module: the identity picker in Settings → Plugins, the thread details card,
-// the sidebar status and the thread list field. Binding a thread changes no setting and no target, so
-// they tell each other about it through `bindings` below.
+// Three surfaces share one module: the thread details card, the sidebar status and the thread list field.
+// Binding a thread changes no setting and no target, so they tell each other about it through `bindings`
+// below. People enter their identity in the form that Kiroshi draws from the manifest.
 
 const PLUGIN_ID = "wyrd.git-identity";
 const operation = (name) => `${PLUGIN_ID}/v1/${name}`;
@@ -12,6 +12,8 @@ const THREADS_PER_CALL = 500;
 const FIELD_TEXT_MAX_LENGTH = 200;
 
 const label = ({ name, defaultEmail }) => `${name} <${defaultEmail}>`;
+/** Whether the user has entered what a commit needs. */
+const hasIdentity = (settings) => Boolean(settings?.name && settings.defaultEmail);
 const keyOf = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -102,9 +104,8 @@ function watchThread({ host, signal, render }) {
   };
 
   async function applyAutomatically(isStale) {
-    const { identity, autoApplyMode = "on-thread-open" } = settings() ?? {};
-    if (!identity || autoApplyMode === "manual") return;
-    if (autoApplyMode === "on-thread-created" && state.createTriggerAllowed) {
+    if (!hasIdentity(settings()) || settings().autoApplyMode === "manual") return;
+    if (settings().autoApplyMode === "on-thread-created" && state.createTriggerAllowed) {
       // This server binds the thread itself as it creates it, which can finish after Desktop opens it.
       for (const ms of RECHECK_DELAYS_MS) {
         await delay(ms, signal);
@@ -149,7 +150,7 @@ function watchThread({ host, signal, render }) {
     });
   }
 
-  /** Binds the user's selected identity, whatever refreshes or thread changes happen meanwhile. */
+  /** Binds the user's identity, whatever refreshes or thread changes happen meanwhile. */
   async function useMine() {
     const target = thread;
     const isShown = () => !signal.aborted && thread !== null && keyOf(thread) === keyOf(target);
@@ -209,50 +210,29 @@ function describeFailure({ code, message }) {
 const STYLES = `
   :host { display: block; }
   * { box-sizing: border-box; }
-  /* The host's --input colour is too faint for the outline of a control. */
-  button, input, textarea { --control-border: color-mix(in srgb, var(--foreground, currentColor) 50%, transparent); }
   .stack { display: grid; gap: 8px; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-  .apart { padding-top: 8px; border-top: 1px solid var(--border, currentColor); }
   .strip { display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; font-size: 0.75rem; color: var(--muted-foreground, inherit); }
   .strip button { font-size: inherit; }
   .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .grow { flex: 1 1 0; }
   .muted { color: var(--muted-foreground, inherit); }
-  .strong { font-weight: 500; }
   .badge { flex: none; padding: 0 6px; border: 1px solid var(--border, currentColor); border-radius: 999px; font-size: 0.6875rem; color: var(--muted-foreground, inherit); }
   .alert { color: var(--destructive-foreground, var(--foreground, inherit)); }
   .alert::before { content: "⚠ "; }
-  p, h4, fieldset, ul { margin: 0; padding: 0; border: 0; }
-  h4, legend { font-size: 0.8125rem; font-weight: 500; }
-  legend { padding: 0 0 8px; }
-  .identities { display: grid; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
-  .identity { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-width: 0; }
-  .identity + .identity { border-top: 1px solid var(--border, currentColor); }
-  .identity label { display: flex; flex: 1 1 0; align-items: center; gap: 12px; min-width: 0; min-height: 32px; cursor: pointer; }
-  .identity input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary, auto); }
-  .identity .text { display: grid; min-width: 0; }
+  p, h4 { margin: 0; }
+  h4 { font-size: 0.8125rem; font-weight: 500; }
   button {
     min-height: 28px; padding: 2px 10px; font: inherit; font-size: 0.75rem; font-weight: 500; color: var(--foreground, inherit);
-    background: transparent; border: 1px solid var(--control-border); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
+    /* The host's --input colour is too faint for the outline of a control. */
+    background: transparent; border: 1px solid color-mix(in srgb, var(--foreground, currentColor) 50%, transparent); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
   }
   button:hover:not([aria-disabled="true"]) { background: var(--accent, transparent); }
   button.primary { color: var(--primary-foreground, inherit); background: var(--primary, transparent); border-color: transparent; }
   button.primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--primary) 90%, transparent); }
-  button.destructive { color: var(--destructive-foreground, var(--foreground, inherit)); border-color: var(--destructive, currentColor); }
   button.quiet { border-color: transparent; }
   button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
-  :is(button, input, textarea):focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
-  form { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border, currentColor); border-radius: var(--radius, 8px); }
-  .field { display: grid; gap: 4px; min-width: 0; }
-  .field :is(input, textarea) {
-    width: 100%; min-height: 32px; padding: 4px 8px; font: inherit; color: inherit; background: var(--background, transparent);
-    border: 1px solid var(--control-border); border-radius: calc(var(--radius, 8px) - 2px);
-  }
-  .field :is(input, textarea):read-only { opacity: 0.7; }
-  .field [aria-invalid="true"] { border-color: var(--destructive, currentColor); }
-  .field textarea { resize: vertical; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important; font-size: 0.75rem !important; }
+  button:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
 `;
 
 /** A scoped root, so Desktop's styles and this plugin's do not reach each other. Theme variables do. */
@@ -269,7 +249,7 @@ function createElements(document) {
     const node = document.createElement(tag);
     for (const [name, value] of Object.entries(attributes ?? {})) {
       if (value === undefined || value === null || value === false) continue;
-      if (name === "onclick" || name === "onchange" || name === "onsubmit") node.addEventListener(name.slice(2), value);
+      if (name === "onclick") node.addEventListener("click", value);
       else node.setAttribute(name, value === true ? "" : value);
     }
     node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
@@ -281,16 +261,12 @@ function createElements(document) {
 function replaceContent(root, region, ...children) {
   const key = root.activeElement && region.contains(root.activeElement) ? root.activeElement.dataset.key : undefined;
   region.replaceChildren(...children.flat().filter(Boolean));
-  if (key) focusKey(region, key);
-}
-
-function focusKey(region, key) {
-  [...region.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key)?.focus();
+  if (key) [...region.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key)?.focus();
 }
 
 /**
  * Makes buttons that ignore presses while `isBusy()`. They are not `disabled` meanwhile, because a
- * disabled button drops keyboard focus, and Desktop's settings dialog then moves it elsewhere.
+ * disabled button drops keyboard focus.
  */
 function createButtons(h, isBusy) {
   return (key, text, onclick, attributes = {}) =>
@@ -317,7 +293,7 @@ function mountThreadCard({ element, scope, host, signal }) {
     host,
     signal,
     render({ status: phase, identity, settings, message }) {
-      const mine = settings?.identity;
+      const mine = hasIdentity(settings);
       busy = phase === "loading" || phase === "binding";
       const lines = [];
       if (phase === "draft") lines.push(h("p", { class: "muted" }, "Identity binds once thread starts"));
@@ -330,9 +306,8 @@ function mountThreadCard({ element, scope, host, signal }) {
       replaceContent(root, status, lines);
 
       const reachable = busy || phase === "ready" || phase === "failed";
-      const switching = identity && identity.id !== mine;
       replaceContent(root, actions, [
-        reachable && mine && button("use", switching ? "Switch to mine" : "Use my identity", () => void watch.useMine(), { class: switching ? null : identity ? "quiet" : "primary" }),
+        reachable && mine && button("use", "Use my identity", () => void watch.useMine(), { class: identity ? "quiet" : "primary" }),
         phase === "failed" && button("retry", "Retry", () => void watch.refresh()),
         reachable && phase !== "failed" && button("refresh", "Refresh", () => void watch.refresh(), { class: "quiet" }),
         freeButton("settings", "Settings", () => host.openSettings(), { class: settings && !mine ? "primary" : "quiet" }),
@@ -356,7 +331,7 @@ function mountSidebarStatus({ element, scope, host, signal }) {
     host,
     signal,
     render({ status: phase, identity, settings, message }) {
-      if (settings && !settings.identity) {
+      if (settings && !hasIdentity(settings)) {
         const text = "Git identity not set";
         const configure = h("button", { type: "button", "data-key": "action", title: text, onclick: () => host.openSettings() }, "Configure Git Identity");
         return replaceContent(root, strip, configure);
@@ -439,296 +414,10 @@ function observeThreads({ threads, sink, signal, callOperation, activeTargets, o
   };
 }
 
-// --- Settings → Plugins --------------------------------------------------------------------------------
-
-/** Reads the add and edit form. The rules match `normalizeIdentity` in identity.mjs. */
-export function parseIdentityForm(form) {
-  const errors = {};
-  const identity = { id: form.id.trim(), name: form.name.trim(), defaultEmail: form.defaultEmail.trim() };
-  const isEmail = (text) => text.length <= 254 && /^[^\s\p{Cc}<>@"\\]+@[^\s\p{Cc}<>@"\\]+$/u.test(text);
-  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(identity.id)) errors.id = "Use up to 64 lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit.";
-  if (identity.name === "" || identity.name.length > 200 || /\p{Cc}/u.test(identity.name)) errors.name = "Enter the name to show on commits.";
-  if (!isEmail(identity.defaultEmail)) errors.defaultEmail = "Enter an email address.";
-
-  const overrides = {};
-  for (const line of form.emailOverrides.split("\n").filter((text) => text.trim() !== "")) {
-    const [key, email, ...rest] = line.split("=").map((text) => text.trim());
-    if (!/^[a-z0-9][a-z0-9._-]*$/iu.test(key) || rest.length > 0 || !isEmail(email ?? "")) errors.emailOverrides = `“${line.trim()}” is not an owner or host, an equals sign and an email address.`;
-    else overrides[key.toLowerCase()] = email;
-  }
-  if (Object.keys(overrides).length > 0) identity.emailOverrides = overrides;
-
-  const key = form.sshPublicKey.trim();
-  if (/PRIVATE KEY/u.test(key)) errors.sshPublicKey = "That is a private key. Paste the one-line public key, from the file that ends in .pub.";
-  else if (key !== "" && !/^(?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}(?: [^\p{Cc}]*)?$/u.test(key)) errors.sshPublicKey = "Paste one public key line, such as “ssh-ed25519 AAAA… comment”.";
-  else if (key !== "") identity.sshPublicKey = key;
-  return { identity, errors };
-}
-
-const FORM_FIELDS = [
-  { key: "id", title: "ID", hint: "A short name for this identity, such as “work”." },
-  { key: "name", title: "Name", hint: "Shown as the author and committer." },
-  { key: "defaultEmail", title: "Default email", type: "email" },
-  { key: "emailOverrides", title: "Email for specific owners or hosts (optional)", hint: "One on each line: owner or host = email. For example, acme = ana@acme.example.", rows: 2 },
-  { key: "sshPublicKey", title: "SSH public key (optional)", hint: "Selects this key in your SSH agent when you push. Never paste a private key.", rows: 2 },
-];
-
-function describeIdentity({ emailOverrides, sshPublicKey }) {
-  const count = Object.keys(emailOverrides ?? {}).length;
-  const [type, , ...comment] = (sshPublicKey ?? "").split(" ");
-  return [count > 0 && `${count} email ${count === 1 ? "override" : "overrides"}`, type && ["SSH key", type.replace(/^ssh-/u, ""), comment.join(" ")].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
-}
-
-function mountPicker({ element, scope: initial, host, signal }) {
-  const root = createRoot(element);
-  const h = createElements(element.ownerDocument);
-  const notice = h("div", { role: "status", "aria-live": "polite", class: "row" });
-  const list = h("div", { class: "stack" });
-  const editor = h("div");
-  root.append(h("div", { class: "stack" }, notice, list, editor));
-
-  let scope = initial;
-  let catalog = null;
-  let loading = false;
-  let turn = 0;
-  let saving = 0;
-  let signature;
-  /** What the open form was filled from: `{ index, basis }`. */
-  let editing = null;
-
-  const settings = () => scope.settings.effective;
-  const layerOf = (key) => scope.settings.provenance.settings[key]?.layerKind;
-  const configured = () => (Array.isArray(settings().identities) ? settings().identities : []);
-  const editable = () => catalog?.source === "config" && layerOf("identities") !== "base";
-  /** Who owns the catalog, and the entry at `index`, which is `null` for a new one. */
-  const editorBasis = (index) => JSON.stringify([editable(), layerOf("identities"), index === null ? null : configured()[index]]);
-  const button = createButtons(h, () => saving > 0);
-  const say = (...children) => replaceContent(root, notice, ...children);
-  const complain = (message, ...actions) => say(h("p", { role: "alert", class: "alert" }, message), ...actions);
-
-  /** Runs one settings change. Kiroshi sends the result back through `update`. */
-  async function save(change, done) {
-    saving += 1;
-    say(h("p", { class: "muted" }, "Saving…"));
-    renderList();
-    const result = await change();
-    saving -= 1;
-    if (signal.aborted) return result.ok;
-    if (result.ok) say(...(done ?? []));
-    else complain(result.message);
-    renderList();
-    return result.ok;
-  }
-
-  const saveCatalog = (identities, done) => save(() => host.updateSettings({ identities }), done);
-
-  /** The personal catalog, or `null` without one, whatever the order of the keys that Kiroshi sends. */
-  const personalCatalog = () => (layerOf("identities") === "personal" ? configured() : null);
-  const sorted = (_, value) => (value === null || typeof value !== "object" || Array.isArray(value) ? value : Object.fromEntries(Object.entries(value).sort()));
-  const same = (one, other) => JSON.stringify(one, sorted) === JSON.stringify(other, sorted);
-  let undoFits = () => false;
-  /** Undo writes the whole catalog back, so it is only offered until something else changes the catalog. */
-  function undo(previous, next) {
-    undoFits = () => [previous, next].some((expected) => same(personalCatalog(), expected));
-    return button("undo", "Undo", () => void saveCatalog(previous), { class: "quiet", "aria-disabled": null });
-  }
-  function dropOutdatedUndo() {
-    if (notice.querySelector("[data-key=undo]") && !undoFits()) say(h("p", null, "The catalog has changed since, so the removal can no longer be undone."));
-  }
-
-  async function load() {
-    const current = (turn += 1);
-    loading = true;
-    renderList();
-    let next;
-    try {
-      next = (await host.callOperation(operation("list-identities"), { target: { kind: "controller" }, input: {}, signal })).result;
-    } catch (error) {
-      next = { failure: error.message || "The identities could not be loaded. Try again." };
-    }
-    if (signal.aborted || current !== turn) return;
-    loading = false;
-    catalog = next;
-    renderList();
-  }
-
-  function renderIdentity(entry, index) {
-    const known = catalog.identities.find(({ id }) => id === entry?.id);
-    const identity = known ?? entry ?? {};
-    const name = identity.name || identity.id || `Entry ${index + 1}`;
-    // Two identities can share a name, and a button is also read or heard without its row.
-    const fullName = identity.defaultEmail ? `${name} (${identity.defaultEmail})` : name;
-    const details = known ? describeIdentity(known) : loading ? "Checking…" : "This entry is incomplete, so it cannot be used.";
-    const text = h(
-      "span",
-      { class: "text" },
-      h("span", { class: "line strong" }, name),
-      h("span", { class: "line muted" }, [identity.defaultEmail, details].filter(Boolean).join(" · ")),
-    );
-    return h(
-      "div",
-      { class: "identity" },
-      known
-        ? h(
-            "label",
-            null,
-            h("input", { type: "radio", name: "identity", value: known.id, "data-key": `choose ${known.id}`, checked: settings().identity === known.id, onchange: () => void save(() => host.updateSettings({ identity: known.id })) }),
-            text,
-          )
-        : h("div", { class: "text grow" }, text),
-      editable() && button(`edit ${index}`, "Edit", () => openEditor(index), { class: "quiet", "aria-label": `Edit ${fullName}` }),
-      editable() &&
-        button(
-          `remove ${index}`,
-          "Remove",
-          () => {
-            const previous = configured();
-            const next = previous.toSpliced(index, 1);
-            void saveCatalog(next, [h("p", null, `Removed ${fullName}.`), undo(previous, next)]);
-          },
-          { class: "quiet destructive", "aria-label": `Remove ${fullName}` },
-        ),
-    );
-  }
-
-  function renderList() {
-    closeOutdatedEditor();
-    dropOutdatedUndo();
-    if (!catalog) return replaceContent(root, list, h("p", { class: "muted", role: "status" }, "Loading identities…"));
-    if (catalog.failure) {
-      return replaceContent(root, list, h("p", { role: "alert", class: "alert" }, catalog.failure), h("div", { class: "row" }, button("retry", "Retry", () => ((catalog = null), void load()))));
-    }
-    const selected = settings().identity;
-    const found = catalog.identities.some(({ id }) => id === selected);
-    // Settings can hold entries the Controller skips. Only this section can repair them, so show them too.
-    const removable = catalog.source === "config" && personalCatalog() !== null;
-    const entries = editable() ? configured() : catalog.identities;
-    const empty = catalog.source === "openbao" ? "OpenBao returned no identities under the configured path. Ask the service owner to add one." : "No identities are configured yet.";
-    replaceContent(
-      root,
-      list,
-      entries.length === 0 && h("p", { class: "muted" }, empty),
-      entries.length > 0 && !selected && h("p", null, "No identity is selected yet. Choose who your threads commit as."),
-      selected && !found && !loading && h("p", { class: "alert" }, `Your selected identity “${selected}” is not in the catalog. Choose another one.`),
-      entries.length > 0 &&
-        h("fieldset", null, h("legend", null, "Commit and push as"), h("div", { class: "identities" }, entries.map(renderIdentity))),
-      h(
-        "div",
-        { class: "row" },
-        editable() && button("add", "Add identity", () => openEditor(null)),
-        layerOf("identity") === "personal" && button("reset", "Reset selection", () => void save(() => host.resetSetting("identity")), { class: "quiet" }),
-      ),
-      layerOf("identities") === "base" && catalog.source === "config" && h("p", { class: "muted" }, "Your team maintains this catalog. Ask the service owner to change it in /controller."),
-      removable &&
-        h(
-          "div",
-          { class: "row apart" },
-          h("p", { class: "muted" }, "This catalog is yours alone. If you remove it, any catalog your team has set applies."),
-          button(
-            "remove-catalog",
-            "Remove personal catalog",
-            () => {
-              const previous = settings().identities;
-              void save(() => host.resetSetting("identities"), [h("p", null, "Removed your personal catalog."), undo(previous, null)]);
-            },
-            { class: "destructive" },
-          ),
-        ),
-    );
-  }
-
-  function closeEditor(origin) {
-    editing = null;
-    editor.replaceChildren();
-    if (origin) focusKey(list, origin);
-  }
-
-  /** Saving a form writes the whole catalog, so a form must not outlive the entry or the catalog it came from. */
-  function closeOutdatedEditor() {
-    if (editing === null || saving > 0 || editing.basis === editorBasis(editing.index)) return;
-    closeEditor();
-    notice.append(h("p", null, "This catalog changed, so the open form was closed without saving."));
-  }
-
-  function openEditor(index) {
-    const entry = index === null ? {} : (configured()[index] ?? {});
-    const known = catalog.identities.some(({ id }) => id === entry.id);
-    const text = (value) => (typeof value === "string" ? value : "");
-    const start = {
-      id: text(entry.id),
-      name: text(entry.name),
-      defaultEmail: text(entry.defaultEmail),
-      emailOverrides: Object.entries(entry.emailOverrides ?? {}).map((pair) => pair.join(" = ")).join("\n"),
-      sshPublicKey: text(entry.sshPublicKey),
-    };
-    const fields = FORM_FIELDS.map(({ key, title, hint, type = "text", rows }) => {
-      const input = h(rows ? "textarea" : "input", {
-        id: key,
-        type: rows ? null : type,
-        rows,
-        class: rows ? "mono" : null,
-        autocomplete: "off",
-        spellcheck: "false",
-        // Threads and the selection refer to an identity by its ID.
-        readonly: key === "id" && known,
-        "aria-describedby": hint ? `${key}-hint ${key}-error` : `${key}-error`,
-      });
-      input.value = start[key];
-      const error = h("p", { id: `${key}-error`, class: "alert", hidden: true });
-      return { key, input, error, node: h("div", { class: "field" }, h("label", { for: key }, title), input, hint && h("p", { id: `${key}-hint`, class: "muted" }, hint), error) };
-    });
-    const origin = index === null ? "add" : `edit ${index}`;
-    const submit = async (event) => {
-      event.preventDefault();
-      if (saving > 0) return;
-      const { identity, errors } = parseIdentityForm(Object.fromEntries(fields.map(({ key, input }) => [key, input.value])));
-      const current = configured();
-      if (!errors.id && current.some((other, position) => position !== index && other?.id === identity.id)) errors.id = "Another identity already has this ID.";
-      for (const { key, input, error } of fields) {
-        error.textContent = errors[key] ?? "";
-        error.hidden = !errors[key];
-        input.setAttribute("aria-invalid", String(Boolean(errors[key])));
-      }
-      const wrong = fields.find(({ key }) => errors[key]);
-      if (wrong) return wrong.input.focus();
-      // Kiroshi may send the saved catalog back before the save ends, and that is no reason to give up the form.
-      const openedFrom = editing;
-      editing = null;
-      if (await saveCatalog(index === null ? [...current, identity] : current.with(index, identity))) return closeEditor(origin);
-      editing = openedFrom;
-      closeOutdatedEditor();
-    };
-    editor.replaceChildren(
-      h(
-        "form",
-        { onsubmit: (event) => void submit(event), novalidate: true, "aria-labelledby": "form-title" },
-        h("h4", { id: "form-title" }, index === null ? "Add identity" : `Edit ${start.name || start.id || "identity"}`),
-        fields.map(({ node }) => node),
-        h("div", { class: "row" }, h("button", { type: "submit", class: "primary" }, "Save identity"), button("cancel", "Cancel", () => closeEditor(origin), { class: "quiet" })),
-      ),
-    );
-    editing = { index, basis: editorBasis(index) };
-    fields.find(({ input }) => !input.readOnly).input.focus();
-  }
-
-  function update(next) {
-    scope = next;
-    // What the catalog depends on: the static identities, and a Controller that can answer.
-    const controller = scope.targets.find(({ target }) => target.kind === "controller")?.status;
-    const latest = JSON.stringify([settings().identities ?? null, controller ?? null]);
-    if (latest === signature) return renderList();
-    signature = latest;
-    void load();
-  }
-  update(initial);
-  return { update };
-}
-
 export default {
   pluginId: PLUGIN_ID,
   contractVersion: "1.1",
   contributions: [
-    { point: "settings-section", id: "identity-picker", title: "Identities", manages: ["identity", "identities"], mount: mountPicker },
     { point: "thread-details-widget", id: "thread-identity", title: "Git identity", mount: mountThreadCard },
     { point: "sidebar-widget", id: "identity-status", title: "Git identity", mount: mountSidebarStatus },
     { point: "thread-field", id: "git-identity", title: "Git identity", valueType: "text", capabilities: ["display", "group", "filter"], observe: observeThreads },

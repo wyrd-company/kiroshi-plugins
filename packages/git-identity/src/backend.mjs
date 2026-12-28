@@ -1,125 +1,80 @@
-// Kiroshi backend contract 1.1. The Controller serves the identity catalog, and the Agent beside each
-// T3 Code server keeps the thread records its `git` shim reads. One package runs on both, and each
-// operation refuses the other target.
-import { listIdentities, resolveIdentity } from "./catalog.mjs";
-import { PluginError } from "./errors.mjs";
-import { normalizeIdentity } from "./identity.mjs";
+// Kiroshi backend contract 1.4. The Agent beside each T3 Code server keeps the thread records that the
+// `git` shim on that server reads.
 import { createThreadStore } from "./thread-store.mjs";
 
 const PLUGIN_ID = "wyrd.git-identity";
-const RESOLVE = `${PLUGIN_ID}/v1/resolve-identity`;
 
 const createTriggerAllowed = () => process.env.KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER === "1";
 
-const brief = ({ id, name, defaultEmail }) => ({ id, name, defaultEmail });
-const summarize = (record) =>
-  record && {
-    ...brief(record),
-    emailOverrides: record.emailOverrides ?? {},
-    hasSshKey: Boolean(record.sshPublicKeyPath ?? record.sshPublicKey),
-  };
+const summarize = (record) => record && { name: record.name, defaultEmail: record.defaultEmail, hasSshKey: Boolean(record.sshPublicKeyPath) };
 
-function* readSettings() {
-  const outcome = yield { operation: "config.read", input: {} };
-  if (outcome.error) throw new PluginError("catalog_unavailable", "Your Kiroshi settings could not be read. Try again.");
-  return outcome.result.settings;
-}
+/** The user's settings. Kiroshi has checked each one against the manifest. */
+const readSettings = () => ({ operation: "config.read", input: {} });
 
-function* fetchIdentity(id) {
-  const outcome = yield { operation: "plugin.invoke", input: { operation: RESOLVE, target: { kind: "controller" }, input: { id } } };
-  if (outcome.error) {
-    const { code, message } = outcome.error;
-    if (code?.startsWith(`${PLUGIN_ID}/`)) throw new PluginError(code.slice(PLUGIN_ID.length + 1), message);
-    throw new PluginError("catalog_unavailable", "The Kiroshi Controller could not look up your Git identity. Try again.");
-  }
-  const identity = normalizeIdentity(outcome.result.identity);
-  if (!identity) throw new PluginError("catalog_unavailable", "The Kiroshi Controller sent a Git identity this server cannot use.");
+/** The identity in a user's settings, or `null` while they have no name or email. */
+function identityOf({ name = "", defaultEmail, emailOverrides = {}, sshPublicKey }) {
+  // A line break or a tab would need a JSON escape that the shim does not read.
+  const identity = { name: name.replace(/\s+/gu, " ").trim(), defaultEmail, sshPublicKey };
+  if (!identity.name || !defaultEmail) return null;
+  // The shim looks for a remote's owner and host in lowercase, and reads no empty object.
+  const overrides = Object.entries(emailOverrides).map(([key, email]) => [key.trim().toLowerCase(), email]);
+  if (overrides.length > 0) identity.emailOverrides = Object.fromEntries(overrides);
   return identity;
 }
 
 const sourceTarget = ({ agentId, environmentId }) => ({ kind: "agent", agentId, environmentId });
 
-function* bindThreadIdentity({ input, target, thread }) {
-  const { threadId } = thread;
+function* bindThreadIdentity({ input, target, thread: { threadId } }) {
   const store = createThreadStore(process.env);
   const replace = input.replace === true;
-  if (!replace) {
-    const existing = store.read(threadId);
-    if (existing) return { status: "unchanged", threadId, identity: summarize(existing) };
-  }
-  const id = input.identityId ?? (yield* readSettings()).identity;
-  if (!id) return { status: "unconfigured", threadId, identity: null };
-  const identity = yield* fetchIdentity(id);
+  const existing = replace ? null : store.read(threadId);
+  if (existing) return { status: "unchanged", threadId, identity: summarize(existing) };
+  const identity = identityOf(yield readSettings());
+  if (!identity) return { status: "unconfigured", threadId, identity: null };
   const written = store.write(threadId, identity, { replace, sourceTarget: sourceTarget(target) });
   return { status: written ? "bound" : "unchanged", threadId, identity: summarize(store.read(threadId)) };
 }
 
-function* onThreadCreated({ target, thread }) {
+function* onThreadCreated({ target, thread: { threadId } }) {
   // A thread.created event does not say whose thread it is, and Kiroshi runs this once for every user
   // paired with the server. Only the host can say that all its new threads belong to one person.
   if (!createTriggerAllowed()) return { status: "skipped" };
   const store = createThreadStore(process.env);
-  if (store.read(thread.threadId)) return { status: "unchanged" };
-  const { identity: id, autoApplyMode } = yield* readSettings();
-  const pinned = process.env.KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY;
-  if (autoApplyMode !== "on-thread-created" || !id || (pinned && id !== pinned)) return { status: "skipped" };
-  const identity = yield* fetchIdentity(id);
-  const written = store.write(thread.threadId, identity, { replace: false, sourceTarget: sourceTarget(target) });
+  if (store.read(threadId)) return { status: "unchanged" };
+  const settings = yield readSettings();
+  const identity = identityOf(settings);
+  if (settings.autoApplyMode !== "on-thread-created" || !identity) return { status: "skipped" };
+  const written = store.write(threadId, identity, { replace: false, sourceTarget: sourceTarget(target) });
   return { status: written ? "bound" : "unchanged" };
 }
 
-function* getThreadIdentity({ thread }) {
-  const record = createThreadStore(process.env).read(thread.threadId);
-  return { bound: record !== null, threadId: thread.threadId, identity: summarize(record), createTriggerAllowed: createTriggerAllowed() };
+function* getThreadIdentity({ thread: { threadId } }) {
+  const record = createThreadStore(process.env).read(threadId);
+  return { bound: record !== null, threadId, identity: summarize(record), createTriggerAllowed: createTriggerAllowed() };
 }
 
 function* listThreadIdentities({ input }) {
   const store = createThreadStore(process.env);
-  return {
-    entries: Object.fromEntries(
-      input.threadIds.map((threadId) => {
-        const record = store.read(threadId);
-        return [threadId, record && brief(record)];
-      }),
-    ),
-  };
+  return { entries: Object.fromEntries(input.threadIds.map((threadId) => [threadId, summarize(store.read(threadId))])) };
 }
 
 const OPERATIONS = {
-  "list-identities": { target: "controller", run: () => listIdentities(process.env) },
-  "resolve-identity": { target: "controller", run: ({ input }) => resolveIdentity(process.env, input.id) },
-  "bind-thread-identity": { target: "agent", run: bindThreadIdentity },
-  "on-thread-created": { target: "agent", run: onThreadCreated },
-  "get-thread-identity": { target: "agent", run: getThreadIdentity },
-  "list-thread-identities": { target: "agent", run: listThreadIdentities },
+  "bind-thread-identity": bindThreadIdentity,
+  "on-thread-created": onThreadCreated,
+  "get-thread-identity": getThreadIdentity,
+  "list-thread-identities": listThreadIdentities,
 };
 
 // Each worker process runs one invocation, so one generator holds its progress between steps.
 let running = null;
-
-function step(advance) {
-  try {
-    const { done, value } = advance();
-    return [done ? 0 : 1, value];
-  } catch (error) {
-    // Anything else is a fault in the host or this plugin. Kiroshi reports it as `backend_failed`.
-    if (!(error instanceof PluginError)) throw error;
-    return [2, { code: error.code, message: error.message }];
-  }
-}
+const step = ({ done, value }) => [done ? 0 : 1, value];
 
 export function invoke(message) {
-  return step(() => {
-    const operation = OPERATIONS[message.operation.slice(`${PLUGIN_ID}/v1/`.length)];
-    if (message.target.kind !== operation.target) {
-      const place = operation.target === "controller" ? "on the Kiroshi Controller" : "on a paired server's Kiroshi Agent";
-      throw new PluginError("wrong_target", `This operation runs only ${place}.`);
-    }
-    running = operation.run(message);
-    return running.next();
-  });
+  running = OPERATIONS[message.operation.slice(`${PLUGIN_ID}/v1/`.length)](message);
+  return step(running.next());
 }
 
 export function resume(outcome) {
-  return step(() => running.next(outcome));
+  if (outcome.error) return [2, { code: `${PLUGIN_ID}/settings_unavailable`, message: "Your Kiroshi settings could not be read. Try again." }];
+  return step(running.next(outcome.result.settings));
 }

@@ -32,37 +32,72 @@
   "kiroshi": {
     "pluginId": "wyrd.git-identity",
     "hostApi": "^1.0.0",
+    "places": [
+      "server"
+    ],
     "access": {
       "required": [
-        "config.read",
-        "plugin.invoke:wyrd.git-identity"
+        "config.read"
       ]
     },
     "configuration": {
       "title": "Git Identity",
-      "description": "Chooses the name, email, and SSH key your threads use for Git on paired servers with the plugin's Git shim. OpenCode and Grok Build threads still use the server's own Git account.",
+      "description": "Commits and pushes from your threads use your own name, email and SSH key.",
+      "suggestedRequired": [
+        "name",
+        "defaultEmail",
+        "sshPublicKey"
+      ],
       "settings": {
-        "identity": {
+        "name": {
           "type": "string",
-          "title": "Default Git identity",
-          "description": "The ID of the identity your threads commit and push as.",
-          "minLength": 1,
-          "maxLength": 128
+          "title": "Name",
+          "description": "Shown as the author of your commits.",
+          "own": true,
+          "suggest": "account.name",
+          "minLength": 1
+        },
+        "defaultEmail": {
+          "type": "string",
+          "title": "Default email",
+          "description": "Used unless an owner or host below has its own.",
+          "own": true,
+          "suggest": "account.email",
+          "format": "email"
+        },
+        "emailOverrides": {
+          "type": "object",
+          "title": "Email for specific owners or hosts",
+          "description": "For repositories of an owner, such as acme in github.com/acme, or of a Git host that knows you by another email.",
+          "own": true,
+          "entries": {
+            "key": {
+              "title": "Owner or host"
+            },
+            "value": {
+              "title": "Email",
+              "format": "email"
+            }
+          }
+        },
+        "sshPublicKey": {
+          "type": "string",
+          "title": "SSH public key",
+          "description": "Your pushes use this key from your SSH agent. The private key stays there.",
+          "own": true,
+          "format": "multiline",
+          "pattern": "(ssh-(ed25519|rsa)|ecdsa-\\S+|sk-\\S+) \\S+( .*)?",
+          "patternHint": "Paste the public key: the line in the file whose name ends in .pub."
         },
         "autoApplyMode": {
           "type": "string",
           "title": "Automatic thread binding",
-          "description": "When a thread gets your identity. Unset means when you open it. Servers that do not allow binding at creation also bind when you open the thread.",
+          "description": "When a thread gets your identity. Unset means when you open it. Servers that do not allow binding at creation also bind when you open the thread. OpenCode and Grok Build threads never get one.",
           "enum": [
             "on-thread-open",
             "on-thread-created",
             "manual"
           ]
-        },
-        "identities": {
-          "type": "array",
-          "title": "Static identity catalog",
-          "description": "Identities to choose from when the Controller does not read them from OpenBao or Vault."
         }
       }
     },
@@ -72,80 +107,8 @@
     "backend": {
       "runtime": "javascript",
       "module": "src/backend.mjs",
-      "backendContract": "1.1",
+      "backendContract": "1.4",
       "operations": [
-        {
-          "name": "wyrd.git-identity/v1/list-identities",
-          "input": {
-            "type": "object",
-            "additionalProperties": false
-          },
-          "result": {
-            "type": "object",
-            "required": [
-              "source",
-              "identities"
-            ],
-            "properties": {
-              "source": {
-                "enum": [
-                  "openbao",
-                  "config"
-                ]
-              },
-              "identities": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "id",
-                    "name",
-                    "defaultEmail"
-                  ]
-                }
-              }
-            }
-          },
-          "access": [
-            "config.read"
-          ],
-          "thread": "none"
-        },
-        {
-          "name": "wyrd.git-identity/v1/resolve-identity",
-          "input": {
-            "type": "object",
-            "required": [
-              "id"
-            ],
-            "properties": {
-              "id": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
-          },
-          "result": {
-            "type": "object",
-            "required": [
-              "identity"
-            ],
-            "properties": {
-              "identity": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "name",
-                  "defaultEmail"
-                ]
-              }
-            }
-          },
-          "access": [
-            "config.read"
-          ],
-          "thread": "none"
-        },
         {
           "name": "wyrd.git-identity/v1/bind-thread-identity",
           "input": {
@@ -153,9 +116,6 @@
             "properties": {
               "replace": {
                 "type": "boolean"
-              },
-              "identityId": {
-                "type": "string"
               }
             },
             "additionalProperties": false
@@ -187,8 +147,7 @@
             }
           },
           "access": [
-            "config.read",
-            "plugin.invoke:wyrd.git-identity"
+            "config.read"
           ],
           "thread": "required"
         },
@@ -224,8 +183,7 @@
             }
           },
           "access": [
-            "config.read",
-            "plugin.invoke:wyrd.git-identity"
+            "config.read"
           ],
           "thread": "required"
         },

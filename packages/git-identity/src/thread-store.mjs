@@ -5,7 +5,7 @@ import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unl
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const RECORD_VERSION = 1;
+const RECORD_VERSION = 2;
 
 /** The file name for a thread ID. Throws for an ID that cannot name a file inside `threads/`. */
 export function encodeThreadId(threadId) {

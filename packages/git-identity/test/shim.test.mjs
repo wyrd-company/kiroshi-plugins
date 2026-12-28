@@ -527,7 +527,7 @@ test("a record the shim cannot use stops the command instead of falling back", (
   const good = readFileSync(file, "utf8");
   const lines = good.trimEnd().split("\n");
   const damaged = [
-    good.replace('"version": 1', '"version": 2'),
+    good.replace('"version": 2', '"version": 1'),
     good.replace(/ {2}"defaultEmail".*\n/u, ""),
     // Without the line that names the SSH key, the rest would look like an identity that has none.
     ...lines.map((_, count) => lines.slice(0, count).join("\n")),
@@ -617,7 +617,7 @@ test("a child thread copies its parent's identity once", (t) => {
   const refused = copy("other");
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /already has a Git identity/u);
-  assert.match(readFileSync(join(state, "threads", "child%3A2.json"), "utf8"), /"id": "ana"/u);
+  assert.match(readFileSync(join(state, "threads", "child%3A2.json"), "utf8"), /"defaultEmail": "ana@example\.com"/u);
   assert.equal(copy("other", { T3CODE_THREAD_ID: "" }).status, 1);
   assert.equal(spawnSync("kiroshi-git-identity", ["nonsense"], { env: child }).status, 2);
   assert.equal(existsSync(join(home, ".local")), false);

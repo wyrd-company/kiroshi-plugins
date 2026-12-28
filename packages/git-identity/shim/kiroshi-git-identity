@@ -37,6 +37,6 @@ trap 'rm -f -- "$temporary"' EXIT
 cp -p -- "$from" "$temporary" || exit
 if ! ln -- "$temporary" "$to" 2>/dev/null; then
   [ -e "$to" ] || fail "could not write $to."
-  cmp -s -- "$from" "$to" || fail 'this thread already has a Git identity. Change it with "Switch to mine" in the thread details card.'
+  cmp -s -- "$from" "$to" || fail 'this thread already has a Git identity. Change it with "Use my identity" in the thread details card.'
 fi
 echo "This thread now uses the Git identity of thread $3."

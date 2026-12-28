@@ -343,7 +343,7 @@ if [ "$record" != readable ]; then
     else
       echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
       echo '     Ask the user to click "Use my identity" in the thread details card in T3 Code, then run the command again.'
-      echo '     If they have not chosen an identity, they do that first in Settings → Plugins → Git Identity.'
+      echo '     If they have not entered their name and email, they do that first in Settings → Plugins → Git Identity.'
       if [ -w "$state_dir/threads" ]; then
         echo '     A thread that another thread started can take its identity: kiroshi-git-identity copy --from <parent-thread-id>'
       fi
@@ -390,12 +390,12 @@ read_record() {
             name) name=$value ;;
             defaultEmail) default_email=$value ;;
             sshPublicKeyPath) ssh_key=$value ;;
-            id | boundAt) ;;
+            boundAt) ;;
             *) return 1 ;;
           esac
         else
           case "$line" in
-            '  "version": 1,') version=1 ;;
+            '  "version": 2,') version=2 ;;
             '  "emailOverrides": {') section=emailOverrides ;;
             '  "sourceTarget": {') section=sourceTarget ;;
             *) return 1 ;;
@@ -408,7 +408,7 @@ read_record() {
   [ "$last" = '}' ]
 }
 if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ]; then
-  die "the Git identity saved for this thread cannot be read. Ask the user to click \"Switch to mine\" or \"Use my identity\" in the thread details card."
+  die "the Git identity saved for this thread cannot be read. Ask the user to click \"Use my identity\" in the thread details card."
 fi
 
 # --- Which address does this repository get? ---------------------------------------------------------
