@@ -36,8 +36,8 @@ To check an agent, ask it to run `echo "$T3CODE_THREAD_ID"` in a thread. If that
 
 ## Prerequisites
 
-- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.4.1 or later, on the Controller and as the Kiroshi Agent of each T3 Code server. An earlier version cannot run this plugin.
-- Bash and Git on each server, and Node.js 26.14 or later with npm to install the helper.
+- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.5.0 or later, on the Controller and as the Kiroshi Agent of each T3 Code server. An earlier version cannot run this plugin.
+- T3 Code 0.1.17 or later on each server, with Bash, Git and `ps`, and Node.js 26.14 or later with npm to install the helper.
 - An SSH agent that the server's threads can reach, such as a forwarded one, if people enter an SSH key.
 
 ## Install the plugin
@@ -58,23 +58,42 @@ npm install --global @wyrd-company/kiroshi-plugin-git-identity@<version>
 KIROSHI_GIT_IDENTITY_STATE_DIR='<state folder>' kiroshi-git-identity install
 ```
 
-Then restart T3 Code on the server, and choose **Check again** on the page. It says that nothing is left to do.
+Then choose **Check again**, and **Show it** once more. The page asks you to restart T3 Code on the server, because it finds the helper when it starts:
 
-`kiroshi-git-identity install` adds a line to the profile of the account's shell, `~/.zshrc` for zsh, and `~/.bash_profile`, `~/.bash_login` or `~/.profile` for Bash. T3 Code takes its `PATH` from there when it starts, so its threads find the helper before the real `git`. With another shell, put the folder that the command names first on its `PATH` yourself, and run the command again.
+- As a [background service](https://github.com/pingdotgg/t3code/blob/main/docs/user/background-service.md), with `t3 service restart`.
+- As the desktop app, by quitting and opening it.
+- Otherwise, by restarting what runs it, such as its container.
+
+A few seconds later, choose **Check again** once more, and nothing is left to do. A restarted T3 Code calls Git by itself, and the helper tells the page then. On a server without a project, that happens when somebody opens T3 Code with it.
+
+`kiroshi-git-identity install` adds one line to the profile of the account's shell, `~/.zshrc` for zsh, and `~/.bash_profile`, `~/.bash_login` or `~/.profile` for Bash. T3 Code takes its `PATH` from there, so its threads find the helper before the real `git`. The command then looks in a new shell, and puts the profile back as it was when that one does not find the helper. With another shell, put the folder that the command names first on its `PATH` yourself, and run the command again.
+
+### Remove the helper
+
+Run these commands as the account that runs T3 Code. The first one takes the line out of the profile again, and the plugin's page then asks for the helper:
+
+```sh
+KIROSHI_GIT_IDENTITY_STATE_DIR='<state folder>' kiroshi-git-identity uninstall
+npm uninstall --global @wyrd-company/kiroshi-plugin-git-identity
+```
+
+Then restart T3 Code on the server. When you delete the helper by hand instead, the page goes on saying that nothing is left to do, and [threads commit as the server](#troubleshooting).
 
 ### When the Agent runs under another account
 
 By default the Agent and the threads share one account and one folder, `~/.local/state/kiroshi-git-identity`, that only this account can read. If the Agent runs in a container or under a service account:
 
 1. Create a group and put both accounts in it. For an Agent in a Docker container, that is `--group-add <group ID>`.
-2. Create a folder that the Agent's account owns, with that group and mode `3770`. Threads can read what the Agent writes there and cannot change it, and the helper's command can leave its mark. For an Agent with user ID `10001`, as in the Kiroshi container image:
+2. Create a folder that the Agent's account owns, with that group and mode `2750`. Threads can read what the Agent writes there, and cannot change it. The Agent uses no folder for identities that another account owns. For an Agent with user ID `10001`, as in the Kiroshi container image:
 
    ```sh
-   sudo install -d -o 10001 -g <group> -m 3770 /srv/kiroshi-git-identity
+   sudo install -d -o 10001 -g <group> -m 2750 /srv/kiroshi-git-identity
    ```
 
 3. Mount the folder at the same path for both, and set `KIROSHI_GIT_IDENTITY_STATE_DIR` to that path for both.
 4. Set `KIROSHI_GIT_IDENTITY_GROUP_READABLE=1` for the Agent. Without it, the Agent closes the folder to the group.
+
+In this folder, the Agent makes one that the group can write, `helper`. The helper says there that it is installed and used. No identity is read from it.
 
 ## Enter your identity
 
@@ -131,7 +150,7 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | Variable | Set it for | Meaning |
 | --- | --- | --- |
 | `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
-| `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read the identities and write beside them. |
+| `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it, and write into its folder `helper`. |
 | `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
 | `KIROSHI_REAL_GIT` | Threads | Full path of the real `git`. Default: the next one on `PATH`. |
 
@@ -141,8 +160,10 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | --- | --- |
 | `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Enter your name and email in **Settings → Plugins** if you have not. Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
-| The plugin's page still says **One step left** after the command | Read what the command said. The server's Agent looks for the file `shim-installed` in the state folder that the command names. |
-| Commits use the server's own Git configuration | T3 Code was not restarted since the helper was installed, the helper is gone, such as after a version manager changed Node.js, or the agent is [not covered](#which-agents-are-covered). In the thread, `command -v git` prints a path that ends in `shim/git`, and `echo "$T3CODE_THREAD_ID"` prints the thread. If the first does not, run the [helper's command](#install-the-helper-on-each-server) again. |
+| The plugin's page still asks for the command after you ran it | Read what the command said. It has to run with the state folder that the page names. |
+| The plugin's page still asks for a restart after you restarted T3 Code | T3 Code does not find the helper. Open T3 Code with this server once. If the step stays, run `kiroshi-git-identity install` as the account that runs T3 Code, not as another one, and check that T3 Code itself has `KIROSHI_GIT_IDENTITY_STATE_DIR` when the Agent has it. |
+| The plugin's page says **Running, not checked**, or threads get no identity, on a server with a shared state folder | The Agent's account has to own the state folder and the folders `threads` and `keys` in it. Delete those that another account made. |
+| Commits use the server's own Git configuration | The helper is gone, such as after somebody deleted it or a version manager changed Node.js, or the agent is [not covered](#which-agents-are-covered). In the thread, `command -v git` prints a path that ends in `shim/git`, and `echo "$T3CODE_THREAD_ID"` prints the thread. If the first does not, run the [helper's command](#install-the-helper-on-each-server) again. |
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. An `IdentityAgent` in the server's SSH configuration replaces the agent in the thread's `SSH_AUTH_SOCK`. |

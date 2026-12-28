@@ -25,4 +25,4 @@ expected-outcomes:
     - >-
         Unbound threads created while Desktop is closed under `on-thread-open` mode remain unregistered until opened in Desktop, bound with **Use my identity**, or (in same-account writable-store topologies) copied from a parent thread, causing the `git` shim to stop and prompt rather than pulling live.
     - >-
-        Deployments where the Kiroshi Agent runs under a separate container or service account must mount a shared `KIROSHI_GIT_IDENTITY_STATE_DIR` with compatible permissions (`KIROSHI_GIT_IDENTITY_GROUP_READABLE=1`) so thread processes can read files written by the Agent and the shim's installation can report to it.
+        Deployments where the Kiroshi Agent runs under a separate container or service account must mount a shared `KIROSHI_GIT_IDENTITY_STATE_DIR` with compatible permissions (`KIROSHI_GIT_IDENTITY_GROUP_READABLE=1`) so thread processes can read files written by the Agent, and the shim can report to it in a directory of its own.
