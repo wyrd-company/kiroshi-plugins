@@ -59,7 +59,11 @@ for (const [shell, profile] of [["/bin/bash", ".profile"], ["/bin/zsh", ".zshrc"
     assert.equal(status, 0, stderr);
     assert.match(stdout, /Restart T3 Code/u);
     assert.equal(findGit(), join(SHIM_DIR, "git"));
-    const restart = () => assert.deepEqual([check().state, check().title], ["action-needed", "Restart T3 Code"]);
+    const restart = () => {
+      const step = check();
+      assert.deepEqual([step.state, step.title, step.command], ["action-needed", "Restart T3 Code", "t3 service restart"]);
+      assert.ok(step.text.endsWith(`: ${setup}`));
+    };
     restart();
     // None of these is a T3 Code that has started since: the one from before, a terminal, and an agent in a thread.
     callFromBefore(asT3Code);

@@ -66,11 +66,13 @@ function* leftToDo({ target }) {
   // An owner's own policy can place the plugin on the Controller, where no thread runs git.
   const shim = target.kind === "controller" ? "running" : createThreadStore(process.env).shimState();
   if (shim === "running") return { state: "ready" };
+  // The shim has to leave its files where this Agent looks.
+  const install = `KIROSHI_GIT_IDENTITY_STATE_DIR=${shellQuote(stateDirectory(process.env))} kiroshi-git-identity install`;
   if (shim === "installed") {
     return {
       state: "action-needed",
       title: "Restart T3 Code",
-      text: "The Git helper is installed, and T3 Code has not used it since. It finds the helper when it starts. The command is for T3 Code as a background service. Otherwise, quit T3 Code on this server and open it again, or restart what runs it, such as its container. Give it a few seconds before you check again. If this step stays, run “kiroshi-git-identity install” as the account that runs T3 Code.",
+      text: `The Git helper is installed, and T3 Code has not used it since. It finds the helper when it starts. The command is for T3 Code as a background service. Otherwise, quit T3 Code on this server and open it again, or restart its container. Check again a few seconds later. If this step stays, run this as the account that runs T3 Code: ${install}`,
       command: "t3 service restart",
     };
   }
@@ -78,8 +80,8 @@ function* leftToDo({ target }) {
     state: "action-needed",
     title: "Put the Git helper in front of git",
     text: "Git Identity works through a small helper that runs in front of git. Run both commands on this server, as the account that runs T3 Code.",
-    // The shim has to read the records that this version writes, and to leave its mark where this Agent looks.
-    command: `npm install --global ${manifest.name}@${manifest.version}\nKIROSHI_GIT_IDENTITY_STATE_DIR=${shellQuote(stateDirectory(process.env))} kiroshi-git-identity install`,
+    // The shim has to read the records that this version writes.
+    command: `npm install --global ${manifest.name}@${manifest.version}\n${install}`,
   };
 }
 
