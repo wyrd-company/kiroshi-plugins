@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -113,7 +113,7 @@ test("a failed installation leaves the profile as it was, however often it is tr
   for (let tries = 0; tries < 2; tries += 1) {
     const { status, stderr } = execute(command.split("\n")[1]);
     assert.equal(status, 1);
-    assert.match(stderr, /finds another git first.*That file is as it was/u);
+    assert.match(stderr, /finds another git first.*They are out again/u);
     assert.equal(readFileSync(profile, "utf8"), original);
   }
   rmSync(profile);
@@ -133,4 +133,96 @@ test("an account that cannot reach the Agent's folder is told so, and the step s
   assert.match(stderr, /cannot write to .*helper.*as the account that runs T3 Code/su);
   assert.equal(check().title, title);
   assert.deepEqual(check({ kind: "controller" }), { state: "ready" });
+});
+
+test("a removal gives back the profile that was there, byte for byte, with its mode and its link", (t) => {
+  const { check, execute, home } = setUpServer(t, "/bin/bash");
+  const setup = check().command.split("\n")[1];
+  const removal = setup.replace(/install$/u, "uninstall");
+  const profile = join(home, ".bash_profile");
+  const file = join(home, "dotfiles");
+  writeFileSync(join(home, ".profile"), "# Bash does not read this one while there is a .bash_profile.\n");
+  symlinkSync("dotfiles", profile);
+  for (const original of ["", "\n", "umask 022", "umask 022\n", "umask 022\n\n\n", 'x="caf\xe9 \\\\ $HOME `true` %s"\n']) {
+    writeFileSync(file, original, "latin1");
+    chmodSync(file, 0o640);
+    assert.equal(execute(setup).status, 0, original);
+    assert.ok(readFileSync(file, "latin1").startsWith(original));
+    assert.ok(lstatSync(profile).isSymbolicLink());
+    assert.equal(statSync(file).mode & 0o777, 0o640);
+    assert.equal(execute(removal).status, 0, original);
+    assert.equal(readFileSync(file, "latin1"), original);
+    assert.ok(lstatSync(profile).isSymbolicLink());
+    assert.equal(statSync(file).mode & 0o777, 0o640);
+  }
+  assert.deepEqual(readdirSync(home).filter((name) => /profile|dotfiles/u.test(name)).sort(), [".bash_profile", ".profile", "dotfiles"]);
+});
+
+test("a removal keeps what somebody wrote into the profile meanwhile, and deletes only a file that the installation made", (t) => {
+  const { check, execute, home } = setUpServer(t, "/bin/bash");
+  const setup = check().command.split("\n")[1];
+  const removal = setup.replace(/install$/u, "uninstall");
+  const profile = join(home, ".profile");
+  assert.equal(execute(setup).status, 0);
+  assert.equal(execute(removal).status, 0);
+  assert.equal(existsSync(profile), false);
+
+  // Without this one, Bash would go on to .profile.
+  writeFileSync(join(home, ".bash_profile"), "");
+  assert.equal(execute(setup).status, 0);
+  assert.equal(execute(removal).status, 0);
+  assert.equal(readFileSync(join(home, ".bash_profile"), "utf8"), "");
+  rmSync(join(home, ".bash_profile"));
+
+  assert.equal(execute(setup).status, 0);
+  writeFileSync(profile, `${readFileSync(profile, "utf8")}umask 022\n`);
+  assert.equal(execute(removal).status, 0);
+  assert.equal(readFileSync(profile, "utf8"), "umask 022\n");
+
+  writeFileSync(profile, "umask 022");
+  assert.equal(execute(setup).status, 0);
+  writeFileSync(profile, `${readFileSync(profile, "utf8")}umask 027\n`);
+  assert.equal(execute(removal).status, 0);
+  assert.equal(readFileSync(profile, "utf8"), "umask 022\numask 027\n");
+});
+
+test("a profile that cannot be read, is not this account's or cannot be understood is left alone", { skip: process.getuid() === 0 && "root can read and own everything" }, (t) => {
+  const { check, execute, findGit, home } = setUpServer(t, "/bin/bash");
+  const { command, title } = check();
+  const setup = command.split("\n")[1];
+  const profile = join(home, ".bash_profile");
+  const refuses = (what, message) => {
+    const { status, stderr } = execute(what);
+    assert.equal(status, 1);
+    assert.match(stderr, message);
+    assert.equal(check().title, title);
+  };
+
+  const original = "umask 022\n";
+  writeFileSync(profile, original);
+  chmodSync(profile, 0o200);
+  refuses(setup, /cannot read and change .*\.bash_profile, so it is as it was/u);
+  assert.equal(statSync(profile).mode & 0o777, 0o200);
+  chmodSync(profile, 0o600);
+  assert.equal(readFileSync(profile, "utf8"), original);
+
+  writeFileSync(profile, "umask 022 # \0\n");
+  refuses(setup, /as it was/u);
+  assert.equal(readFileSync(profile, "utf8"), "umask 022 # \0\n");
+
+  rmSync(profile);
+  symlinkSync("/etc/profile", profile);
+  refuses(setup, /as it was/u);
+  assert.ok(lstatSync(profile).isSymbolicLink());
+
+  rmSync(profile);
+  writeFileSync(profile, original);
+  assert.equal(execute(setup).status, 0);
+  const broken = readFileSync(profile, "utf8").replace(/# <<<.*\n/u, "umask 027\n");
+  writeFileSync(profile, broken);
+  const { status, stderr } = execute(setup.replace(/install$/u, "uninstall"));
+  assert.equal(status, 1);
+  assert.match(stderr, /so it is as it was/u);
+  assert.equal(readFileSync(profile, "utf8"), broken);
+  assert.equal(findGit(), join(SHIM_DIR, "git"));
 });

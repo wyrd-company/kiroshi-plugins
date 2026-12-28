@@ -66,11 +66,11 @@ Then choose **Check again**, and **Show it** once more. The page asks you to res
 
 A few seconds later, choose **Check again** once more, and nothing is left to do. A restarted T3 Code calls Git by itself, and the helper tells the page then. On a server without a project, that happens when somebody opens T3 Code with it.
 
-`kiroshi-git-identity install` adds one line to the profile of the account's shell, `~/.zshrc` for zsh, and `~/.bash_profile`, `~/.bash_login` or `~/.profile` for Bash. T3 Code takes its `PATH` from there, so its threads find the helper before the real `git`. The command then looks in a new shell, and puts the profile back as it was when that one does not find the helper. With another shell, put the folder that the command names first on its `PATH` yourself, and run the command again.
+`kiroshi-git-identity install` adds a few lines, marked as those of Git Identity, to the end of the profile of the account's shell, `~/.zshrc` for zsh, and `~/.bash_profile`, `~/.bash_login` or `~/.profile` for Bash. T3 Code takes its `PATH` from there, so its threads find the helper before the real `git`. The command then looks in a new shell, and takes its lines out again when that one does not find the helper. It changes nothing else in the file, and leaves a profile alone that it cannot read or that belongs to another account. In that case, and with another shell, put the folder that the command names first on its `PATH` yourself, and run the command again.
 
 ### Remove the helper
 
-Run these commands as the account that runs T3 Code. The first one takes the line out of the profile again, and the plugin's page then asks for the helper:
+Run these commands as the account that runs T3 Code. The first one takes its lines out of the profile again, and the plugin's page then asks for the helper:
 
 ```sh
 KIROSHI_GIT_IDENTITY_STATE_DIR='<state folder>' kiroshi-git-identity uninstall

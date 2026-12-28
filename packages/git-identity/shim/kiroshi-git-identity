@@ -7,9 +7,9 @@ usage='Usage: kiroshi-git-identity install
        kiroshi-git-identity uninstall
        kiroshi-git-identity copy --from <parent-thread-id>
 
-install    Puts the Git helper in front of git for the T3 Code server that this account runs, with a line in
-           the profile of its shell ($SHELL). T3 Code takes PATH from there when it starts.
-uninstall  Takes that line out again.
+install    Puts the Git helper in front of git for the T3 Code server that this account runs, with a few lines
+           in the profile of its shell ($SHELL). T3 Code takes PATH from there when it starts.
+uninstall  Takes these lines out again.
 copy       Gives this T3 Code thread ($T3CODE_THREAD_ID) the Git identity of another thread on the same server.
            Needs write access to the records in the Git Identity plugin'"'"'s state directory.'
 
@@ -22,16 +22,59 @@ case "${1:-}" in -h | --help) printf '%s\n' "$usage" && exit ;; esac
 state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
 
 helper=$state/helper
-# Ends the line that this command adds to a profile.
-mark='# Git Identity for Kiroshi'
+# The helper's block in a profile lies between these two.
+start='# >>> Git Identity for Kiroshi'
+end='# <<< Git Identity for Kiroshi <<<'
 
-# Writes a profile without that line, in place, because it can be a link. One that held nothing else goes.
-take_line_out() {
-  local rest
-  grep -qsF -- "$mark" "$1" || return 0
-  rest=$(grep -vF -- "$mark" "$1"; echo .)
-  if [ "$rest" = . ]; then rm -- "$1"; else printf '%s' "${rest%.}" >"$1"; fi
-}
+# Puts the block with $3 at the end of a profile (`add`), or takes it out again (`remove`). The rest of the file stays
+# byte for byte. It is read once, and the new one takes its place in one step, so it is never half there. A profile
+# that this account cannot read, or that is not its own, is left alone. Only a file that `add` made is deleted.
+change_profile() (
+  LC_ALL=C nl=$'\n' file=$2 text='' after='' note=''
+  # A link stays a link.
+  if [ -L "$file" ]; then file=$(readlink -f -- "$file") || exit; fi
+  if [ ! -e "$file" ]; then
+    note=', in a file that it made'
+  elif [ -f "$file" ] && [ -O "$file" ] && [ -w "$file" ]; then
+    text=$(cat -- "$file" && echo .) || exit
+    text=${text%.}
+    # Bash cannot hold a zero byte.
+    [ ${#text} -eq "$(wc -c <"$file")" ] || exit 1
+  else
+    exit 1
+  fi
+
+  before=$nl$text
+  before=${before%%"$nl$start"*}
+  if [ "$before" != "$nl$text" ]; then
+    rest=$nl$text
+    rest=${rest:${#before}}
+    block=${rest%%"$end"*}
+    # Without its last line, nobody can tell where the block ends.
+    [ "$block" != "$rest" ] || exit 1
+    case "$block" in *', in a file that it made'*) note=', in a file that it made' ;; esac
+    after=${rest:$((${#block} + ${#end}))}
+    after=${after#"$nl"}
+  elif [ "$1" = remove ]; then
+    exit 0
+  fi
+  text=${before#"$nl"}
+  # The block began with the line break that may have been missing here.
+  if [ -n "$after" ] && [ -n "$text" ] && [ "${text%"$nl"}" = "$text" ]; then text+=$nl; fi
+  text+=$after
+
+  if [ "$1" = add ]; then
+    text+=$nl$start$note' >>>'$nl$3$nl$end$nl
+  elif [ -n "$note" ] && [ -z "$text" ]; then
+    rm -- "$file"
+    exit
+  fi
+  new=$(mktemp "$file.XXXXXXXX") || exit
+  trap 'rm -f -- "$new"' EXIT
+  # For its mode
+  if [ -e "$file" ]; then cp -p -- "$file" "$new" || exit; fi
+  printf '%s' "$text" >"$new" && mv -f -- "$new" "$file"
+) 2>/dev/null
 
 if [ "$*" = install ]; then
   # npm puts a link to this file on PATH.
@@ -47,15 +90,11 @@ if [ "$*" = install ]; then
       bash) for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do [ ! -e "$profile" ] || break; done ;;
       *) fail "$SHELL finds another git first." "Put $shim first on the PATH that a new $SHELL has, then run this again." ;;
     esac
-    is_new=''
-    [ -e "$profile" ] || is_new=1
-    before=$(cat -- "$profile" 2>/dev/null; echo .)
-    take_line_out "$profile"
-    if [ -s "$profile" ] && [ -n "$(tail -c 1 -- "$profile")" ]; then echo >>"$profile"; fi
-    printf 'export PATH=%q:"$PATH" %s\n' "$shim" "$mark" >>"$profile" || exit
+    change_profile add "$profile" "export PATH=$(printf %q "$shim"):\"\$PATH\"" ||
+      fail "this account cannot read and change $profile, so it is as it was." "Put $shim first on the PATH that a new $SHELL has, then run this again."
     if ! is_first; then
-      if [ -n "$is_new" ]; then rm -- "$profile"; else printf '%s' "${before%.}" >"$profile"; fi
-      fail "a new $SHELL finds another git first, also with a line at the end of $profile. That file is as it was." "Put $shim first on the PATH that a new $SHELL has, then run this again."
+      change_profile remove "$profile" || fail "could not take the lines of Git Identity out of $profile again."
+      fail "a new $SHELL finds another git first, also with lines at the end of $profile. They are out again." "Put $shim first on the PATH that a new $SHELL has, then run this again."
     fi
     echo "Added the Git helper to PATH in $profile."
     rm -f -- "$helper/running" "$helper/installed"
@@ -67,7 +106,11 @@ if [ "$*" = install ]; then
 fi
 
 if [ "$*" = uninstall ]; then
-  for profile in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do take_line_out "$profile"; done
+  for profile in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    # Bash and zsh cannot use a file that this account cannot read.
+    grep -qsF -- "$start" "$profile" || continue
+    change_profile remove "$profile" || fail "this account cannot change $profile, so it is as it was. Take the lines of Git Identity out of it, then run this again."
+  done
   rm -f -- "$helper/running" "$helper/installed" || exit
   echo 'The Git helper is no longer on PATH for new shells. Restart T3 Code on this server, then remove the npm package.'
   exit
