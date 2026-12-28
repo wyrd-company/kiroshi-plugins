@@ -34,12 +34,18 @@ export function createThreadStore(env) {
 
   const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
 
+  /** The mode of a folder that this account owns. Whoever owns a folder can put another record in it. */
+  function ownMode(path) {
+    const { mode, uid } = statSync(path);
+    if (uid !== process.getuid()) throw new Error(`Another account owns ${path}.`);
+    return mode;
+  }
+
   function ensureDirectory(path, wanted = directoryMode) {
     mkdirSync(path, { recursive: true, mode: wanted });
-    // The umask can narrow the mode, and an earlier run may have used the other topology. A directory
-    // that another account owns, such as a mount point, keeps the mode its owner chose.
-    const { mode, uid } = statSync(path);
-    if (uid === process.getuid() && (mode & 0o777) !== wanted) chmodSync(path, (mode & 0o7000) | wanted);
+    // The umask can narrow the mode, and an earlier run may have used the other topology.
+    const mode = ownMode(path);
+    if ((mode & 0o777) !== wanted) chmodSync(path, (mode & 0o7000) | wanted);
   }
 
   /** Writes `content` beside `path`, then hands the temporary file to `publish`. */
@@ -68,15 +74,23 @@ export function createThreadStore(env) {
 
   return {
     /**
-     * Whether `kiroshi-git-identity install` put the shim in front of git for the threads. It leaves this
-     * mark, because an Agent under another account or in a container cannot see the shim or their PATH.
+     * Whether `kiroshi-git-identity install` put the shim in front of git for the threads. An Agent under another
+     * account or in a container cannot see the shim, so the command leaves a file in a folder that the group may
+     * write. No identity is read from there.
      */
-    hasShim: () => existsSync(join(root, "shim-installed")),
+    hasShim() {
+      const helper = join(root, "helper");
+      ensureDirectory(root);
+      ensureDirectory(helper, groupReadable ? 0o770 : 0o700);
+      return existsSync(join(helper, "installed"));
+    },
 
     /** The thread's record, or `null` when it has none that this version can read. */
     read(threadId) {
       let text;
       try {
+        ownMode(root);
+        ownMode(threads);
         text = readFileSync(recordPath(threadId), "utf8");
       } catch (error) {
         if (isMissing(error)) return null;
@@ -96,8 +110,7 @@ export function createThreadStore(env) {
      */
     write(threadId, identity, { replace, sourceTarget }) {
       const path = recordPath(threadId);
-      // The account of the threads leaves the shim's mark here, and cannot change what is in the folders below.
-      ensureDirectory(root, groupReadable ? 0o770 : 0o700);
+      ensureDirectory(root);
       ensureDirectory(threads);
       const { sshPublicKey, ...publicFields } = identity;
       const record = {

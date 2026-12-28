@@ -26,8 +26,8 @@ if [ "$*" = install ]; then
   # Asks the shell for PATH as T3 Code does when it starts.
   is_first() { [ "$("$SHELL" -ilc 'command -v git' 2>/dev/null </dev/null | tail -n 1)" = "$shim/git" ]; }
 
-  (umask 077 && mkdir -p -- "$state") && [ -w "$state" ] ||
-    fail "this account cannot write to $state." 'Run this as the account that runs T3 Code. If the Kiroshi Agent has another account, let this one write to that folder first.'
+  (umask 077 && mkdir -p -- "$state/helper") 2>/dev/null && [ -w "$state/helper" ] ||
+    fail "this account cannot write to $state/helper." 'Run this as the account that runs T3 Code. If the Kiroshi Agent has another account, let this one write to that folder first.'
   if ! is_first; then
     case "${SHELL##*/}" in
       zsh) profile=${ZDOTDIR:-$HOME}/.zshrc ;;
@@ -41,7 +41,7 @@ if [ "$*" = install ]; then
     is_first || fail "a new $SHELL still finds another git first." "Put $shim first on its PATH, then run this again."
   fi
   # The Kiroshi Agent looks for this file to tell whether something is left to do on this server.
-  touch -- "$state/shim-installed" || exit
+  touch -- "$state/helper/installed" || exit
   echo 'New T3 Code threads get the Git helper. Restart T3 Code on this server to finish.'
   exit
 fi

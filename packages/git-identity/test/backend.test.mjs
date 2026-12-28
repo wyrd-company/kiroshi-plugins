@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
@@ -58,15 +58,29 @@ test("binding writes a record and key only this account can read", (t) => {
   assert.equal(readdirSync(join(store.root, "threads")).length, 1);
 });
 
-test("the group of a shared store reads its records and writes only beside them, whatever the umask, and also after it was private", (t) => {
+test("the group of a shared store reads it, and writes only into the helper's folder, whatever the umask, and also after it was private", (t) => {
   const store = useStore(t);
   const umask = process.umask(0o077);
   t.after(() => process.umask(umask));
   bind(ANA, { threadId: "t1" });
   process.env.KIROSHI_GIT_IDENTITY_GROUP_READABLE = "1";
   bind(ANA, { threadId: "t2" });
-  assert.deepEqual(modes(store.root, join(store.root, "threads"), join(store.root, "keys")), [0o770, 0o750, 0o750]);
+  assert.deepEqual(modes(store.root, join(store.root, "threads"), join(store.root, "keys")), [0o750, 0o750, 0o750]);
   assert.deepEqual(modes(store.read("t2").sshPublicKeyPath, join(store.root, "threads", "t2.json")), [0o640, 0o640]);
+  chmodSync(store.root, 0o770);
+  call("left-to-do");
+  assert.deepEqual(modes(store.root, join(store.root, "helper")), [0o750, 0o770]);
+});
+
+test("the Agent uses no folder for records that another account owns", (t) => {
+  const store = useStore(t);
+  bind(ANA);
+  const own = process.getuid();
+  t.mock.method(process, "getuid", () => own + 1);
+  for (const [operation, options] of [["bind-thread-identity", { settings: BEN, input: { replace: true } }], ["bind-thread-identity", { settings: BEN }], ["get-thread-identity", {}], ["left-to-do", {}]]) {
+    assert.throws(() => call(operation, { threadId: "t", ...options }), /Another account owns/u, operation);
+  }
+  assert.equal(store.read("t").name, ANA.name);
 });
 
 test("what people type is saved as the shim compares and reads it", (t) => {

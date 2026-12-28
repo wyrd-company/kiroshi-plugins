@@ -677,7 +677,7 @@ test("the step stays while a new shell finds another git first, or the Agent's f
   assert.match(hidden.stderr, /still finds another git first/u);
   assert.equal(check().state, "action-needed");
 
-  chmodSync(state, 0o500);
+  chmodSync(join(state, "helper"), 0o500);
   const unreachable = execute(setup);
   assert.equal(unreachable.status, 1);
   assert.match(unreachable.stderr, /cannot write to .*state.*as the account that runs T3 Code/su);
