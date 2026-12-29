@@ -230,9 +230,15 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
     if (action === "budget.preview") {
       const covers = (payload.budget.covers ?? []).map((source) => {
         if (source.kind === "project" && source.project === "project-store") {
-          return { source, from: { id: "storefront", name: "Storefront" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [{ pool: "claude/7d", used: 50.6 }] };
+          return {
+            source,
+            routes: [{ from: { id: "storefront", name: "Storefront" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [{ pool: "claude/7d", used: 50.6 }] }],
+          };
         }
-        return { source, from: source.kind === "thread-group" ? null : { id: "unassigned", name: "Unassigned" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [] };
+        return {
+          source,
+          routes: [{ from: { id: "unassigned", name: "Unassigned" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [] }],
+        };
       });
       return {
         result: {
@@ -473,9 +479,13 @@ test("slow budget.preview keeps bar and table on base division until preview arr
             covers: [
               {
                 source: { kind: "project", workspace: WS_BUILD, project: "project-deps" },
-                from: { id: "unassigned", name: "Unassigned" },
-                to: { id: "docs-refresh", name: "Docs refresh" },
-                used: [{ pool: "claude/7d", used: 4.2 }],
+                routes: [
+                  {
+                    from: { id: "unassigned", name: "Unassigned" },
+                    to: { id: "docs-refresh", name: "Docs refresh" },
+                    used: [{ pool: "claude/7d", used: 4.2 }],
+                  },
+                ],
               },
             ],
             offers: [],

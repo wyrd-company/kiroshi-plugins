@@ -531,39 +531,33 @@ async function callBroam(host, action, payload, { signal, viewSignal } = {}) {
   if (typeof host?.callOperation !== "function") {
     return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
   }
+  const finish = (outcome) => {
+    if (isCancelled() || outcome.kind === "cancelled") {
+      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
+    }
+    if (outcome.kind !== "unauthenticated") broamStore.syncSession(host, guardSignal);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
+    if (outcome.kind === "unauthenticated") {
+      broamStore.endSession();
+    }
+    return { ...outcome, sessionId: requestSessionId };
+  };
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
       target: { kind: "controller" },
       input,
       ...(signal ? { signal } : {}),
     });
-    if (isCancelled()) {
-      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
-    }
-    broamStore.syncSession(host, guardSignal);
-    if (broamStore.sessionId !== requestSessionId) {
-      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
-    }
     const body = reply?.result;
     if (body && typeof body === "object") {
-      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result, sessionId: requestSessionId };
-      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused, sessionId: requestSessionId };
+      if (Object.hasOwn(body, "result")) return finish({ ok: true, result: body.result });
+      if (Object.hasOwn(body, "refused")) return finish({ ok: false, kind: "refused", refused: body.refused });
     }
-    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response.", sessionId: requestSessionId };
+    return finish({ ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response." });
   } catch (error) {
-    const classified = classifyTransportError(error);
-    if (isCancelled() || classified.kind === "cancelled") {
-      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
-    }
-    if (classified.kind === "unauthenticated") {
-      if (broamStore.sessionId === requestSessionId) broamStore.endSession();
-      return { ...classified, sessionId: requestSessionId };
-    }
-    broamStore.syncSession(host, guardSignal);
-    if (broamStore.sessionId !== requestSessionId) {
-      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
-    }
-    return { ...classified, sessionId: requestSessionId };
+    return finish(classifyTransportError(error));
   }
 }
 
@@ -867,6 +861,10 @@ const broamStore = {
       },
     });
 
+    if (answer.kind === "session_changed") {
+      return { ok: false, kind: "session_changed", press };
+    }
+
     if (answer.kind === "unauthenticated") {
       const settled = { ...answer, changeId: press.id, press };
       onSettled?.(settled);
@@ -874,7 +872,7 @@ const broamStore = {
       return settled;
     }
 
-    if (press.sessionId !== this.sessionId || answer.kind === "session_changed") {
+    if (press.sessionId !== this.sessionId) {
       return { ok: false, kind: "session_changed", press };
     }
 
@@ -1472,7 +1470,7 @@ input, select, textarea { font: inherit; color: inherit; }
 
 /* The week as one bar */
 .d-wrap { margin-block-end: 43px; }
-.d-wrap:has(> .d-says) { margin-block-end: 2px; }
+.d-wrap:has(> .d-says) { margin-block-end: 14px; }
 .d-wrap:has(+ .b-place) { margin-block-end: 14px; }
 .d-wrap > header { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; min-block-size: 30px; margin-block-end: 9px; }
 .d-where { display: inline-flex; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--foreground, #18181b) 6%, transparent); }
@@ -1775,8 +1773,9 @@ input, select, textarea { font: inherit; color: inherit; }
 
 // === covers.mjs ===
 // Approved Covers checklist: environments with nested projects, and thread groups.
-// Never guesses where any ticked or unticked item goes: shows Broam's previewed cover changes
-// (`from`, `to`, and moved `used`) directly, and falls back only to static overview ownership.
+// Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
+// (`routes`: `{ from, to, used }[]`) and effective ownership from the same preview division,
+// falling back to overview ownership only when no preview is present.
 function formatUsedList(used, division) {
   if (!used?.length || !division) return null;
   const parts = used
@@ -1785,12 +1784,19 @@ function formatUsedList(used, division) {
   return parts.length > 0 ? andList(parts) : null;
 }
 
+function formatRouteBudget(budget, used, division) {
+  const usedText = formatUsedList(used, division);
+  return usedText ? `${budget.name} · ${usedText}` : budget.name;
+}
+
 function summarizeMovedUse(effectCovers, division) {
   if (!effectCovers?.length || !division) return null;
   const totals = new Map();
   for (const entry of effectCovers) {
-    for (const item of entry.used ?? []) {
-      if (item.used > 0) totals.set(item.pool, (totals.get(item.pool) ?? 0) + item.used);
+    for (const route of entry.routes ?? []) {
+      for (const item of route.used ?? []) {
+        if (item.used > 0) totals.set(item.pool, (totals.get(item.pool) ?? 0) + item.used);
+      }
     }
   }
   if (totals.size === 0) return null;
@@ -1819,8 +1825,20 @@ function renderCovers({
   idPrefix = "cov",
 }) {
   const division = effectDivision ?? overview?.division;
-  const budgets = overview?.division?.budgets ?? [];
+  const budgets = division?.budgets ?? [];
   const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? id;
+  const previewDirectOwner = effectDivision
+    ? new Map(
+        (effectDivision.budgets ?? []).flatMap((b) =>
+          (b.covers ?? []).map((src) => [sourceKey(src), b.id]),
+        ),
+      )
+    : null;
+  const otherOwner = (source, fallbackId) => {
+    const ownerId = previewDirectOwner ? (previewDirectOwner.get(sourceKey(source)) ?? null) : (fallbackId ?? null);
+    return ownerId && ownerId !== selfId ? budgetName(ownerId) : null;
+  };
+
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);
   const has = (source) => value.some((item) => sameSource(item, source));
@@ -1835,13 +1853,21 @@ function renderCovers({
 
   const describeRow = ({ source, ticked, inherited = false, staticOther = null, wsTicked = false, sub = false, isWorkspace = false }) => {
     const change = changesByKey?.get(sourceKey(source)) ?? null;
-    if (change) {
-      const usedText = formatUsedList(change.used, division);
+    const routes = change?.routes ?? [];
+    if (routes.length > 0) {
       if (ticked || inherited) {
-        if (change.from && change.from.id !== "unassigned") {
+        if (routes.length > 1) {
           return {
             moves: true,
-            note: usedText ? `Moves from ${change.from.name} · ${usedText}` : `Moves from ${change.from.name}`,
+            note: `Moves from ${routes.map((r) => formatRouteBudget(r.from, r.used, division)).join(", ")}`,
+          };
+        }
+        const only = routes[0];
+        const usedText = formatUsedList(only.used, division);
+        if (only.from.id !== "unassigned") {
+          return {
+            moves: true,
+            note: usedText ? `Moves from ${only.from.name} · ${usedText}` : `Moves from ${only.from.name}`,
           };
         }
         if (isWorkspace && ticked) {
@@ -1849,10 +1875,9 @@ function renderCovers({
         }
         return { moves: false, note: usedText ? `Moves ${usedText}` : null };
       }
-      const dest = change.to ? change.to.name : "project or environment";
       return {
         moves: true,
-        note: usedText ? `Moves to ${dest} · ${usedText}` : `Moves to ${dest}`,
+        note: `Moves to ${routes.map((r) => formatRouteBudget(r.to, r.used, division)).join(", ")}`,
       };
     }
 
@@ -1900,14 +1925,14 @@ function renderCovers({
   for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
-    const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
+    const wsOther = otherOwner(wsSource, ws["covered-by"]);
     const wsDesc = describeRow({ source: wsSource, ticked: wsTicked, staticOther: wsOther, isWorkspace: true });
     items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsDesc.note, moves: wsDesc.moves }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
-      const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
+      const projOther = otherOwner(projSource, proj["covered-by"]);
       const inherited = wsTicked && !projTicked && !projOther;
       const projDesc = describeRow({ source: projSource, ticked: projTicked, inherited, staticOther: projOther, wsTicked, sub: true });
       items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projDesc.note, moves: projDesc.moves }));
@@ -1919,7 +1944,7 @@ function renderCovers({
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
-      const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
+      const tgOther = otherOwner(tgSource, tg["covered-by"]);
       const tgDesc = describeRow({ source: tgSource, ticked: tgTicked, staticOther: tgOther });
       items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgDesc.note, moves: tgDesc.moves }));
     }
@@ -3200,7 +3225,7 @@ function renderAgentState(ctx, agent, ws, firstRun) {
 }
 
 function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, getEnforcementMode, mutationsDisabled, runAction } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
@@ -3246,13 +3271,22 @@ function renderEnvironments(ctx, firstRun = false) {
                         disabled: mutationsDisabled(),
                         "data-focus": `ws-hold-${ws.id}`,
                         "aria-label": ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
-                        onclick: () =>
-                          void runAction({
-                            key: `ws-hold-${ws.id}`,
+                        onclick: () => {
+                          state.envError = null;
+                          void startPress({
+                            scopeKey: `ws-hold-${ws.id}`,
                             action: "workspace.hold",
-                            payload: { workspace: ws.id, held: !ws.held },
+                            payload: { revision: state.overview.division.revision, workspace: ws.id, held: !ws.held },
+                            label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                          }),
+                            onRefused: (refused) => {
+                              state.envError = { workspaceId: ws.id, message: refused.message };
+                            },
+                            onLocalError: (message) => {
+                              state.envError = { workspaceId: ws.id, message };
+                            },
+                          });
+                        },
                       },
                       ws.held ? "Only measure" : "Hold to budgets",
                     ),
@@ -3264,17 +3298,27 @@ function renderEnvironments(ctx, firstRun = false) {
                         disabled: mutationsDisabled(),
                         "data-focus": `ws-rm-${ws.id}`,
                         "aria-label": `Remove ${ws.name}`,
-                        onclick: () =>
-                          void runAction({
-                            key: `ws-rm-${ws.id}`,
+                        onclick: () => {
+                          state.envError = null;
+                          void startPress({
+                            scopeKey: `ws-rm-${ws.id}`,
                             action: "workspace.remove",
-                            payload: { workspace: ws.id },
+                            payload: { revision: state.overview.division.revision, workspace: ws.id },
+                            label: `${ws.name} removed`,
                             summary: `${ws.name} removed`,
-                          }),
+                            onRefused: (refused) => {
+                              state.envError = { workspaceId: ws.id, message: refused.message };
+                            },
+                            onLocalError: (message) => {
+                              state.envError = { workspaceId: ws.id, message };
+                            },
+                          });
+                        },
                       },
                       "Remove",
                     ),
                   ),
+                  state.envError?.workspaceId === ws.id ? h("p", { class: "b-error", role: "alert" }, state.envError.message) : null,
                 ),
               );
             }),
@@ -4230,7 +4274,7 @@ function renderAddBudget(ctx) {
         overview,
         value: form.covers,
         effectCovers: form.effect?.covers ?? null,
-        effectDivision: displayDivision,
+        effectDivision: form.effect?.division ?? null,
         selfId: form.effect?.budget ?? null,
         onChange: (next) => {
           form.covers = next;
@@ -4360,7 +4404,7 @@ function renderEditBudget(ctx, budget) {
         overview,
         value: editing.covers,
         effectCovers: editing.effect?.covers ?? null,
-        effectDivision: displayDivision,
+        effectDivision: editing.effect?.division ?? null,
         onChange: (next) => {
           editing.covers = next;
           scheduleEditPreview(true);
@@ -4403,7 +4447,7 @@ function renderEditBudget(ctx, budget) {
           void startPress({
             scopeKey: `rm-budget-${budget.id}`,
             action: "budget.remove",
-            payload: { revision: state.overview.division.revision, budget: budget.id },
+            payload: { revision: editing.effect?.division?.revision ?? state.overview.division.revision, budget: budget.id },
             label: `Remove ${budget.name}`,
             summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
             onOk: () => {
@@ -5961,8 +6005,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     1280;
 
   const state = {
-    overview: broamStore.overview,
-    loading: broamStore.overview === null,
+    overview: null,
+    loading: true,
+    callerVerified: false,
     transport: null,
     narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
@@ -5970,6 +6015,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     draft: null,
     openedBudgetId: null,
     detailError: null,
+    envError: null,
     editForm: null,
     addForm: null,
     capEdit: null,
@@ -6010,16 +6056,17 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  const getPresses = () => broamStore.getPresses(host, signal);
-  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host, signal);
-  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host, signal);
-  const getUndos = () => broamStore.getUndos(host, signal);
+  const getPresses = () => (state.callerVerified ? broamStore.getPresses(host, signal) : []);
+  const getPress = (scopeKey) => (state.callerVerified ? broamStore.getPress(scopeKey, host, signal) : null);
+  const hasOpenPress = (scopeKey) => (state.callerVerified ? broamStore.hasOpenPress(scopeKey, host, signal) : false);
+  const getUndos = () => (state.callerVerified ? broamStore.getUndos(host, signal) : []);
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
 
   /** Single mutation guard: decides whether a new change may be sent now from what the last overview established. */
   const canSendChange = () =>
+    state.callerVerified &&
     !state.loading &&
     Boolean(state.overview) &&
     !state.transport &&
@@ -6077,8 +6124,12 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
+      state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
+      if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
+        state.envError = null;
+      }
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
@@ -6404,7 +6455,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   async function retryPress(scopeKey) {
     // Retrying an already-open press record is the one exception to the reachability guard,
     // because retrying the immutable record is how its outcome is discovered.
-    if (getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
+    if (!state.callerVerified || getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
     return broamStore.retryPress(scopeKey, host, {
@@ -6458,6 +6509,11 @@ function mountBudgetPage({ element, host, signal, features = null }) {
               }
             } else if (press.scopeKey.startsWith("lends-")) {
               state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
+            } else if (press.scopeKey.startsWith("ws-hold-") || press.scopeKey.startsWith("ws-rm-")) {
+              const workspaceId = press.scopeKey.startsWith("ws-hold-")
+                ? press.scopeKey.slice("ws-hold-".length)
+                : press.scopeKey.slice("ws-rm-".length);
+              state.envError = { workspaceId, message: refused.message };
             } else {
               showNotice({ text: refused.message, isError: true, renderNow: false });
             }
@@ -6468,7 +6524,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function dismissPress(scopeKey) {
-    if (!broamStore.dismissPress(scopeKey, host, signal)) return;
+    if (!state.callerVerified || !broamStore.dismissPress(scopeKey, host, signal)) return;
     setPendingFocus("add-budget-btn", "retry-overview-btn");
     render();
     void loadOverview({ silent: true });
@@ -6749,7 +6805,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "press-settled" && detail?.press) {
-      settlePressOutcome(detail);
+      if (state.callerVerified || detail.kind === "unauthenticated") settlePressOutcome(detail);
       return;
     }
     if (reason === "session") {
@@ -6760,9 +6816,11 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
+      state.callerVerified = false;
       state.overview = null;
       state.draft = null;
       state.detailError = null;
+      state.envError = null;
       state.addForm = null;
       state.editForm = null;
       state.capEdit = null;
@@ -6771,7 +6829,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.undoExpanded = false;
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
-      if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
+      if (state.callerVerified && broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
     }
   });

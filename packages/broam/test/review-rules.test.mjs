@@ -550,17 +550,13 @@ test("Rule H: Covers never guesses before preview and displays Broam's resolved 
       if (!hasStore) {
         covers.push({
           source: { kind: "project", workspace: "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11", project: "project-store" },
-          from: { id: "storefront", name: "Storefront" },
-          to: { id: "billing", name: "Billing" },
-          used: [{ pool: "claude/7d", used: 8.4 }],
+          routes: [{ from: { id: "storefront", name: "Storefront" }, to: { id: "billing", name: "Billing" }, used: [{ pool: "claude/7d", used: 8.4 }] }],
         });
       }
       if (hasBilling) {
         covers.push({
           source: { kind: "project", workspace: "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11", project: "project-billing" },
-          from: { id: "billing", name: "Billing" },
-          to: { id: "storefront", name: "Storefront" },
-          used: [{ pool: "claude/7d", used: 10.5 }],
+          routes: [{ from: { id: "billing", name: "Billing" }, to: { id: "storefront", name: "Storefront" }, used: [{ pool: "claude/7d", used: 10.5 }] }],
         });
       }
       return {
@@ -1400,9 +1396,12 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   await waitTick(30);
 
   const p2 = kiroshi.mountPage();
-  assert.match(p2.root.textContent, /Storefront/, "cached figures stay immediately across leaving and returning");
-  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), true, "10-minute Undo must survive leaving during cancelled overview");
+  // Until the first overview after opening confirms the caller, show loading state with no cached figures or Undo.
+  assert.doesNotMatch(p2.root.textContent, /Storefront/, "cached figures stay hidden until first overview confirms caller");
+  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), false, "Undo stays hidden until first overview confirms caller");
   await waitTick(40);
+  assert.match(p2.root.textContent, /Storefront/, "figures render once overview confirms the same caller");
+  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), true, "10-minute Undo reappears once overview confirms the same caller");
 
   // 2. Leaving DURING an unanswered save -> nothing auto-sends on page OR thread-field mount; Try again sends the exact same record once!
   const holdCallsBefore = seen.filter((c) => c.action === "workspace.hold").length;
@@ -1540,12 +1539,18 @@ test("Division revision: saves send the preview's revision (never a newer overvi
         const afterKeys = new Set(payload.covers.map((c) => JSON.stringify(c)));
         for (const prev of b.covers) {
           if (!afterKeys.has(JSON.stringify(prev))) {
-            covers.push({ source: prev, from: { id: b.id, name: b.name }, to: { id: "unassigned", name: "Unassigned" }, used: [{ pool: "claude/7d", used: 2.1 }] });
+            covers.push({
+              source: prev,
+              routes: [{ from: { id: b.id, name: b.name }, to: { id: "unassigned", name: "Unassigned" }, used: [{ pool: "claude/7d", used: 2.1 }] }],
+            });
           }
         }
         for (const added of payload.covers) {
           if (!beforeKeys.has(JSON.stringify(added))) {
-            covers.push({ source: added, from: { id: "unassigned", name: "Unassigned" }, to: { id: b.id, name: payload.name }, used: [] });
+            covers.push({
+              source: added,
+              routes: [{ from: { id: "unassigned", name: "Unassigned" }, to: { id: b.id, name: payload.name }, used: [] }],
+            });
           }
         }
         b.name = payload.name;
@@ -1807,4 +1812,166 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
   assert.equal(Boolean(envBob.root.querySelector('[data-focus="toast-undo"]')), false, "Alice's Undo must be dropped on caller change");
   assert.match(envBob.root.textContent, /Bob Workspace Budget/, "Bob's overview must render cleanly after caller switch");
   assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "overview").length, 0, "no mutation sent for Bob on mount");
+});
+
+test("Session and preview guards: remount hides cached figures/presses/Undo until first overview confirms caller, delayed unauthenticated from old session is dropped, and Covers uses preview ownership + multi-route formatting + env revision", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  const anaOverview = makeOverview({ caller: "caller-ana-round1" });
+  anaOverview.division.revision = 4;
+  const bobOverview = makeOverview({ caller: "caller-bob-round1" });
+  bobOverview.division.revision = 4;
+  bobOverview.division.budgets.find((b) => b.id === "storefront").name = "Bob Storefront";
+
+  let activeCaller = "ana";
+  let holdOverview = false;
+  let releaseOverview = null;
+  let holdNextPress = false;
+  let rejectHeldPress = null;
+  let failHoldCount = 2;
+  const seen = [];
+
+  const handler = async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload), caller: activeCaller });
+    if (action === "overview") {
+      if (holdOverview) {
+        holdOverview = false;
+        await new Promise((resolve) => {
+          releaseOverview = resolve;
+        });
+      }
+      return { result: { result: structuredClone(activeCaller === "ana" ? anaOverview : bobOverview) } };
+    }
+    if (action === "lending.save") {
+      if (holdNextPress) {
+        holdNextPress = false;
+        return await new Promise((resolve) => {
+          rejectHeldPress = () => resolve({ error: { code: "unauthenticated", message: "Signed out." } });
+        });
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "workspace.hold") {
+      if (failHoldCount > 0) {
+        failHoldCount -= 1;
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+    }
+    if (action === "workspace.remove") {
+      return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+    }
+    if (action === "budget.preview") {
+      const next = structuredClone(bobOverview.division);
+      // Another session gave project-deps to Billing BEFORE overview refreshed; preview reflects that!
+      const billing = next.budgets.find((b) => b.id === "billing");
+      billing.covers = [...billing.covers, { kind: "project", workspace: WS, project: "project-deps" }];
+      const sf = next.budgets.find((b) => b.id === "storefront");
+      sf.covers = structuredClone(payload.covers);
+      const hasSearch = payload.covers.some((s) => s.kind === "thread-group" && s["thread-group"] === "g-search");
+      const covers = [];
+      if (hasSearch) {
+        covers.push({
+          source: { kind: "thread-group", "thread-group": "g-search" },
+          routes: [
+            { from: { id: "billing", name: "Billing" }, to: { id: "storefront", name: "Bob Storefront" }, used: [{ pool: "claude/7d", used: 3 }] },
+            { from: { id: "unassigned", name: "Unassigned" }, to: { id: "storefront", name: "Bob Storefront" }, used: [{ pool: "claude/7d", used: 2 }] },
+          ],
+        });
+      } else {
+        covers.push({
+          source: { kind: "thread-group", "thread-group": "g-search" },
+          routes: [
+            { from: { id: "storefront", name: "Bob Storefront" }, to: { id: "billing", name: "Billing" }, used: [{ pool: "claude/7d", used: 3 }] },
+            { from: { id: "storefront", name: "Bob Storefront" }, to: { id: "storefront", name: "Storefront" }, used: [{ pool: "claude/7d", used: 2 }] },
+          ],
+        });
+      }
+      return {
+        result: {
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+        },
+      };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  };
+
+  const sharedSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+
+  // 1. Alice leaves an unanswered workspace.hold open AND has an Undo, then closes the page.
+  const envAna = createPageEnv(handler, { settings: sharedSettings });
+  t.after(() => envAna.cleanup());
+  await waitTick(40);
+  envAna.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(10);
+  envAna.root.querySelector('[data-focus="lends-billing"]').click();
+  await waitTick(40);
+  envAna.root.querySelector(`[data-focus="ws-hold-${WS}"]`).click();
+  await waitTick(60);
+  const holdSent = seen.filter((c) => c.action === "workspace.hold");
+  assert.equal(holdSent[0].payload.revision, 4, "workspace.hold must send division revision");
+  assert.ok(envAna.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`));
+  envAna.cleanup();
+
+  // 2. Reproduction (Ruling 5): Bob opens the page with the first overview held open -> NO cached figures, NO Try again, NO Undo!
+  activeCaller = "bob";
+  holdOverview = true;
+  const envBob = createPageEnv(handler, { settings: sharedSettings });
+  t.after(() => envBob.cleanup());
+  await waitTick(30);
+  assert.equal(Boolean(releaseOverview), true, "first overview should still be held open");
+  assert.doesNotMatch(envBob.root.textContent, /Storefront/, "must show no cached figures before caller is verified");
+  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`)), false, "must show no Try again before caller is verified");
+  assert.equal(Boolean(envBob.root.querySelector('[data-focus="toast-undo"]')), false, "must show no Undo before caller is verified");
+
+  // Release Bob's overview -> Alice's state is dropped and Bob's page renders cleanly.
+  releaseOverview();
+  releaseOverview = null;
+  await waitTick(50);
+  assert.match(envBob.root.textContent, /Bob Storefront/);
+  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`)), false);
+
+  // 3. Reproduction (Ruling 6): hold a press in Bob's session, switch caller to Alice via overview refresh, then reject Bob's old press with unauthenticated -> Alice's page stays enabled!
+  envBob.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(10);
+  holdNextPress = true;
+  envBob.root.querySelector('[data-focus="lends-billing"]').click();
+  await waitTick(30);
+  assert.equal(Boolean(rejectHeldPress), true, "old press must be in flight");
+
+  activeCaller = "ana";
+  envBob.setVisibility("visible");
+  await waitTick(50);
+  assert.equal(envBob.root.querySelector('[data-focus="add-budget-btn"]').disabled, false, "new caller page is enabled before old error settles");
+
+  rejectHeldPress();
+  rejectHeldPress = null;
+  await waitTick(50);
+  assert.equal(envBob.root.querySelector('[data-focus="add-budget-btn"]').disabled, false, "delayed unauthenticated error from old session must NOT disable new caller's page");
+  assert.doesNotMatch(envBob.root.textContent, /Sign in/i, "delayed unauthenticated error from old session must NOT show sign-in banner");
+
+  // 4. Reproduction (Ruling 7 & 8): Covers reads effective ownership from preview division (not stale overview) and renders multi-route thread-group moves!
+  envBob.root.querySelector('[data-focus="twist-storefront"]').click();
+  await waitTick(10);
+  envBob.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  // Tick build-box environment; preview division says Billing owns project-deps (even though old overview said project-deps was uncovered).
+  envBob.root.querySelector(`[data-focus="edit-storefront-chk-ws:${WS}"]`).click();
+  await waitTick(50);
+  const depsChk = envBob.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`);
+  assert.equal(depsChk.checked, false, "project owned by Billing in preview division must NOT appear checked as inherited");
+  assert.equal(depsChk.disabled, false, "project owned by Billing in preview division must NOT appear disabled as inherited");
+  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Stays in Billing/);
+  // Unticked multi-route thread group renders each resolved route cleanly.
+  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves to Billing · 3% of Claude, Storefront · 2% of Claude/);
+  // Ticking that thread group renders each origin route cleanly.
+  envBob.root.querySelector('[data-focus="edit-storefront-chk-tg:g-search"]').click();
+  await waitTick(50);
+  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves from Billing · 3% of Claude, Unassigned · 2% of Claude/);
+
+  // 5. Environment Remove sends revision and displays refusal inline where pressed.
+  envBob.root.querySelector(`[data-focus="ws-rm-${WS}"]`).click();
+  await waitTick(50);
+  const rmCall = seen.find((c) => c.action === "workspace.remove");
+  assert.equal(rmCall?.payload.revision, 4, "workspace.remove must send division revision");
+  assert.match(envBob.root.querySelector(`#env-${WS}`).textContent, /The division of the week changed since you saw it\./);
 });

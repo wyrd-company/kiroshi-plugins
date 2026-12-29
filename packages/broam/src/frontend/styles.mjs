@@ -201,7 +201,7 @@ input, select, textarea { font: inherit; color: inherit; }
 
 /* The week as one bar */
 .d-wrap { margin-block-end: 43px; }
-.d-wrap:has(> .d-says) { margin-block-end: 2px; }
+.d-wrap:has(> .d-says) { margin-block-end: 14px; }
 .d-wrap:has(+ .b-place) { margin-block-end: 14px; }
 .d-wrap > header { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; min-block-size: 30px; margin-block-end: 9px; }
 .d-where { display: inline-flex; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--foreground, #18181b) 6%, transparent); }

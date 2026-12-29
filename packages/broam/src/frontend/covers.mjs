@@ -1,6 +1,7 @@
 // Approved Covers checklist: environments with nested projects, and thread groups.
-// Never guesses where any ticked or unticked item goes: shows Broam's previewed cover changes
-// (`from`, `to`, and moved `used`) directly, and falls back only to static overview ownership.
+// Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
+// (`routes`: `{ from, to, used }[]`) and effective ownership from the same preview division,
+// falling back to overview ownership only when no preview is present.
 import { createIcon } from "./dom.mjs";
 import { andList, pct, poolNameById, round1, sameSource, sourceKey } from "./format.mjs";
 
@@ -12,12 +13,19 @@ function formatUsedList(used, division) {
   return parts.length > 0 ? andList(parts) : null;
 }
 
+function formatRouteBudget(budget, used, division) {
+  const usedText = formatUsedList(used, division);
+  return usedText ? `${budget.name} · ${usedText}` : budget.name;
+}
+
 function summarizeMovedUse(effectCovers, division) {
   if (!effectCovers?.length || !division) return null;
   const totals = new Map();
   for (const entry of effectCovers) {
-    for (const item of entry.used ?? []) {
-      if (item.used > 0) totals.set(item.pool, (totals.get(item.pool) ?? 0) + item.used);
+    for (const route of entry.routes ?? []) {
+      for (const item of route.used ?? []) {
+        if (item.used > 0) totals.set(item.pool, (totals.get(item.pool) ?? 0) + item.used);
+      }
     }
   }
   if (totals.size === 0) return null;
@@ -46,8 +54,20 @@ export function renderCovers({
   idPrefix = "cov",
 }) {
   const division = effectDivision ?? overview?.division;
-  const budgets = overview?.division?.budgets ?? [];
+  const budgets = division?.budgets ?? [];
   const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? id;
+  const previewDirectOwner = effectDivision
+    ? new Map(
+        (effectDivision.budgets ?? []).flatMap((b) =>
+          (b.covers ?? []).map((src) => [sourceKey(src), b.id]),
+        ),
+      )
+    : null;
+  const otherOwner = (source, fallbackId) => {
+    const ownerId = previewDirectOwner ? (previewDirectOwner.get(sourceKey(source)) ?? null) : (fallbackId ?? null);
+    return ownerId && ownerId !== selfId ? budgetName(ownerId) : null;
+  };
+
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);
   const has = (source) => value.some((item) => sameSource(item, source));
@@ -62,13 +82,21 @@ export function renderCovers({
 
   const describeRow = ({ source, ticked, inherited = false, staticOther = null, wsTicked = false, sub = false, isWorkspace = false }) => {
     const change = changesByKey?.get(sourceKey(source)) ?? null;
-    if (change) {
-      const usedText = formatUsedList(change.used, division);
+    const routes = change?.routes ?? [];
+    if (routes.length > 0) {
       if (ticked || inherited) {
-        if (change.from && change.from.id !== "unassigned") {
+        if (routes.length > 1) {
           return {
             moves: true,
-            note: usedText ? `Moves from ${change.from.name} · ${usedText}` : `Moves from ${change.from.name}`,
+            note: `Moves from ${routes.map((r) => formatRouteBudget(r.from, r.used, division)).join(", ")}`,
+          };
+        }
+        const only = routes[0];
+        const usedText = formatUsedList(only.used, division);
+        if (only.from.id !== "unassigned") {
+          return {
+            moves: true,
+            note: usedText ? `Moves from ${only.from.name} · ${usedText}` : `Moves from ${only.from.name}`,
           };
         }
         if (isWorkspace && ticked) {
@@ -76,10 +104,9 @@ export function renderCovers({
         }
         return { moves: false, note: usedText ? `Moves ${usedText}` : null };
       }
-      const dest = change.to ? change.to.name : "project or environment";
       return {
         moves: true,
-        note: usedText ? `Moves to ${dest} · ${usedText}` : `Moves to ${dest}`,
+        note: `Moves to ${routes.map((r) => formatRouteBudget(r.to, r.used, division)).join(", ")}`,
       };
     }
 
@@ -127,14 +154,14 @@ export function renderCovers({
   for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
-    const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
+    const wsOther = otherOwner(wsSource, ws["covered-by"]);
     const wsDesc = describeRow({ source: wsSource, ticked: wsTicked, staticOther: wsOther, isWorkspace: true });
     items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsDesc.note, moves: wsDesc.moves }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
-      const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
+      const projOther = otherOwner(projSource, proj["covered-by"]);
       const inherited = wsTicked && !projTicked && !projOther;
       const projDesc = describeRow({ source: projSource, ticked: projTicked, inherited, staticOther: projOther, wsTicked, sub: true });
       items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projDesc.note, moves: projDesc.moves }));
@@ -146,7 +173,7 @@ export function renderCovers({
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
-      const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
+      const tgOther = otherOwner(tgSource, tg["covered-by"]);
       const tgDesc = describeRow({ source: tgSource, ticked: tgTicked, staticOther: tgOther });
       items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgDesc.note, moves: tgDesc.moves }));
     }

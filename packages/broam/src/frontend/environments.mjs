@@ -27,7 +27,7 @@ function renderAgentState(ctx, agent, ws, firstRun) {
 }
 
 export function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, getEnforcementMode, mutationsDisabled, runAction } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
@@ -73,13 +73,22 @@ export function renderEnvironments(ctx, firstRun = false) {
                         disabled: mutationsDisabled(),
                         "data-focus": `ws-hold-${ws.id}`,
                         "aria-label": ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
-                        onclick: () =>
-                          void runAction({
-                            key: `ws-hold-${ws.id}`,
+                        onclick: () => {
+                          state.envError = null;
+                          void startPress({
+                            scopeKey: `ws-hold-${ws.id}`,
                             action: "workspace.hold",
-                            payload: { workspace: ws.id, held: !ws.held },
+                            payload: { revision: state.overview.division.revision, workspace: ws.id, held: !ws.held },
+                            label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                          }),
+                            onRefused: (refused) => {
+                              state.envError = { workspaceId: ws.id, message: refused.message };
+                            },
+                            onLocalError: (message) => {
+                              state.envError = { workspaceId: ws.id, message };
+                            },
+                          });
+                        },
                       },
                       ws.held ? "Only measure" : "Hold to budgets",
                     ),
@@ -91,17 +100,27 @@ export function renderEnvironments(ctx, firstRun = false) {
                         disabled: mutationsDisabled(),
                         "data-focus": `ws-rm-${ws.id}`,
                         "aria-label": `Remove ${ws.name}`,
-                        onclick: () =>
-                          void runAction({
-                            key: `ws-rm-${ws.id}`,
+                        onclick: () => {
+                          state.envError = null;
+                          void startPress({
+                            scopeKey: `ws-rm-${ws.id}`,
                             action: "workspace.remove",
-                            payload: { workspace: ws.id },
+                            payload: { revision: state.overview.division.revision, workspace: ws.id },
+                            label: `${ws.name} removed`,
                             summary: `${ws.name} removed`,
-                          }),
+                            onRefused: (refused) => {
+                              state.envError = { workspaceId: ws.id, message: refused.message };
+                            },
+                            onLocalError: (message) => {
+                              state.envError = { workspaceId: ws.id, message };
+                            },
+                          });
+                        },
                       },
                       "Remove",
                     ),
                   ),
+                  state.envError?.workspaceId === ws.id ? h("p", { class: "b-error", role: "alert" }, state.envError.message) : null,
                 ),
               );
             }),

@@ -76,39 +76,33 @@ export async function callBroam(host, action, payload, { signal, viewSignal } = 
   if (typeof host?.callOperation !== "function") {
     return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
   }
+  const finish = (outcome) => {
+    if (isCancelled() || outcome.kind === "cancelled") {
+      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
+    }
+    if (outcome.kind !== "unauthenticated") broamStore.syncSession(host, guardSignal);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
+    if (outcome.kind === "unauthenticated") {
+      broamStore.endSession();
+    }
+    return { ...outcome, sessionId: requestSessionId };
+  };
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
       target: { kind: "controller" },
       input,
       ...(signal ? { signal } : {}),
     });
-    if (isCancelled()) {
-      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
-    }
-    broamStore.syncSession(host, guardSignal);
-    if (broamStore.sessionId !== requestSessionId) {
-      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
-    }
     const body = reply?.result;
     if (body && typeof body === "object") {
-      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result, sessionId: requestSessionId };
-      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused, sessionId: requestSessionId };
+      if (Object.hasOwn(body, "result")) return finish({ ok: true, result: body.result });
+      if (Object.hasOwn(body, "refused")) return finish({ ok: false, kind: "refused", refused: body.refused });
     }
-    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response.", sessionId: requestSessionId };
+    return finish({ ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response." });
   } catch (error) {
-    const classified = classifyTransportError(error);
-    if (isCancelled() || classified.kind === "cancelled") {
-      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
-    }
-    if (classified.kind === "unauthenticated") {
-      if (broamStore.sessionId === requestSessionId) broamStore.endSession();
-      return { ...classified, sessionId: requestSessionId };
-    }
-    broamStore.syncSession(host, guardSignal);
-    if (broamStore.sessionId !== requestSessionId) {
-      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
-    }
-    return { ...classified, sessionId: requestSessionId };
+    return finish(classifyTransportError(error));
   }
 }
 
@@ -412,6 +406,10 @@ export const broamStore = {
       },
     });
 
+    if (answer.kind === "session_changed") {
+      return { ok: false, kind: "session_changed", press };
+    }
+
     if (answer.kind === "unauthenticated") {
       const settled = { ...answer, changeId: press.id, press };
       onSettled?.(settled);
@@ -419,7 +417,7 @@ export const broamStore = {
       return settled;
     }
 
-    if (press.sessionId !== this.sessionId || answer.kind === "session_changed") {
+    if (press.sessionId !== this.sessionId) {
       return { ok: false, kind: "session_changed", press };
     }
 

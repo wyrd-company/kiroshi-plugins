@@ -36,8 +36,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     1280;
 
   const state = {
-    overview: broamStore.overview,
-    loading: broamStore.overview === null,
+    overview: null,
+    loading: true,
+    callerVerified: false,
     transport: null,
     narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
@@ -45,6 +46,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     draft: null,
     openedBudgetId: null,
     detailError: null,
+    envError: null,
     editForm: null,
     addForm: null,
     capEdit: null,
@@ -85,16 +87,17 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  const getPresses = () => broamStore.getPresses(host, signal);
-  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host, signal);
-  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host, signal);
-  const getUndos = () => broamStore.getUndos(host, signal);
+  const getPresses = () => (state.callerVerified ? broamStore.getPresses(host, signal) : []);
+  const getPress = (scopeKey) => (state.callerVerified ? broamStore.getPress(scopeKey, host, signal) : null);
+  const hasOpenPress = (scopeKey) => (state.callerVerified ? broamStore.hasOpenPress(scopeKey, host, signal) : false);
+  const getUndos = () => (state.callerVerified ? broamStore.getUndos(host, signal) : []);
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
 
   /** Single mutation guard: decides whether a new change may be sent now from what the last overview established. */
   const canSendChange = () =>
+    state.callerVerified &&
     !state.loading &&
     Boolean(state.overview) &&
     !state.transport &&
@@ -152,8 +155,12 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
+      state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
+      if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
+        state.envError = null;
+      }
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
@@ -479,7 +486,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   async function retryPress(scopeKey) {
     // Retrying an already-open press record is the one exception to the reachability guard,
     // because retrying the immutable record is how its outcome is discovered.
-    if (getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
+    if (!state.callerVerified || getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
     return broamStore.retryPress(scopeKey, host, {
@@ -533,6 +540,11 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
               }
             } else if (press.scopeKey.startsWith("lends-")) {
               state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
+            } else if (press.scopeKey.startsWith("ws-hold-") || press.scopeKey.startsWith("ws-rm-")) {
+              const workspaceId = press.scopeKey.startsWith("ws-hold-")
+                ? press.scopeKey.slice("ws-hold-".length)
+                : press.scopeKey.slice("ws-rm-".length);
+              state.envError = { workspaceId, message: refused.message };
             } else {
               showNotice({ text: refused.message, isError: true, renderNow: false });
             }
@@ -543,7 +555,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function dismissPress(scopeKey) {
-    if (!broamStore.dismissPress(scopeKey, host, signal)) return;
+    if (!state.callerVerified || !broamStore.dismissPress(scopeKey, host, signal)) return;
     setPendingFocus("add-budget-btn", "retry-overview-btn");
     render();
     void loadOverview({ silent: true });
@@ -824,7 +836,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "press-settled" && detail?.press) {
-      settlePressOutcome(detail);
+      if (state.callerVerified || detail.kind === "unauthenticated") settlePressOutcome(detail);
       return;
     }
     if (reason === "session") {
@@ -835,9 +847,11 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
+      state.callerVerified = false;
       state.overview = null;
       state.draft = null;
       state.detailError = null;
+      state.envError = null;
       state.addForm = null;
       state.editForm = null;
       state.capEdit = null;
@@ -846,7 +860,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.undoExpanded = false;
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
-      if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
+      if (state.callerVerified && broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
     }
   });

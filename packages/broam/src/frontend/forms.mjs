@@ -928,7 +928,7 @@ export function renderAddBudget(ctx) {
         overview,
         value: form.covers,
         effectCovers: form.effect?.covers ?? null,
-        effectDivision: displayDivision,
+        effectDivision: form.effect?.division ?? null,
         selfId: form.effect?.budget ?? null,
         onChange: (next) => {
           form.covers = next;
@@ -1058,7 +1058,7 @@ export function renderEditBudget(ctx, budget) {
         overview,
         value: editing.covers,
         effectCovers: editing.effect?.covers ?? null,
-        effectDivision: displayDivision,
+        effectDivision: editing.effect?.division ?? null,
         onChange: (next) => {
           editing.covers = next;
           scheduleEditPreview(true);
@@ -1101,7 +1101,7 @@ export function renderEditBudget(ctx, budget) {
           void startPress({
             scopeKey: `rm-budget-${budget.id}`,
             action: "budget.remove",
-            payload: { revision: state.overview.division.revision, budget: budget.id },
+            payload: { revision: editing.effect?.division?.revision ?? state.overview.division.revision, budget: budget.id },
             label: `Remove ${budget.name}`,
             summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
             onOk: () => {

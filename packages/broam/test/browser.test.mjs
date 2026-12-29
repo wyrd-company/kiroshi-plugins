@@ -835,9 +835,7 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
         if (!hasStore && b.covers.some((s) => s.kind === "project" && s.project === "project-store")) {
           covers.push({
             source: { kind: "project", workspace: WS, project: "project-store" },
-            from: { id: "storefront", name: "Storefront" },
-            to: { id: "billing", name: "Billing" },
-            used: [{ pool: "claude/7d", used: 8.4 }],
+            routes: [{ from: { id: "storefront", name: "Storefront" }, to: { id: "billing", name: "Billing" }, used: [{ pool: "claude/7d", used: 8.4 }] }],
           });
         }
         b.name = payload.name;
@@ -902,6 +900,23 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 2);
   assert.equal(recorded.filter((r) => r.action === "budget.edit")[1].payload.revision, 5);
+
+  // Verify .d-wrap:has(> .d-says) keeps comfortable vertical gap above the table below.
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") !== null');
+  await page.evaluate(`
+    const i = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    i.value = "18";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  `);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".d-wrap > .d-says") !== null');
+  const gapPx = await page.evaluate(`(() => {
+    const r = window.__broamTest.getRoot();
+    const says = r.querySelector(".d-wrap > .d-says").getBoundingClientRect();
+    const tbl = r.querySelector(".b-table").getBoundingClientRect();
+    return Math.round(tbl.top - says.bottom);
+  })()`);
+  assert.ok(gapPx >= 12, `expected >= 12px gap between .d-says and table, got ${gapPx}px`);
 
   // Caller switches to Bob without Kiroshi sign-out signal -> Undo from Alice disappears!
   activeCaller = "caller-bob-chromium-2";
