@@ -3,10 +3,10 @@ import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
 import { MAX_REVISION_SYNC } from "./forms.mjs";
-import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
+import { andList, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, startingShareOf, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
-export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
+export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -30,6 +30,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       poolId,
       text: String(text),
       clear: false,
+      rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
       previewing: false,
@@ -62,15 +63,20 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     return cap.selectedType;
   }
 
-  function buildCapChanges(cap) {
+  function buildCapChanges(cap, overview = cap.rowsOverview ?? state.overview) {
     const workType = resolvedCapWorkType(cap);
     if (!workType) return { ok: false, workType: null, changes: null, parseError: null };
+    const starting = startingShareOf(overview?.division, { kind: "type-cap", "work-type": workType }, cap.poolId);
     if (cap.clear) {
+      if (isUnchangedShare(starting, { clear: true }, cap.poolId)) return { ok: false, workType, changes: null, parseError: null };
       return { ok: true, workType, share: null, changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: null }], parseError: null };
     }
     if (cap.text.trim() === "") return { ok: false, workType, changes: null, parseError: null };
     const parsed = parsePercentInput(cap.text);
     if (!parsed.ok) return { ok: false, workType, changes: null, parseError: parsed.message };
+    if (isUnchangedShare(starting, { share: parsed.value, clear: false }, cap.poolId)) {
+      return { ok: false, workType, changes: null, parseError: null };
+    }
     return {
       ok: true,
       workType,
@@ -86,6 +92,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     capPreviewController?.abort();
     clearCapTimer();
     if (resetSync) cap.syncAttempts = 0;
+    cap.rowsOverview = state.overview;
     cap.rowsRevision = state.overview?.division?.revision ?? null;
     cap.error = null;
     cap.previewError = null;
@@ -187,15 +194,15 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       share === null && !cap.poolId
         ? `${workTypeLabel(workType)}: limit removed`
         : share === null
-          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
-          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
+          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById((cap.rowsOverview ?? state.overview).division, cap.poolId)}`
+          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById((cap.rowsOverview ?? state.overview).division, cap.poolId)}` : ""}`;
     cap.error = null;
     cap.conflictMessage = null;
 
     await startPress({
       scopeKey,
       action: "shares.save",
-      payload: { revision: cap.effect.division.revision, changes },
+      payload: { revision: revisionForPress(cap), changes },
       label,
       summary: label,
       onRefused: (refused) => {

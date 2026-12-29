@@ -139,6 +139,38 @@ export function targetName(division, target) {
   return division.budgets.find((b) => b.id === target.budget)?.name ?? target.budget;
 }
 
+/** Returns the starting share and pool-exception flag for `target` on `poolId` in `division`. */
+export function startingShareOf(division, target, poolId) {
+  if (!division || !target) return { exists: false, share: null, differs: false };
+  if (target.kind === "reserve") {
+    const reserve = division.reserve;
+    if (!reserve) return { exists: false, share: null, differs: false };
+    if (poolId === null) return { exists: true, share: reserve.share, differs: false };
+    const pool = (reserve.pools ?? []).find((p) => p.pool === poolId);
+    return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+  }
+  if (target.kind === "type-cap") {
+    const cap = (division.caps ?? []).find((c) => c["work-type"] === target["work-type"]);
+    if (!cap) return { exists: false, share: null, differs: false };
+    if (poolId === null) return { exists: true, share: cap.share, differs: false };
+    const pool = (cap.pools ?? []).find((p) => p.pool === poolId);
+    return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+  }
+  const budget = (division.budgets ?? []).find((b) => b.id === target.budget);
+  if (!budget) return { exists: false, share: null, differs: false };
+  if (poolId === null) return { exists: true, share: budget.share, differs: false };
+  const pool = (budget.pools ?? []).find((p) => p.pool === poolId);
+  return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+}
+
+/** True when setting `share` (or `clear`) produces no net change against `starting`. */
+export function isUnchangedShare(starting, { share = null, clear = false }, poolId) {
+  if (!starting?.exists) return Boolean(clear);
+  if (clear) return poolId !== null ? !starting.differs : false;
+  if (starting.share === null || share === null) return false;
+  return round1(share) === round1(starting.share);
+}
+
 export function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }

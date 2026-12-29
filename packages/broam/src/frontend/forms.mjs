@@ -37,7 +37,7 @@ export function effectiveEditCovers(form, overview) {
   return [...byKey.values()];
 }
 
-export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
+export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
   let editPreviewController = null;
@@ -68,6 +68,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       product,
       owner,
       shareText: String(shareText ?? ""),
+      initialReserveText: String(state.overview?.division?.reserve?.share ?? 10),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [],
       covers: [...covers],
@@ -97,6 +98,17 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     form.covers = form.covers.filter((src) => validSources.has(sourceKey(src)));
     const validPools = new Set((overview?.division?.pools ?? []).map((p) => p.id));
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
+    if (form.product && !form.owner) {
+      const hasProduct = (overview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+      if (!hasProduct) form.product = null;
+    }
+    if (form.first) {
+      const nextReserve = String(overview?.division?.reserve?.share ?? 10);
+      if (form.reserveText.trim() === form.initialReserveText.trim()) {
+        form.reserveText = nextReserve;
+      }
+      form.initialReserveText = nextReserve;
+    }
     form.rowsOverview = overview;
     form.rowsRevision = overview?.division?.revision ?? null;
   }
@@ -271,7 +283,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     await startPress({
       scopeKey: "budget.add",
       action: "budget.add",
-      payload: { revision: form.effect.division.revision, budget: built.budget },
+      payload: { revision: revisionForPress(form), budget: built.budget },
       label: `Add ${addedName}`,
       summary: `${addedName} added, ${pct(addedShare)}`,
       okFocus: (result) => [`twist-${result.budget}`],
@@ -295,6 +307,19 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     });
   }
 
+  const isEditNameChanged = (form) => form.name.trim() !== form.initialName.trim();
+
+  function hasEditChanges(form, overview) {
+    if (isEditNameChanged(form)) return true;
+    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    if (!budget) return false;
+    const baseKeys = new Set((budget.covers ?? []).map(sourceKey));
+    const nextKeys = new Set(effectiveEditCovers(form, overview).map(sourceKey));
+    if (baseKeys.size !== nextKeys.size) return true;
+    for (const k of baseKeys) if (!nextKeys.has(k)) return true;
+    return false;
+  }
+
   function pruneEditForm(form, overview) {
     const valid = availableSourceKeys(overview);
     for (const k of [...form.addedCovers.keys()]) {
@@ -304,7 +329,10 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       if (!valid.has(k)) form.removedCovers.delete(k);
     }
     const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-    if (budget && !form.nameChanged) form.name = budget.name;
+    if (budget) {
+      if (!isEditNameChanged(form)) form.name = budget.name;
+      form.initialName = budget.name;
+    }
     form.rowsOverview = overview;
     form.rowsRevision = overview?.division?.revision ?? null;
   }
@@ -344,7 +372,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
-      nameChanged: false,
+      initialName: budget.name,
       name: budget.name,
       addedCovers: new Map(),
       removedCovers: new Set(),
@@ -485,6 +513,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     if (!form.name.trim()) return false;
     const covers = effectiveEditCovers(form, baseOverview);
     if (!isEpic && covers.length === 0) return false;
+    if (!hasEditChanges(form, baseOverview)) return false;
     const built = buildEditBudgetPayload(form, baseOverview);
     return form.previewedKey === payloadSignature(built);
   }
@@ -520,7 +549,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     await startPress({
       scopeKey,
       action: "budget.edit",
-      payload: { revision: form.effect.division.revision, budget: budget.id, name: savedName, covers },
+      payload: { revision: revisionForPress(form), budget: budget.id, name: savedName, covers },
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
       okFocus: () => [`edit-btn-${budget.id}`],
@@ -603,6 +632,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     return h(
       "div",
       { class: "d-says" },
+      draft?.conflictMessage ? h("p", { class: "b-error", role: "alert" }, draft.conflictMessage) : null,
       hint ? h("p", { class: "b-dim" }, hint) : null,
       target
         ? h(
@@ -726,6 +756,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
   const badKeys = [];
   if (state.draft) {
     for (const [k, entry] of state.draft.entries.entries()) texts[k] = entry.text;
+    if (state.draft.typing?.text !== undefined) texts[state.draft.typing.key] = state.draft.typing.text;
     for (const k of state.draft.parseErrors.keys()) badKeys.push(k);
     if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
   }
@@ -808,9 +839,10 @@ export function renderAddBudget(ctx) {
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
+  const rowsOverview = form.rowsOverview ?? overview;
   const addPress = getPress("budget.add");
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
-  const baseDivision = overview.division;
+  const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
   const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
@@ -1114,17 +1146,18 @@ export function renderAddBudget(ctx) {
 }
 
 export function renderEditBudget(ctx, budget) {
-  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, render } = ctx;
+  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
+  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
   const currentCovers = effectiveEditCovers(editing, rowsOverview);
-  const editPress = getPress(`budget.edit:${budget.id}`);
-  const removePress = getPress(`rm-budget-${budget.id}`);
+  const editPress = getPress(`budget.edit:${formBudget.id}`);
+  const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
-  const isEpic = Boolean(budget.product || budget.id.includes("/"));
+  const isEpic = Boolean(formBudget.product || formBudget.id.includes("/"));
   const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
@@ -1170,12 +1203,12 @@ export function renderEditBudget(ctx, budget) {
     "form",
     {
       class: "b-detail",
-      "aria-label": `Edit ${budget.name}`,
+      "aria-label": `Edit ${formBudget.name}`,
       novalidate: true,
       onkeydown: (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          closeEditForm(budget.id);
+          closeEditForm(formBudget.id);
         }
       },
       onsubmit: (e) => {
@@ -1202,7 +1235,6 @@ export function renderEditBudget(ctx, budget) {
             "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
             oninput: (e) => {
               editing.name = e.currentTarget.value;
-              editing.nameChanged = true;
               scheduleEditPreview(false);
             },
           }),
@@ -1256,17 +1288,19 @@ export function renderEditBudget(ctx, budget) {
           editing.conflictMessage = null;
           editing.error = null;
           void startPress({
-            scopeKey: `rm-budget-${budget.id}`,
+            scopeKey: `rm-budget-${formBudget.id}`,
             action: "budget.remove",
-            payload: { revision: editing.effect?.division?.revision ?? state.overview.division.revision, budget: budget.id },
-            label: `Remove ${budget.name}`,
-            summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+            payload: { revision: revisionForPress(editing), budget: formBudget.id },
+            label: `Remove ${formBudget.name}`,
+            summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
             onOk: () => {
               state.openedBudgetId = null;
               state.editForm = null;
             },
             onRefused: (refused) => {
               if (state.editForm === editing) {
+                editing.effect = null;
+                editing.previewedKey = null;
                 if (refused.code === "division-changed") {
                   editing.conflictMessage = refused.message;
                   editing.rebasePending = true;

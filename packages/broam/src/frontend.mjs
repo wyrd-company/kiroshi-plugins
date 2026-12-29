@@ -233,6 +233,38 @@ function targetName(division, target) {
   return division.budgets.find((b) => b.id === target.budget)?.name ?? target.budget;
 }
 
+/** Returns the starting share and pool-exception flag for `target` on `poolId` in `division`. */
+function startingShareOf(division, target, poolId) {
+  if (!division || !target) return { exists: false, share: null, differs: false };
+  if (target.kind === "reserve") {
+    const reserve = division.reserve;
+    if (!reserve) return { exists: false, share: null, differs: false };
+    if (poolId === null) return { exists: true, share: reserve.share, differs: false };
+    const pool = (reserve.pools ?? []).find((p) => p.pool === poolId);
+    return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+  }
+  if (target.kind === "type-cap") {
+    const cap = (division.caps ?? []).find((c) => c["work-type"] === target["work-type"]);
+    if (!cap) return { exists: false, share: null, differs: false };
+    if (poolId === null) return { exists: true, share: cap.share, differs: false };
+    const pool = (cap.pools ?? []).find((p) => p.pool === poolId);
+    return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+  }
+  const budget = (division.budgets ?? []).find((b) => b.id === target.budget);
+  if (!budget) return { exists: false, share: null, differs: false };
+  if (poolId === null) return { exists: true, share: budget.share, differs: false };
+  const pool = (budget.pools ?? []).find((p) => p.pool === poolId);
+  return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
+}
+
+/** True when setting `share` (or `clear`) produces no net change against `starting`. */
+function isUnchangedShare(starting, { share = null, clear = false }, poolId) {
+  if (!starting?.exists) return Boolean(clear);
+  if (clear) return poolId !== null ? !starting.differs : false;
+  if (starting.share === null || share === null) return false;
+  return round1(share) === round1(starting.share);
+}
+
 function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }
@@ -3225,7 +3257,7 @@ function renderAgentState(ctx, agent, ws, firstRun) {
 }
 
 function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress, revisionForPress } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
@@ -3276,7 +3308,7 @@ function renderEnvironments(ctx, firstRun = false) {
                           void startPress({
                             scopeKey: `ws-hold-${ws.id}`,
                             action: "workspace.hold",
-                            payload: { revision: state.overview.division.revision, workspace: ws.id, held: !ws.held },
+                            payload: { revision: revisionForPress(), workspace: ws.id, held: !ws.held },
                             label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             onRefused: (refused) => {
@@ -3303,7 +3335,7 @@ function renderEnvironments(ctx, firstRun = false) {
                           void startPress({
                             scopeKey: `ws-rm-${ws.id}`,
                             action: "workspace.remove",
-                            payload: { revision: state.overview.division.revision, workspace: ws.id },
+                            payload: { revision: revisionForPress(), workspace: ws.id },
                             label: `${ws.name} removed`,
                             summary: `${ws.name} removed`,
                             onRefused: (refused) => {
@@ -3383,7 +3415,7 @@ function effectiveEditCovers(form, overview) {
   return [...byKey.values()];
 }
 
-function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
+function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
   let editPreviewController = null;
@@ -3414,6 +3446,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       product,
       owner,
       shareText: String(shareText ?? ""),
+      initialReserveText: String(state.overview?.division?.reserve?.share ?? 10),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [],
       covers: [...covers],
@@ -3443,6 +3476,17 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     form.covers = form.covers.filter((src) => validSources.has(sourceKey(src)));
     const validPools = new Set((overview?.division?.pools ?? []).map((p) => p.id));
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
+    if (form.product && !form.owner) {
+      const hasProduct = (overview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+      if (!hasProduct) form.product = null;
+    }
+    if (form.first) {
+      const nextReserve = String(overview?.division?.reserve?.share ?? 10);
+      if (form.reserveText.trim() === form.initialReserveText.trim()) {
+        form.reserveText = nextReserve;
+      }
+      form.initialReserveText = nextReserve;
+    }
     form.rowsOverview = overview;
     form.rowsRevision = overview?.division?.revision ?? null;
   }
@@ -3617,7 +3661,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     await startPress({
       scopeKey: "budget.add",
       action: "budget.add",
-      payload: { revision: form.effect.division.revision, budget: built.budget },
+      payload: { revision: revisionForPress(form), budget: built.budget },
       label: `Add ${addedName}`,
       summary: `${addedName} added, ${pct(addedShare)}`,
       okFocus: (result) => [`twist-${result.budget}`],
@@ -3641,6 +3685,19 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     });
   }
 
+  const isEditNameChanged = (form) => form.name.trim() !== form.initialName.trim();
+
+  function hasEditChanges(form, overview) {
+    if (isEditNameChanged(form)) return true;
+    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    if (!budget) return false;
+    const baseKeys = new Set((budget.covers ?? []).map(sourceKey));
+    const nextKeys = new Set(effectiveEditCovers(form, overview).map(sourceKey));
+    if (baseKeys.size !== nextKeys.size) return true;
+    for (const k of baseKeys) if (!nextKeys.has(k)) return true;
+    return false;
+  }
+
   function pruneEditForm(form, overview) {
     const valid = availableSourceKeys(overview);
     for (const k of [...form.addedCovers.keys()]) {
@@ -3650,7 +3707,10 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       if (!valid.has(k)) form.removedCovers.delete(k);
     }
     const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-    if (budget && !form.nameChanged) form.name = budget.name;
+    if (budget) {
+      if (!isEditNameChanged(form)) form.name = budget.name;
+      form.initialName = budget.name;
+    }
     form.rowsOverview = overview;
     form.rowsRevision = overview?.division?.revision ?? null;
   }
@@ -3690,7 +3750,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
-      nameChanged: false,
+      initialName: budget.name,
       name: budget.name,
       addedCovers: new Map(),
       removedCovers: new Set(),
@@ -3831,6 +3891,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     if (!form.name.trim()) return false;
     const covers = effectiveEditCovers(form, baseOverview);
     if (!isEpic && covers.length === 0) return false;
+    if (!hasEditChanges(form, baseOverview)) return false;
     const built = buildEditBudgetPayload(form, baseOverview);
     return form.previewedKey === payloadSignature(built);
   }
@@ -3866,7 +3927,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     await startPress({
       scopeKey,
       action: "budget.edit",
-      payload: { revision: form.effect.division.revision, budget: budget.id, name: savedName, covers },
+      payload: { revision: revisionForPress(form), budget: budget.id, name: savedName, covers },
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
       okFocus: () => [`edit-btn-${budget.id}`],
@@ -3949,6 +4010,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
     return h(
       "div",
       { class: "d-says" },
+      draft?.conflictMessage ? h("p", { class: "b-error", role: "alert" }, draft.conflictMessage) : null,
       hint ? h("p", { class: "b-dim" }, hint) : null,
       target
         ? h(
@@ -4072,6 +4134,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
   const badKeys = [];
   if (state.draft) {
     for (const [k, entry] of state.draft.entries.entries()) texts[k] = entry.text;
+    if (state.draft.typing?.text !== undefined) texts[state.draft.typing.key] = state.draft.typing.text;
     for (const k of state.draft.parseErrors.keys()) badKeys.push(k);
     if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
   }
@@ -4154,9 +4217,10 @@ function renderAddBudget(ctx) {
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
+  const rowsOverview = form.rowsOverview ?? overview;
   const addPress = getPress("budget.add");
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
-  const baseDivision = overview.division;
+  const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
   const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
@@ -4460,17 +4524,18 @@ function renderAddBudget(ctx) {
 }
 
 function renderEditBudget(ctx, budget) {
-  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, render } = ctx;
+  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
+  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
   const currentCovers = effectiveEditCovers(editing, rowsOverview);
-  const editPress = getPress(`budget.edit:${budget.id}`);
-  const removePress = getPress(`rm-budget-${budget.id}`);
+  const editPress = getPress(`budget.edit:${formBudget.id}`);
+  const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
-  const isEpic = Boolean(budget.product || budget.id.includes("/"));
+  const isEpic = Boolean(formBudget.product || formBudget.id.includes("/"));
   const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
@@ -4516,12 +4581,12 @@ function renderEditBudget(ctx, budget) {
     "form",
     {
       class: "b-detail",
-      "aria-label": `Edit ${budget.name}`,
+      "aria-label": `Edit ${formBudget.name}`,
       novalidate: true,
       onkeydown: (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          closeEditForm(budget.id);
+          closeEditForm(formBudget.id);
         }
       },
       onsubmit: (e) => {
@@ -4548,7 +4613,6 @@ function renderEditBudget(ctx, budget) {
             "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
             oninput: (e) => {
               editing.name = e.currentTarget.value;
-              editing.nameChanged = true;
               scheduleEditPreview(false);
             },
           }),
@@ -4602,17 +4666,19 @@ function renderEditBudget(ctx, budget) {
           editing.conflictMessage = null;
           editing.error = null;
           void startPress({
-            scopeKey: `rm-budget-${budget.id}`,
+            scopeKey: `rm-budget-${formBudget.id}`,
             action: "budget.remove",
-            payload: { revision: editing.effect?.division?.revision ?? state.overview.division.revision, budget: budget.id },
-            label: `Remove ${budget.name}`,
-            summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+            payload: { revision: revisionForPress(editing), budget: formBudget.id },
+            label: `Remove ${formBudget.name}`,
+            summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
             onOk: () => {
               state.openedBudgetId = null;
               state.editForm = null;
             },
             onRefused: (refused) => {
               if (state.editForm === editing) {
+                editing.effect = null;
+                editing.previewedKey = null;
                 if (refused.code === "division-changed") {
                   editing.conflictMessage = refused.message;
                   editing.rebasePending = true;
@@ -4794,7 +4860,7 @@ function renderCourse(ctx, budget, division) {
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
+  const { h, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
   const busy = hasOpenPress(`lends-${budget.id}`);
   return h(
     "button",
@@ -4811,7 +4877,7 @@ function renderLendsSwitch(ctx, budget) {
         void startPress({
           scopeKey: `lends-${budget.id}`,
           action: "lending.save",
-          payload: { revision: state.overview.division.revision, budget: budget.id, lends: next },
+          payload: { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next },
           label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
           summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
           onRefused: (refused) => {
@@ -4970,7 +5036,7 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
           name: budget.name,
           label: `${budget.name}’s share of ${pool.name}, in percent`,
           value: cellShare,
-          text: state.draft.entries.get(key)?.text,
+          text: state.draft.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get(key)?.text,
           typing: true,
           bad: state.draft.parseErrors.has(key) || (state.draft.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key),
           onText: (t) => setDraftEntry(target, t, pool.id),
@@ -5051,7 +5117,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
                 focusId: `row-share-${key}`,
                 name,
                 value: shareValue,
-                text: state.draft?.entries.get(key)?.text,
+                text: state.draft?.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft?.entries.get(key)?.text,
                 typing: Boolean(typing && typing.poolId === null),
                 disabled: mutationsDisabled(),
                 bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
@@ -5224,7 +5290,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
             name: "Reserve",
             label: `Reserve on ${pool.name}, in percent`,
             value: rp.share,
-            text: state.draft.entries.get("reserve")?.text,
+            text: state.draft.typing?.key === "reserve" && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get("reserve")?.text,
             typing: true,
             bad: state.draft.parseErrors.has("reserve") || state.draft.refusal?.limit?.target?.kind === "reserve",
             onText: (t) => setDraftEntry({ kind: "reserve" }, t, pool.id),
@@ -5276,7 +5342,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
 
 // === limits.mjs ===
 // Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
-function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
+function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -5300,6 +5366,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       poolId,
       text: String(text),
       clear: false,
+      rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
       previewing: false,
@@ -5332,15 +5399,20 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     return cap.selectedType;
   }
 
-  function buildCapChanges(cap) {
+  function buildCapChanges(cap, overview = cap.rowsOverview ?? state.overview) {
     const workType = resolvedCapWorkType(cap);
     if (!workType) return { ok: false, workType: null, changes: null, parseError: null };
+    const starting = startingShareOf(overview?.division, { kind: "type-cap", "work-type": workType }, cap.poolId);
     if (cap.clear) {
+      if (isUnchangedShare(starting, { clear: true }, cap.poolId)) return { ok: false, workType, changes: null, parseError: null };
       return { ok: true, workType, share: null, changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: null }], parseError: null };
     }
     if (cap.text.trim() === "") return { ok: false, workType, changes: null, parseError: null };
     const parsed = parsePercentInput(cap.text);
     if (!parsed.ok) return { ok: false, workType, changes: null, parseError: parsed.message };
+    if (isUnchangedShare(starting, { share: parsed.value, clear: false }, cap.poolId)) {
+      return { ok: false, workType, changes: null, parseError: null };
+    }
     return {
       ok: true,
       workType,
@@ -5356,6 +5428,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     capPreviewController?.abort();
     clearCapTimer();
     if (resetSync) cap.syncAttempts = 0;
+    cap.rowsOverview = state.overview;
     cap.rowsRevision = state.overview?.division?.revision ?? null;
     cap.error = null;
     cap.previewError = null;
@@ -5457,15 +5530,15 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       share === null && !cap.poolId
         ? `${workTypeLabel(workType)}: limit removed`
         : share === null
-          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
-          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
+          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById((cap.rowsOverview ?? state.overview).division, cap.poolId)}`
+          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById((cap.rowsOverview ?? state.overview).division, cap.poolId)}` : ""}`;
     cap.error = null;
     cap.conflictMessage = null;
 
     await startPress({
       scopeKey,
       action: "shares.save",
-      payload: { revision: cap.effect.division.revision, changes },
+      payload: { revision: revisionForPress(cap), changes },
       label,
       summary: label,
       onRefused: (refused) => {
@@ -6190,6 +6263,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   const state = {
     overview: null,
+    drawnOverviewRevision: null,
+    drawnDivisionRevision: null,
     loading: true,
     callerVerified: false,
     transport: null,
@@ -6247,6 +6322,17 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
+
+  /** Single source of the division revision for every press on the page. */
+  function revisionForPress(source = null) {
+    if (source && "rowsRevision" in source) {
+      return source.rowsRevision;
+    }
+    if (source?.scope === "division") {
+      return state.drawnDivisionRevision;
+    }
+    return state.drawnOverviewRevision;
+  }
 
   /** Single mutation guard: decides whether a new change may be sent now from what the last overview established. */
   const canSendChange = () =>
@@ -6338,13 +6424,12 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         state.editForm.rebasePending = false;
         forms.scheduleEditPreview(true, { keepConflict: true, resetSync: false });
       }
+      if (state.capEdit?.poolId && !answer.result.division.pools.some((p) => p.id === state.capEdit.poolId)) {
+        state.capEdit = null;
+      }
       if (state.capEdit?.rebasePending) {
         state.capEdit.rebasePending = false;
-        if (state.capEdit.poolId && !answer.result.division.pools.some((p) => p.id === state.capEdit.poolId)) {
-          state.capEdit = null;
-        } else {
-          limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
-        }
+        limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -6375,11 +6460,22 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     for (const [k, entry] of [...draft.entries.entries()]) {
       if (entry.target.kind === "budget" && !budgetIds.has(entry.target.budget)) {
         draft.entries.delete(k);
+        continue;
+      }
+      const starting = startingShareOf(overview?.division, entry.target, draft.poolId);
+      if (entry.clear) {
+        if (isUnchangedShare(starting, { clear: true }, draft.poolId)) draft.entries.delete(k);
+      } else {
+        const parsed = parsePercentInput(entry.text);
+        if (parsed.ok && isUnchangedShare(starting, { share: parsed.value, clear: false }, draft.poolId)) {
+          draft.entries.delete(k);
+        }
       }
     }
     if (draft.typing?.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
       draft.typing = null;
     }
+    draft.rowsOverview = overview;
     draft.rowsRevision = overview?.division?.revision ?? null;
     return draft.entries.size > 0 || draft.typing !== null;
   }
@@ -6392,6 +6488,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         poolId,
         entries: new Map(),
         typing: null,
+        rowsOverview: state.overview,
         rowsRevision: state.overview?.division?.revision ?? null,
         syncAttempts: 0,
         previewing: false,
@@ -6549,26 +6646,52 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   function previewShareResets(targets, poolId) {
     const draft = ensureDraft(poolId);
+    const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
     for (const target of targets) {
-      draft.entries.set(targetKey(target), { target, text: "", clear: true });
+      const starting = startingShareOf(baseDivision, target, poolId);
+      if (!isUnchangedShare(starting, { clear: true }, poolId)) {
+        draft.entries.set(targetKey(target), { target, text: "", clear: true });
+      }
     }
     scheduleDraftPreview(true);
   }
 
   function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
     const draft = ensureDraft(poolId);
-    draft.entries.set(targetKey(target), { target, text, clear });
+    const key = targetKey(target);
+    if (draft.typing?.key === key) draft.typing.text = clear ? "" : text;
+    const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
+    const starting = startingShareOf(baseDivision, target, poolId);
+    if (clear) {
+      if (isUnchangedShare(starting, { clear: true }, poolId)) draft.entries.delete(key);
+      else draft.entries.set(key, { target, text, clear: true });
+    } else {
+      const parsed = parsePercentInput(text);
+      if (parsed.ok && isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
+        draft.entries.delete(key);
+      } else {
+        draft.entries.set(key, { target, text, clear: false });
+      }
+    }
     scheduleDraftPreview(immediate);
   }
 
   function startTypingShare(target, at, poolId, initialText) {
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
-    draft.typing = { key, target, at, poolId };
+    draft.typing = { key, target, at, poolId, ...(initialText !== undefined ? { text: String(initialText) } : {}) };
     lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
     if (initialText !== undefined) {
-      draft.entries.set(key, { target, text: String(initialText), clear: false });
-      scheduleDraftPreview(true);
+      const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
+      const starting = startingShareOf(baseDivision, target, poolId);
+      const parsed = parsePercentInput(String(initialText));
+      if (!parsed.ok || !isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
+        draft.entries.set(key, { target, text: String(initialText), clear: false });
+        scheduleDraftPreview(true);
+      } else {
+        draft.entries.delete(key);
+        render();
+      }
     } else {
       render();
     }
@@ -6805,7 +6928,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     await startPress({
       scopeKey: "shares",
       action: "shares.save",
-      payload: { revision: draft.effect.division.revision, changes },
+      payload: { revision: revisionForPress(draft), changes },
       label,
       summary: label,
       onOk: () => {
@@ -6872,8 +6995,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     pendingAllowFocusEntry = false;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
-  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
+  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
+  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
 
   const ctx = {
     doc,
@@ -6918,6 +7041,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     ...forms,
     ...limits,
     startPress,
+    revisionForPress,
     retryPress,
     dismissPress,
     runAction,
@@ -6942,10 +7066,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     const children = [...renderBanners(ctx)];
 
     if (state.loading && !overview) {
+      state.drawnOverviewRevision = null;
+      state.drawnDivisionRevision = null;
       children.push(...renderLoadingSkeleton(h));
     } else if (overview) {
       const baseDivision = overview.division;
       const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
+      state.drawnOverviewRevision = baseDivision.revision;
+      state.drawnDivisionRevision = displayDivision.revision;
       const pools = displayDivision.pools ?? [];
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
 
@@ -7077,6 +7205,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       activePressFocus.clear();
       state.callerVerified = false;
       state.overview = null;
+      state.drawnOverviewRevision = null;
+      state.drawnDivisionRevision = null;
       state.draft = null;
       state.detailError = null;
       state.envError = null;

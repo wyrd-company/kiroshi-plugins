@@ -27,7 +27,7 @@ function renderAgentState(ctx, agent, ws, firstRun) {
 }
 
 export function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startPress, revisionForPress } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
@@ -78,7 +78,7 @@ export function renderEnvironments(ctx, firstRun = false) {
                           void startPress({
                             scopeKey: `ws-hold-${ws.id}`,
                             action: "workspace.hold",
-                            payload: { revision: state.overview.division.revision, workspace: ws.id, held: !ws.held },
+                            payload: { revision: revisionForPress(), workspace: ws.id, held: !ws.held },
                             label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
                             onRefused: (refused) => {
@@ -105,7 +105,7 @@ export function renderEnvironments(ctx, firstRun = false) {
                           void startPress({
                             scopeKey: `ws-rm-${ws.id}`,
                             action: "workspace.remove",
-                            payload: { revision: state.overview.division.revision, workspace: ws.id },
+                            payload: { revision: revisionForPress(), workspace: ws.id },
                             label: `${ws.name} removed`,
                             summary: `${ws.name} removed`,
                             onRefused: (refused) => {

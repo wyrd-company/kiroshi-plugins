@@ -167,7 +167,7 @@ function renderCourse(ctx, budget, division) {
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
+  const { h, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
   const busy = hasOpenPress(`lends-${budget.id}`);
   return h(
     "button",
@@ -184,7 +184,7 @@ function renderLendsSwitch(ctx, budget) {
         void startPress({
           scopeKey: `lends-${budget.id}`,
           action: "lending.save",
-          payload: { revision: state.overview.division.revision, budget: budget.id, lends: next },
+          payload: { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next },
           label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
           summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
           onRefused: (refused) => {
@@ -343,7 +343,7 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
           name: budget.name,
           label: `${budget.name}’s share of ${pool.name}, in percent`,
           value: cellShare,
-          text: state.draft.entries.get(key)?.text,
+          text: state.draft.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get(key)?.text,
           typing: true,
           bad: state.draft.parseErrors.has(key) || (state.draft.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key),
           onText: (t) => setDraftEntry(target, t, pool.id),
@@ -424,7 +424,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
                 focusId: `row-share-${key}`,
                 name,
                 value: shareValue,
-                text: state.draft?.entries.get(key)?.text,
+                text: state.draft?.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft?.entries.get(key)?.text,
                 typing: Boolean(typing && typing.poolId === null),
                 disabled: mutationsDisabled(),
                 bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
@@ -597,7 +597,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
             name: "Reserve",
             label: `Reserve on ${pool.name}, in percent`,
             value: rp.share,
-            text: state.draft.entries.get("reserve")?.text,
+            text: state.draft.typing?.key === "reserve" && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get("reserve")?.text,
             typing: true,
             bad: state.draft.parseErrors.has("reserve") || state.draft.refusal?.limit?.target?.kind === "reserve",
             onText: (t) => setDraftEntry({ kind: "reserve" }, t, pool.id),
