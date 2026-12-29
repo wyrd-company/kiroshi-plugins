@@ -89,7 +89,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  const getPresses = () => (state.callerVerified ? broamStore.getPresses(host, signal) : []);
+  const getPresses = () => (state.callerVerified ? broamStore.getPresses(host, signal).filter((p) => !p.scopeKey.startsWith("thread:")) : []);
   const getPress = (scopeKey) => (state.callerVerified ? broamStore.getPress(scopeKey, host, signal) : null);
   const hasOpenPress = (scopeKey) => (state.callerVerified ? broamStore.hasOpenPress(scopeKey, host, signal) : false);
   const getUndos = () => (state.callerVerified ? broamStore.getUndos(host, signal) : []);
@@ -1000,6 +1000,10 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "press-settled" && detail?.press) {
+      if (detail.press.scopeKey.startsWith("thread:")) {
+        if (detail.ok && state.callerVerified) void loadOverview({ silent: true });
+        return;
+      }
       if (state.callerVerified || detail.kind === "unauthenticated") settlePressOutcome(detail);
       return;
     }

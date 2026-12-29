@@ -25,10 +25,11 @@ export function createRoot(element, styles) {
 export function createElements(document) {
   return function h(tag, attributes, ...children) {
     const node = document.createElement(tag);
+    let deferredValue;
     for (const [name, value] of Object.entries(attributes ?? {})) {
       if (value === undefined || value === null || value === false) continue;
       if (name === "value" && ("value" in node)) {
-        node.value = String(value);
+        deferredValue = String(value);
       } else if (name === "checked" && ("checked" in node)) {
         node.checked = Boolean(value);
       } else if (name === "indeterminate" && ("indeterminate" in node)) {
@@ -42,6 +43,9 @@ export function createElements(document) {
     for (const child of children.flat(Infinity)) {
       if (child === null || child === undefined || child === false) continue;
       node.append(typeof child === "string" || typeof child === "number" ? document.createTextNode(String(child)) : child);
+    }
+    if (deferredValue !== undefined) {
+      node.value = deferredValue;
     }
     return node;
   };
@@ -207,6 +211,19 @@ function replacementFocusKeys(key) {
   if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
   if (key.startsWith("dismiss-press-")) return ["retry-overview-btn", "add-budget-btn"];
   if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
+  if (key.startsWith("details-override-") || key === "details-another-input" || key === "details-another-submit" || key === "details-another-btn") {
+    return ["details-withdraw-0", "details-retry-press", "details-label-btn"];
+  }
+  if (key === "details-move-btn" || key === "details-ask-btn") {
+    return ["details-override-0", "details-retry-press", "details-label-btn"];
+  }
+  if (key.startsWith("details-withdraw-")) return ["details-withdraw-0", "details-override-0", "details-retry-press", "details-label-btn"];
+  if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-save" || key === "details-label-cancel") {
+    return ["details-label-btn"];
+  }
+  if (key === "details-retry-press" || key === "details-dismiss-press") {
+    return ["details-withdraw-0", "details-override-0", "details-label-btn", "details-retry-btn"];
+  }
   return [];
 }
 

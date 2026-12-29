@@ -166,6 +166,7 @@ async function fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft =
     return {
       ok: true,
       result: {
+        caller: right.result.caller ?? left.result.caller ?? null,
         threads: [...(left.result.threads ?? []), ...(right.result.threads ?? [])],
         budgets: right.result.budgets ?? left.result.budgets ?? [],
         "work-types": right.result["work-types"] ?? left.result["work-types"] ?? [],
@@ -185,14 +186,24 @@ export async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
   const entries = [];
   let budgets = [];
   let workTypes = [];
+  let caller = null;
+  let lastSessionId = null;
   for (const chunk of chunks) {
     const answer = await fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft: 2 });
     if (!answer.ok) return answer;
+    if (answer.result.caller) {
+      if (caller !== null && caller !== answer.result.caller) {
+        broamStore.syncCaller(answer.result.caller, answer.sessionId);
+        return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: answer.sessionId };
+      }
+      caller = answer.result.caller;
+    }
+    lastSessionId = answer.sessionId;
     entries.push(...(answer.result.threads ?? []));
     budgets = answer.result.budgets ?? [];
     workTypes = answer.result["work-types"] ?? [];
   }
-  return { ok: true, result: { threads: entries, budgets, "work-types": workTypes } };
+  return { ok: true, sessionId: lastSessionId, result: { caller, threads: entries, budgets, "work-types": workTypes } };
 }
 
 /**
@@ -347,7 +358,7 @@ export const broamStore = {
     return true;
   },
 
-  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null, onSettled = null }) {
+  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null, meta = null, onSettled = null }) {
     if (signal?.aborted) return { ok: false, kind: "cancelled" };
     this.syncSession(host, signal);
     const existing = this.getPress(scopeKey, host, signal);
@@ -366,6 +377,7 @@ export const broamStore = {
       error: null,
       isUndo,
       undoTargetId,
+      meta,
     };
     this.presses.set(scopeKey, press);
     this.notify("press", press);

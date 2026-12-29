@@ -1,0 +1,1562 @@
+// Thread details widget (`thread-details-widget` contribution for `wyrd.broam`).
+// Shows a thread's budget usage, label (with in-place editing and conflict reconciliation),
+// what blocks it, when it reopens, and the ways on: continue with another provider (naming the model),
+// ask what it needs, grant an override, or withdraw an active override.
+import { broamStore, callBroam } from "./api.mjs";
+import { FALLBACK_WORK_TYPE_CHOICES } from "./constants.mjs";
+import { captureFocus, createButton, createElements, createIcon, createProviderMark, createRoot, focusByKey, restoreFocus } from "./dom.mjs";
+import {
+  andList,
+  formatAge,
+  formatClockTime,
+  formatElapsedSeconds,
+  formatLasts,
+  formatOverrideAmount,
+  formatReopens,
+  formatShortDay,
+  formatShortTime,
+  parseOverrideAmount,
+  pct,
+  rebaseField,
+  round1,
+  workTypeLabel,
+} from "./format.mjs";
+import { STYLES } from "./styles.mjs";
+
+const POLL_IDLE_MS = 4_000;
+const POLL_ANSWERING_MS = 2_000;
+const ELAPSED_TICK_MS = 1_000;
+const LABEL_CONFLICT_MESSAGE = "The thread’s label changed since you saw it.";
+
+const threadKeyOf = (ref) => (ref ? `${ref.environmentId}\0${ref.threadId}` : "");
+const pressPrefixOf = (ref) => `thread:${threadKeyOf(ref)}:`;
+
+function ownerSelectValue(view) {
+  return view?.budget?.id ?? "unassigned";
+}
+
+function sameOwnerState(a, b) {
+  return a?.selectValue === b?.selectValue && a?.rawValue === b?.rawValue && a?.from === b?.from;
+}
+
+function sameWorkTypeState(a, b) {
+  return a?.value === b?.value && a?.from === b?.from;
+}
+
+function hasThreadUsage(view) {
+  return (view?.used ?? []).some((u) => typeof u.thread === "number" && u.thread > 0);
+}
+
+function oldestEstimatedReadAt(used) {
+  const times = (used ?? []).filter((u) => u.estimated && u["read-at"]).map((u) => u["read-at"]);
+  if (times.length === 0) return null;
+  return times.reduce((oldest, cur) => (Date.parse(cur) < Date.parse(oldest) ? cur : oldest));
+}
+
+function isProviderLimitBlocked(blocked) {
+  return Boolean(blocked?.reasons?.some((r) => r.kind === "provider-limit"));
+}
+
+function reserveLeavesText(reserveLeft, amount) {
+  if (typeof reserveLeft !== "number" || !Number.isFinite(reserveLeft)) return "";
+  const left = round1(reserveLeft - amount);
+  return left >= 0 ? `reserve ${pct(left)}` : "reserve used up";
+}
+
+function summarizeOpenOverrides(openOverrides) {
+  const byPool = new Map();
+  for (const ov of openOverrides) {
+    for (const p of ov.pools ?? []) {
+      const id = p.pool.id;
+      let entry = byPool.get(id);
+      if (!entry) {
+        entry = { pool: p.pool, used: 0, amount: 0, noLimit: false, until: p.until, people: [] };
+        byPool.set(id, entry);
+      }
+      entry.used = round1(entry.used + (p.used ?? 0));
+      if (ov.amount === "no-limit") {
+        entry.noLimit = true;
+      } else {
+        entry.amount = round1(entry.amount + ov.amount);
+      }
+      if (Date.parse(p.until) < Date.parse(entry.until)) entry.until = p.until;
+      if (ov.by && !entry.people.includes(ov.by)) entry.people.push(ov.by);
+    }
+  }
+  return [...byPool.values()];
+}
+
+export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_IDLE_MS, pollAnsweringMs = POLL_ANSWERING_MS }) {
+  const doc = element.ownerDocument;
+  const win = doc.defaultView;
+  const root = createRoot(element, STYLES);
+  const h = createElements(doc);
+  const shell = h("div", { class: "broam w" });
+  root.append(shell);
+
+  const unsubSettings = broamStore.subscribeHost(host, signal);
+
+  const state = {
+    scope: scope ?? { thread: null, project: null, isServerThread: false },
+    callerVerified: false,
+    loading: true,
+    threadView: null,
+    drawnThread: null,
+    fetchedAt: null,
+    transport: null, // { kind: "denied"|"unauthenticated"|"refused"|"unreachable", code, message }
+    placeError: null, // { place: "override"|"move"|"ask"|"withdraw"|"label"|"top", code, message }
+    otherForm: null, // { text: string, tried: boolean }
+    labelForm: null, // { baseLabel, baseOwnerState, baseTypeState, owner, workType, wholePeriod, conflictMessage, refusal, choicesLoading }
+    choices: null, // { budgets: BudgetRef[], workTypes: string[] }
+    lastWithdrawn: false,
+  };
+
+  let threadController = null;
+  let choicesController = null;
+  let pollTimer = null;
+  let elapsedInterval = null;
+  let pendingFocusKeys = [];
+  let pendingAllowFocusEntry = false;
+  let pendingSelectInput = false;
+  let lastSettledBySelf = null;
+  const activePressFocus = new Map();
+
+  const isVisible = () => doc.visibilityState !== "hidden";
+  const currentRef = () => state.scope?.thread ?? null;
+  const currentPrefix = () => pressPrefixOf(currentRef());
+
+  const getThreadPresses = () => {
+    if (!state.callerVerified || !currentRef()) return [];
+    const prefix = currentPrefix();
+    return broamStore.getPresses(host, signal).filter((p) => p.scopeKey.startsWith(prefix));
+  };
+
+  const getThreadPress = (suffix) => {
+    if (!state.callerVerified || !currentRef()) return null;
+    return broamStore.getPress(`${currentPrefix()}${suffix}`, host, signal);
+  };
+
+  const anyBusyPress = () => getThreadPresses().some((p) => p.stage === "saving" || p.stage === "checking");
+  const anyOpenPress = () => getThreadPresses().some((p) => p.stage === "open");
+
+  /** Single mutation guard for this thread details card. */
+  const canSendChange = () =>
+    state.callerVerified &&
+    !state.loading &&
+    Boolean(state.drawnThread) &&
+    !state.transport &&
+    !anyBusyPress() &&
+    !anyOpenPress();
+
+  const clearTimer = (id) => {
+    if (id !== null) clearTimeout(id);
+    return null;
+  };
+
+  const clearElapsedTicker = () => {
+    if (elapsedInterval !== null) {
+      clearInterval(elapsedInterval);
+      elapsedInterval = null;
+    }
+  };
+
+  const syncElapsedTicker = () => {
+    const view = state.drawnThread;
+    const isAnswering = Boolean(state.callerVerified && view?.state === "answering" && view.blocked?.need?.state === "asking" && view.blocked.need.since);
+    if (!isAnswering) {
+      clearElapsedTicker();
+      return;
+    }
+    if (elapsedInterval !== null) return;
+    elapsedInterval = setInterval(() => {
+      if (signal?.aborted) {
+        clearElapsedTicker();
+        return;
+      }
+      const node = shell.querySelector("[data-elapsed-since]");
+      const since = node?.getAttribute("data-elapsed-since");
+      if (node && since) {
+        node.textContent = formatElapsedSeconds(since);
+      }
+    }, ELAPSED_TICK_MS);
+    elapsedInterval?.unref?.();
+  };
+
+  const schedulePoll = () => {
+    pollTimer = clearTimer(pollTimer);
+    if (signal?.aborted || !state.scope?.isServerThread || !currentRef() || !isVisible()) return;
+    const delay = state.threadView?.state === "answering" ? pollAnsweringMs : pollIdleMs;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (!signal?.aborted && isVisible()) void loadThread({ silent: true });
+    }, delay);
+    pollTimer?.unref?.();
+  };
+
+  const setPendingFocus = (keys, { allowFocusEntry = true, select = false } = {}) => {
+    pendingFocusKeys = Array.isArray(keys) ? keys.filter(Boolean) : keys ? [keys] : [];
+    pendingAllowFocusEntry = allowFocusEntry;
+    pendingSelectInput = select;
+  };
+
+  const isFocusStillAtPress = (scopeKey) => {
+    const origin = activePressFocus.get(scopeKey);
+    activePressFocus.delete(scopeKey);
+    if (!origin) return false;
+    const now = captureFocus(root);
+    return Boolean(now && now.key === origin.key);
+  };
+
+  function resetSessionLocalState() {
+    threadController?.abort();
+    choicesController?.abort();
+    pollTimer = clearTimer(pollTimer);
+    clearElapsedTicker();
+    activePressFocus.clear();
+    state.callerVerified = false;
+    state.threadView = null;
+    state.drawnThread = null;
+    state.fetchedAt = null;
+    state.placeError = null;
+    state.otherForm = null;
+    state.labelForm = null;
+    state.choices = null;
+    state.lastWithdrawn = false;
+  }
+
+  function reconcileLabelForm(nextView) {
+    const form = state.labelForm;
+    if (!form || !nextView) return;
+    const nextOwnerVal = ownerSelectValue(nextView, state.choices?.budgets);
+    const nextOwnerState = {
+      selectValue: nextOwnerVal,
+      rawValue: nextView.label?.owner?.value ?? null,
+      from: nextView.label?.owner?.from ?? null,
+    };
+    const currentOwnerState =
+      form.owner === form.baseOwnerState.selectValue
+        ? form.baseOwnerState
+        : { selectValue: form.owner, rawValue: form.owner, from: "thread" };
+
+    const ownerRebased = rebaseField({
+      prevBase: form.baseOwnerState,
+      nextBase: nextOwnerState,
+      current: currentOwnerState,
+      same: sameOwnerState,
+    });
+
+    const nextTypeVal = nextView.label?.["work-type"]?.value ?? "";
+    const nextTypeState = {
+      value: nextTypeVal,
+      from: nextView.label?.["work-type"]?.from ?? null,
+    };
+    const currentTypeState =
+      form.workType === form.baseTypeState.value
+        ? form.baseTypeState
+        : { value: form.workType, from: "thread" };
+
+    const typeRebased = rebaseField({
+      prevBase: form.baseTypeState,
+      nextBase: nextTypeState,
+      current: currentTypeState,
+      same: sameWorkTypeState,
+    });
+
+    form.owner = ownerRebased.value.selectValue;
+    form.workType = typeRebased.value.value;
+    form.baseLabel = structuredClone(nextView.label);
+    form.baseOwnerState = nextOwnerState;
+    form.baseTypeState = nextTypeState;
+    if (ownerRebased.conflict || typeRebased.conflict) {
+      form.conflictMessage = LABEL_CONFLICT_MESSAGE;
+    }
+  }
+
+  async function loadChoices() {
+    if (signal?.aborted) return;
+    choicesController?.abort();
+    const controller = new AbortController();
+    choicesController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const answer = await callBroam(host, "threads", { threads: [] }, { signal: combined, viewSignal: signal });
+    if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
+    if (answer.ok) {
+      const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      if (callerSync.sessionId !== broamStore.sessionId) return;
+      if (callerSync.changed) {
+        resetSessionLocalState();
+        render();
+        void loadThread();
+        return;
+      }
+      state.choices = {
+        budgets: answer.result.budgets ?? [],
+        workTypes: answer.result["work-types"] ?? [],
+      };
+      if (state.labelForm) {
+        state.labelForm.choicesLoading = false;
+      }
+      render();
+    } else if (state.labelForm) {
+      state.labelForm.choicesLoading = false;
+      render();
+    }
+  }
+
+  async function loadThread({ silent = false } = {}) {
+    if (signal?.aborted) return;
+    const ref = currentRef();
+    if (!ref || !state.scope?.isServerThread) {
+      state.loading = false;
+      render();
+      return;
+    }
+    broamStore.syncSession(host, signal);
+    threadController?.abort();
+    const controller = new AbortController();
+    threadController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+
+    if (!silent && !state.threadView) {
+      state.loading = true;
+      render();
+    }
+
+    const answer = await callBroam(
+      host,
+      "thread",
+      { thread: { workspace: ref.environmentId, thread: ref.threadId } },
+      { signal: combined, viewSignal: signal },
+    );
+    if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
+    const latestRef = currentRef();
+    if (!latestRef || latestRef.environmentId !== ref.environmentId || latestRef.threadId !== ref.threadId) return;
+
+    state.loading = false;
+    if (answer.ok) {
+      const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      if (callerSync.sessionId !== broamStore.sessionId) return;
+      if (callerSync.changed) {
+        resetSessionLocalState();
+      }
+      state.callerVerified = true;
+      state.threadView = answer.result;
+      state.fetchedAt = new Date().toISOString();
+      state.transport = null;
+      if (state.labelForm) {
+        reconcileLabelForm(answer.result);
+      }
+      if (answer.result.state === "free") {
+        state.otherForm = null;
+      }
+      if (answer.result.overrides?.some((o) => o.state === "open")) {
+        state.lastWithdrawn = false;
+      }
+    } else if (answer.kind === "refused") {
+      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
+      if (!state.callerVerified) {
+        state.threadView = null;
+        state.drawnThread = null;
+      }
+    } else if (answer.kind === "unauthenticated") {
+      state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
+      state.callerVerified = false;
+      state.threadView = null;
+      state.drawnThread = null;
+    } else if (answer.kind !== "cancelled") {
+      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+    schedulePoll();
+  }
+
+  function settlePressOutcome(answer, { place, onOk, okFocus, onRefused } = {}) {
+    if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") {
+      if (answer.press?.scopeKey) activePressFocus.delete(answer.press.scopeKey);
+      return answer;
+    }
+    const press = answer.press;
+
+    if (answer.ok) {
+      const focusStillHere = isFocusStillAtPress(press.scopeKey);
+      state.placeError = null;
+      onOk?.(answer.result, press);
+      if (focusStillHere && okFocus) {
+        setPendingFocus(okFocus(answer.result, press), { allowFocusEntry: false });
+      }
+      render();
+      void loadThread({ silent: true });
+      return answer;
+    }
+
+    if (answer.kind === "refused") {
+      const focusStillHere = isFocusStillAtPress(press.scopeKey);
+      if (onRefused) {
+        onRefused(answer.refused, press);
+      } else {
+        state.placeError = { place: place ?? "top", code: answer.refused.code, message: answer.refused.message };
+      }
+      if (focusStillHere && place === "label") {
+        setPendingFocus(["details-label-budget", "details-label-save"], { allowFocusEntry: false });
+      }
+      render();
+      void loadThread({ silent: true });
+      return answer;
+    }
+
+    if (answer.kind === "payload_too_large") {
+      activePressFocus.delete(press.scopeKey);
+      state.placeError = { place: place ?? "top", code: answer.code, message: answer.message };
+      render();
+      return answer;
+    }
+
+    activePressFocus.delete(press.scopeKey);
+    if (answer.kind === "unauthenticated") {
+      state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
+    }
+    render();
+    return answer;
+  }
+
+  async function runTaggedPress({ suffix, place, buttonKey, action, payload, label, onOk, okFocus, onRefused }) {
+    if (!canSendChange()) return { ok: false, kind: "blocked" };
+    const scopeKey = `${currentPrefix()}${suffix}`;
+    if (broamStore.hasOpenPress(scopeKey, host, signal)) return { ok: false, kind: "blocked" };
+    state.placeError = null;
+    const origin = captureFocus(root);
+    activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
+    return broamStore.startPress({
+      host,
+      scopeKey,
+      action,
+      payload,
+      label,
+      summary: label,
+      win,
+      signal,
+      meta: { place, buttonKey },
+      onSettled: (settled) => {
+        lastSettledBySelf = settled.press;
+        settlePressOutcome(settled, { place, onOk, okFocus, onRefused });
+      },
+    });
+  }
+
+  async function retryDetailsPress(press) {
+    if (!state.callerVerified || anyBusyPress()) return { ok: false, kind: "blocked" };
+    const place = press.meta?.place ?? "top";
+    const origin = captureFocus(root);
+    activePressFocus.set(press.scopeKey, origin ? { key: origin.key } : null);
+    return broamStore.retryPress(press.scopeKey, host, {
+      signal,
+      onSettled: (settled) => {
+        lastSettledBySelf = settled.press;
+        settlePressOutcome(settled, {
+          place,
+          onOk: (result) => {
+            if (press.action === "override.grant") {
+              state.otherForm = null;
+              state.lastWithdrawn = false;
+            } else if (press.action === "override.withdraw") {
+              state.lastWithdrawn = true;
+            } else if (press.action === "thread.label") {
+              state.labelForm = null;
+            }
+            void result;
+          },
+          onRefused: (refused) => {
+            if (press.action === "thread.label" && refused.code === "label-changed" && state.labelForm) {
+              state.labelForm.refusal = refused.message;
+            } else {
+              state.placeError = { place, code: refused.code, message: refused.message };
+            }
+          },
+        });
+      },
+    });
+  }
+
+  function dismissDetailsPress(press) {
+    broamStore.dismissPress(press.scopeKey, host, signal);
+    state.placeError = null;
+    render();
+  }
+
+  // ---- Action helpers (always read from the drawn snapshot passed in, never newer state.threadView) ----
+
+  function pressOverride(drawn, amount, buttonKey) {
+    if (!drawn) return;
+    const payload = {
+      thread: drawn.thread,
+      "provider-instance": drawn.model["provider-instance"],
+      model: drawn.model.model,
+      amount,
+      ...((drawn.state === "held" || drawn.state === "answering") && drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
+    };
+    const label = amount === "no-limit" ? "No limit override" : `${pct(amount)} override`;
+    void runTaggedPress({
+      suffix: "override",
+      place: "override",
+      buttonKey,
+      action: "override.grant",
+      payload,
+      label,
+      onOk: () => {
+        state.otherForm = null;
+        state.lastWithdrawn = false;
+      },
+      okFocus: () => ["details-withdraw-0", "details-label-btn"],
+    });
+  }
+
+  function pressWithdraw(ov) {
+    if (!ov) return;
+    void runTaggedPress({
+      suffix: `withdraw:${ov.id}`,
+      place: "withdraw",
+      buttonKey: `withdraw:${ov.id}`,
+      action: "override.withdraw",
+      payload: { override: ov.id },
+      label: "Withdraw override",
+      onOk: () => {
+        state.lastWithdrawn = true;
+      },
+      okFocus: () => ["details-withdraw-0", "details-override-0", "details-label-btn"],
+    });
+  }
+
+  function pressMove(drawn, ap) {
+    if (!drawn || !ap) return;
+    const payload = {
+      thread: drawn.thread,
+      "provider-instance": ap["provider-instance"],
+      model: ap.model,
+      ...(drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
+    };
+    void runTaggedPress({
+      suffix: "move",
+      place: "move",
+      buttonKey: "move",
+      action: "thread.move",
+      payload,
+      label: `Continue with ${ap["provider-name"]}`,
+      okFocus: () => ["details-label-btn"],
+    });
+  }
+
+  function pressAsk(drawn) {
+    if (!drawn) return;
+    const payload = {
+      thread: drawn.thread,
+      "provider-instance": drawn.model["provider-instance"],
+      model: drawn.model.model,
+      ...(drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
+    };
+    void runTaggedPress({
+      suffix: "ask",
+      place: "ask",
+      buttonKey: "ask",
+      action: "need.ask",
+      payload,
+      label: "Ask what it needs",
+      okFocus: () => ["details-override-0", "details-label-btn"],
+    });
+  }
+
+  function openLabelForm(drawn) {
+    if (!drawn || !canSendChange()) return;
+    const budgets = state.choices?.budgets ?? null;
+    const baseOwnerVal = ownerSelectValue(drawn, budgets);
+    const baseTypeVal = drawn.label?.["work-type"]?.value ?? "";
+    state.labelForm = {
+      baseLabel: structuredClone(drawn.label),
+      baseOwnerState: {
+        selectValue: baseOwnerVal,
+        rawValue: drawn.label?.owner?.value ?? null,
+        from: drawn.label?.owner?.from ?? null,
+      },
+      baseTypeState: {
+        value: baseTypeVal,
+        from: drawn.label?.["work-type"]?.from ?? null,
+      },
+      owner: baseOwnerVal,
+      workType: baseTypeVal,
+      wholePeriod: hasThreadUsage(drawn),
+      conflictMessage: null,
+      refusal: null,
+      choicesLoading: !state.choices,
+    };
+    setPendingFocus("details-label-budget", { allowFocusEntry: true });
+    render();
+    void loadChoices();
+  }
+
+  function submitLabelForm(drawn) {
+    const form = state.labelForm;
+    if (!form || !drawn || !canSendChange()) return;
+    const ownerChanged = form.owner !== form.baseOwnerState.selectValue;
+    const typeChanged = form.workType !== form.baseTypeState.value;
+    if (!ownerChanged && !typeChanged && !form.wholePeriod) {
+      state.labelForm = null;
+      setPendingFocus("details-label-btn", { allowFocusEntry: true });
+      render();
+      return;
+    }
+    form.refusal = null;
+    const payload = {
+      thread: drawn.thread,
+      saw: structuredClone(form.baseLabel),
+      "whole-period": Boolean(form.wholePeriod),
+      ...(ownerChanged ? { owner: form.owner } : {}),
+      ...(typeChanged ? { "work-type": form.workType || null } : {}),
+    };
+    void runTaggedPress({
+      suffix: "label",
+      place: "label",
+      buttonKey: "label",
+      action: "thread.label",
+      payload,
+      label: "Save thread label",
+      onOk: () => {
+        state.labelForm = null;
+      },
+      okFocus: () => ["details-label-btn"],
+      onRefused: (refused) => {
+        if (refused.code === "label-changed" && state.labelForm) {
+          state.labelForm.refusal = refused.message;
+        } else if (state.labelForm) {
+          state.labelForm.refusal = refused.message;
+        } else {
+          state.placeError = { place: "label", code: refused.code, message: refused.message };
+        }
+      },
+    });
+  }
+
+  // ---- Rendering ----
+
+  function renderPressFeedback(place, presses) {
+    const out = [];
+    const matchingPresses = presses.filter((p) => (p.meta?.place ?? "top") === place);
+    for (const press of matchingPresses) {
+      if (press.stage === "checking") {
+        out.push(
+          h(
+            "p",
+            { class: "b-line", role: "status" },
+            createIcon(doc, "loader-circle", "spin"),
+            "No answer. Checking…",
+          ),
+        );
+      } else if (press.stage === "open") {
+        out.push(
+          h(
+            "div",
+            { class: "w-press-box", role: "alert" },
+            h(
+              "p",
+              { class: "b-line b-error" },
+              createIcon(doc, "circle-alert"),
+              h("span", null, `Outcome unknown: ${press.label}.`),
+            ),
+            h(
+              "div",
+              { class: "b-acts" },
+              createButton(doc, h, {
+                kind: "b-primary",
+                text: "Try again",
+                focusId: "details-retry-press",
+                disabled: anyBusyPress(),
+                onclick: () => void retryDetailsPress(press),
+              }),
+              createButton(doc, h, {
+                kind: "b-ghost",
+                text: "Dismiss",
+                focusId: "details-dismiss-press",
+                disabled: anyBusyPress(),
+                onclick: () => dismissDetailsPress(press),
+              }),
+            ),
+          ),
+        );
+      }
+    }
+    if (state.placeError && state.placeError.place === place) {
+      out.push(
+        h(
+          "p",
+          { class: "b-line b-error", role: "alert" },
+          createIcon(doc, "circle-alert"),
+          h("span", null, state.placeError.message),
+        ),
+      );
+    }
+    return out;
+  }
+
+  function renderUsageRows(drawn) {
+    const used = drawn.used ?? [];
+    if (used.length === 0) return null;
+    const reasons = drawn.blocked?.reasons ?? [];
+    const rows = [];
+    for (const u of used) {
+      const budgetTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "budget");
+      const budgetBarWidth = u.budget.share > 0 ? Math.min(100, (100 * u.budget.used) / u.budget.share) : u.budget.used > 0 ? 100 : 0;
+      rows.push(
+        h(
+          "div",
+          { class: "w-use" },
+          h("span", null, `${drawn.budget.name}, ${u.pool.name}`),
+          h("i", { "aria-hidden": "true" }, h("b", { class: budgetTone ? "b-tone" : null, style: `inline-size:${budgetBarWidth > 0 ? `max(${budgetBarWidth}%, 6px)` : "0"}` })),
+          h("strong", { class: budgetTone ? "b-warning" : null }, `${round1(u.budget.used)} of ${pct(u.budget.share)}`),
+        ),
+      );
+      if (u.cap) {
+        const capTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "type-cap");
+        const capBarWidth = u.cap.share > 0 ? Math.min(100, (100 * u.cap.used) / u.cap.share) : u.cap.used > 0 ? 100 : 0;
+        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type limit";
+        rows.push(
+          h(
+            "div",
+            { class: "w-use" },
+            h("span", null, capLabel),
+            h("i", { "aria-hidden": "true" }, h("b", { class: capTone ? "b-tone" : null, style: `inline-size:${capBarWidth > 0 ? `max(${capBarWidth}%, 6px)` : "0"}` })),
+            h("strong", { class: capTone ? "b-warning" : null }, `${round1(u.cap.used)} of ${pct(u.cap.share)}`),
+          ),
+        );
+      }
+      rows.push(
+        h(
+          "div",
+          { class: "w-use w-plain" },
+          h("span", null, used.length === 1 ? "This thread" : `This thread, ${u.pool.name}`),
+          h("strong", null, pct(u.thread)),
+        ),
+      );
+    }
+    return h("div", { class: "w-uses" }, rows);
+  }
+
+  function renderEstimatedLine(drawn) {
+    const used = drawn.used ?? [];
+    if (!used.some((u) => u.estimated)) return null;
+    const oldest = oldestEstimatedReadAt(used);
+    return h(
+      "p",
+      { class: "b-dim b-line" },
+      createIcon(doc, "clock"),
+      oldest ? `Estimated, last read ${formatClockTime(oldest)}` : "Estimated",
+    );
+  }
+
+  function renderLabelControl(drawn, presses) {
+    const form = state.labelForm;
+    const labelPress = presses.find((p) => p.action === "thread.label");
+    const labelBusy = labelPress?.stage === "saving" || labelPress?.stage === "checking";
+
+    if (form) {
+      const budgetChoices = [...(state.choices?.budgets ?? [])];
+      if (!budgetChoices.some((b) => b.id === drawn.budget.id)) {
+        budgetChoices.push(drawn.budget);
+      }
+      if (!budgetChoices.some((b) => b.id === "unassigned")) {
+        budgetChoices.push({ id: "unassigned", name: "Unassigned" });
+      }
+      const typeSlugs = [...(state.choices?.workTypes ?? FALLBACK_WORK_TYPE_CHOICES.map((c) => c.value))];
+      if (form.workType && !typeSlugs.includes(form.workType)) {
+        typeSlugs.unshift(form.workType);
+      }
+      const usedPools = (drawn.used ?? []).filter((u) => u.thread > 0);
+      const moveLabel =
+        usedPools.length > 0
+          ? `Move this week’s ${andList(usedPools.map((u) => `${pct(u.thread)} of ${u.pool.name}`))}`
+          : "Move this week’s usage";
+      const formNotice = form.refusal || form.conflictMessage;
+
+      return h(
+        "form",
+        {
+          class: "w-form",
+          "aria-label": "What this thread is for",
+          onkeydown: (e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              state.labelForm = null;
+              setPendingFocus("details-label-btn", { allowFocusEntry: true });
+              render();
+            }
+          },
+          onsubmit: (e) => {
+            e.preventDefault();
+            submitLabelForm(drawn);
+          },
+        },
+        formNotice
+          ? h(
+              "p",
+              { class: `b-line ${form.refusal ? "b-error" : "b-warning"}`, role: form.refusal ? "alert" : "status" },
+              createIcon(doc, form.refusal ? "circle-alert" : "info"),
+              h("span", null, formNotice),
+            )
+          : null,
+        renderPressFeedback("label", presses),
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "broam-lf-budget" }, "Budget"),
+          h(
+            "select",
+            {
+              id: "broam-lf-budget",
+              class: "b-input",
+              "data-focus": "details-label-budget",
+              disabled: labelBusy || Boolean(state.transport),
+              value: form.owner,
+              onchange: (e) => {
+                form.owner = e.currentTarget.value;
+                form.conflictMessage = null;
+                form.refusal = null;
+                render();
+              },
+            },
+            budgetChoices.map((b) => h("option", { value: b.id, selected: b.id === form.owner }, b.name)),
+          ),
+        ),
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "broam-lf-type" }, "Type of work"),
+          h(
+            "select",
+            {
+              id: "broam-lf-type",
+              class: "b-input",
+              "data-focus": "details-label-type",
+              disabled: labelBusy || Boolean(state.transport),
+              value: form.workType,
+              onchange: (e) => {
+                form.workType = e.currentTarget.value;
+                form.conflictMessage = null;
+                form.refusal = null;
+                render();
+              },
+            },
+            h("option", { value: "", selected: form.workType === "" }, "None"),
+            typeSlugs.map((slug) => h("option", { value: slug, selected: slug === form.workType }, workTypeLabel(slug))),
+          ),
+        ),
+        h(
+          "label",
+          { class: "b-check" },
+          h("input", {
+            type: "checkbox",
+            "data-focus": "details-label-whole",
+            checked: form.wholePeriod,
+            disabled: labelBusy || Boolean(state.transport),
+            onchange: (e) => {
+              form.wholePeriod = e.currentTarget.checked;
+              render();
+            },
+          }),
+          h("span", null, moveLabel),
+        ),
+        h(
+          "div",
+          { class: "b-acts" },
+          h(
+            "button",
+            {
+              type: "submit",
+              class: "b-btn b-primary",
+              "data-focus": "details-label-save",
+              disabled: !canSendChange(),
+              "aria-busy": labelBusy ? "true" : null,
+            },
+            labelBusy ? createIcon(doc, "loader-circle", "spin") : null,
+            "Save",
+          ),
+          createButton(doc, h, {
+            kind: "b-ghost",
+            text: "Cancel",
+            focusId: "details-label-cancel",
+            disabled: labelBusy,
+            onclick: () => {
+              state.labelForm = null;
+              setPendingFocus("details-label-btn", { allowFocusEntry: true });
+              render();
+            },
+          }),
+        ),
+      );
+    }
+
+    const typeText = drawn.label?.["work-type"]?.value ? workTypeLabel(drawn.label["work-type"].value) : null;
+    const labelSummary = typeText ? `${drawn.budget.name} · ${typeText}` : drawn.budget.name;
+    const actionWord = drawn.budget.id === "unassigned" && !drawn.label?.owner?.value ? "Set budget" : "Change";
+    return [
+      renderPressFeedback("label", presses),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "w-label",
+          "data-focus": "details-label-btn",
+          disabled: !canSendChange(),
+          onclick: () => openLabelForm(drawn),
+        },
+        createIcon(doc, "tag"),
+        h("span", null, labelSummary),
+        h("em", null, actionWord),
+      ),
+    ];
+  }
+
+  function renderAnotherForm(drawn, offer, busy, overridePress) {
+    const form = state.otherForm;
+    const parsed = parseOverrideAmount(form.text);
+    const lastsText = parsed.ok ? formatLasts(offer["minutes-for-each-percent"], parsed.value) : null;
+    const poolNames = andList((drawn.used ?? []).map((u) => u.pool.name)) || "provider";
+    const isBusyOther = busy && overridePress?.meta?.buttonKey === "other";
+    const showInvalid = !parsed.ok && (form.tried || form.text.trim() !== "");
+    const hintText = parsed.ok ? (lastsText ?? "") : parsed.message;
+    const hintId = "broam-another-hint";
+
+    return h(
+      "form",
+      {
+        class: "b-another",
+        novalidate: true,
+        onkeydown: (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            state.otherForm = null;
+            setPendingFocus("details-another-btn", { allowFocusEntry: true });
+            render();
+          }
+        },
+        onsubmit: (e) => {
+          e.preventDefault();
+          form.tried = true;
+          const check = parseOverrideAmount(form.text);
+          if (!check.ok || !canSendChange()) {
+            render();
+            return;
+          }
+          pressOverride(drawn, check.value, "other");
+        },
+      },
+      h("label", { class: "b-sr", for: "broam-another-input" }, `Percent of ${poolNames}’s week`),
+      h(
+        "span",
+        { class: "b-field" },
+        h("input", {
+          id: "broam-another-input",
+          "data-focus": "details-another-input",
+          type: "text",
+          inputmode: "decimal",
+          autocomplete: "off",
+          value: form.text,
+          "aria-invalid": showInvalid ? "true" : null,
+          "aria-describedby": hintText ? hintId : null,
+          oninput: (e) => {
+            form.text = e.currentTarget.value;
+            render();
+          },
+          onkeydown: (e) => {
+            if (e.key === "Enter" && e.isComposing) e.preventDefault();
+          },
+        }),
+        h("span", { "aria-hidden": "true" }, "%"),
+      ),
+      h(
+        "button",
+        {
+          type: "submit",
+          class: "b-btn b-primary",
+          "data-focus": "details-another-submit",
+          disabled: !parsed.ok || !canSendChange(),
+          "aria-busy": isBusyOther ? "true" : null,
+        },
+        isBusyOther ? createIcon(doc, "loader-circle", "spin") : null,
+        "Override",
+      ),
+      hintText ? h("span", { id: hintId, class: showInvalid ? "b-error" : "b-dim" }, hintText) : null,
+    );
+  }
+
+  function renderOverrideGroup(drawn, blocked, presses) {
+    const offer = blocked?.override;
+    if (!offer) return null;
+    const busy = !canSendChange();
+    const overridePress = presses.find((p) => p.action === "override.grant");
+    const busyKey = overridePress && (overridePress.stage === "saving" || overridePress.stage === "checking") ? overridePress.meta?.buttonKey : null;
+    const highNeed = blocked.need?.state === "given" ? blocked.need.high : null;
+
+    const amountButton = (focusId, buttonKey, amount, leftText, rightText, subText, highlight = false) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: `w-amount${highlight ? " w-first" : ""}`,
+          "data-focus": focusId,
+          "aria-busy": busyKey === buttonKey ? "true" : null,
+          "aria-disabled": busy ? "true" : null,
+          onclick: () => {
+            if (!canSendChange()) return;
+            pressOverride(drawn, amount, buttonKey);
+          },
+        },
+        h("span", null, h("b", null, leftText), subText ? h("small", null, subText) : null),
+        h("small", null, busyKey === buttonKey ? createIcon(doc, "loader-circle", "spin") : rightText),
+      );
+
+    const noLimitDay = offer.until ? formatShortDay(offer.until) : "";
+
+    return h(
+      "div",
+      { class: "w-over", role: "group", "aria-label": "Override" },
+      h("p", null, h("b", null, "Override"), h("span", { class: "b-dim" }, "and the threads it starts")),
+      renderPressFeedback("override", presses),
+      (offer.amounts ?? []).map((amount, idx) =>
+        amountButton(
+          `details-override-${idx}`,
+          String(amount),
+          amount,
+          pct(amount),
+          reserveLeavesText(offer["reserve-left"], amount),
+          formatLasts(offer["minutes-for-each-percent"], amount),
+          highNeed !== null && idx === 0 && round1(amount) === round1(highNeed),
+        ),
+      ),
+      state.otherForm
+        ? renderAnotherForm(drawn, offer, busy, overridePress)
+        : h(
+            "button",
+            {
+              type: "button",
+              class: "w-amount",
+              "data-focus": "details-another-btn",
+              "aria-disabled": busy ? "true" : null,
+              onclick: () => {
+                if (!canSendChange()) return;
+                state.otherForm = { text: "8", tried: false };
+                setPendingFocus("details-another-input", { allowFocusEntry: true, select: true });
+                render();
+              },
+            },
+            h("span", null, h("b", null, "Another amount")),
+          ),
+      amountButton(
+        "details-override-no-limit",
+        "no-limit",
+        "no-limit",
+        noLimitDay ? `No limit until ${noLimitDay}` : "No limit",
+        "",
+        null,
+        false,
+      ),
+    );
+  }
+
+  function renderMoveControl(drawn, blocked, presses) {
+    const ap = blocked?.["another-provider"];
+    if (!ap || drawn.state !== "held" || !drawn["held-run"]) return null;
+    const busy = !canSendChange();
+    const movePress = presses.find((p) => p.action === "thread.move");
+    const isBusyMove = Boolean(movePress && (movePress.stage === "saving" || movePress.stage === "checking"));
+
+    return h(
+      "div",
+      { class: "w-over" },
+      renderPressFeedback("move", presses),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "w-amount",
+          "data-focus": "details-move-btn",
+          "aria-busy": isBusyMove ? "true" : null,
+          "aria-disabled": busy ? "true" : null,
+          onclick: () => {
+            if (!canSendChange()) return;
+            pressMove(drawn, ap);
+          },
+        },
+        h(
+          "span",
+          { class: "w-go" },
+          createProviderMark(doc, ap.pool.provider, 14),
+          h(
+            "span",
+            { class: "w-go-text" },
+            h("b", null, `Continue with ${ap["provider-name"]}`),
+            h("span", { class: "w-go-model" }, ap["model-name"]),
+          ),
+        ),
+        h("small", null, isBusyMove ? createIcon(doc, "loader-circle", "spin") : `${pct(ap.left)} left`),
+      ),
+    );
+  }
+
+  function renderNeedAndAsk(drawn, blocked, presses) {
+    if (!blocked) return null;
+    const nodes = [];
+    const need = blocked.need;
+    if (need?.state === "given") {
+      nodes.push(
+        h(
+          "div",
+          { class: "w-need" },
+          h("p", null, h("b", null, `Needs ${round1(need.low)}–${pct(need.high)}: `), need.what),
+          need.how ? h("p", { class: "b-dim b-num" }, need.how) : null,
+        ),
+      );
+    } else if (need?.state === "none") {
+      nodes.push(h("p", { class: "b-dim" }, "No estimate"));
+    }
+
+    const ask = blocked.ask;
+    if (ask && drawn.state === "held" && drawn["held-run"]) {
+      const busy = !canSendChange();
+      const askPress = presses.find((p) => p.action === "need.ask");
+      const isBusyAsk = Boolean(askPress && (askPress.stage === "saving" || askPress.stage === "checking"));
+      nodes.push(
+        h(
+          "div",
+          { class: "w-ask" },
+          renderPressFeedback("ask", presses),
+          h(
+            "button",
+            {
+              type: "button",
+              class: ask["worth-it"] ? "b-btn" : "b-link",
+              "data-focus": "details-ask-btn",
+              "aria-busy": isBusyAsk ? "true" : null,
+              "aria-disabled": busy ? "true" : null,
+              onclick: () => {
+                if (!canSendChange()) return;
+                pressAsk(drawn);
+              },
+            },
+            isBusyAsk ? createIcon(doc, "loader-circle", "spin") : null,
+            "Ask what it needs",
+          ),
+          h("small", { class: "b-dim b-num" }, `~${pct(ask.cost)}`),
+        ),
+      );
+    } else {
+      const askFeedback = renderPressFeedback("ask", presses);
+      if (askFeedback.length > 0) nodes.push(...askFeedback);
+    }
+
+    return nodes.length > 0 ? nodes : null;
+  }
+
+  function render() {
+    const savedFocus = captureFocus(root);
+    const explicitFocus = pendingFocusKeys;
+    const allowFocusEntry = pendingAllowFocusEntry;
+    const selectInput = pendingSelectInput;
+    pendingFocusKeys = [];
+    pendingAllowFocusEntry = false;
+    pendingSelectInput = false;
+
+    const children = [];
+
+    if (!state.scope?.isServerThread || !currentRef()) {
+      state.drawnThread = null;
+      children.push(h("p", { class: "b-dim" }, "Not started yet"));
+      shell.replaceChildren(...children);
+      clearElapsedTicker();
+      return;
+    }
+
+    if (state.loading && (!state.callerVerified || !state.threadView)) {
+      state.drawnThread = null;
+      shell.setAttribute("aria-busy", "true");
+      children.push(
+        h("i", { class: "b-skel", style: "inline-size:70%" }),
+        h("i", { class: "b-skel", style: "inline-size:90%" }),
+        h("i", { class: "b-skel", style: "inline-size:50%" }),
+      );
+      shell.replaceChildren(...children);
+      clearElapsedTicker();
+      return;
+    }
+    shell.removeAttribute("aria-busy");
+
+    // Before Broam has verified who asks, never render figures or buttons from an earlier session.
+    if (!state.callerVerified) {
+      state.drawnThread = null;
+      if (state.transport?.kind === "denied") {
+        children.push(
+          h("p", { class: "w-head b-warning" }, createIcon(doc, "plug-zap"), h("span", null, "Broam is not connected")),
+          h("p", { class: "b-dim" }, state.transport.message || "Set Broam’s address in Settings → Plugins."),
+          h(
+            "div",
+            { class: "w-pad" },
+            typeof host.openSettings === "function"
+              ? createButton(doc, h, { text: "Open settings", focusId: "details-settings-btn", onclick: () => host.openSettings() })
+              : null,
+            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+          ),
+        );
+      } else if (state.transport?.kind === "unauthenticated") {
+        children.push(
+          h("p", { class: "w-head b-error", role: "alert" }, createIcon(doc, "circle-alert"), h("span", null, "Sign-in ended")),
+          h("p", { class: "b-dim" }, state.transport.message),
+          h(
+            "div",
+            { class: "w-pad" },
+            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+          ),
+        );
+      } else if (state.transport?.kind === "refused") {
+        children.push(
+          h("p", { class: "b-dim" }, state.transport.message),
+          h(
+            "div",
+            { class: "w-pad" },
+            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+          ),
+        );
+      } else if (state.transport?.kind === "unreachable") {
+        children.push(
+          h("p", { class: "w-head b-warning" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
+          h("p", { class: "b-dim" }, "Budgets may not be applied."),
+          h(
+            "div",
+            { class: "w-pad" },
+            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+          ),
+        );
+      }
+      shell.replaceChildren(...children.flat().filter(Boolean));
+      restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+      clearElapsedTicker();
+      return;
+    }
+
+    const drawn = state.threadView;
+    state.drawnThread = drawn;
+    const presses = getThreadPresses();
+
+    // Unreachable after figures were loaded: show last-known figures with age, no buttons (except Retry / open press).
+    if (state.transport?.kind === "unreachable") {
+      const ageText = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
+      const openPress = presses.find((p) => p.stage === "open");
+      children.push(
+        h("p", { class: "w-head b-warning" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
+        h("p", { class: "b-dim" }, `Budgets may not be applied.${ageText}`),
+        openPress
+          ? h(
+              "div",
+              { class: "w-press-box", role: "alert" },
+              h("p", { class: "b-line b-error" }, createIcon(doc, "circle-alert"), h("span", null, `Outcome unknown: ${openPress.label}.`)),
+              h(
+                "div",
+                { class: "b-acts" },
+                createButton(doc, h, {
+                  kind: "b-primary",
+                  text: "Try again",
+                  focusId: "details-retry-press",
+                  disabled: anyBusyPress(),
+                  onclick: () => void retryDetailsPress(openPress),
+                }),
+                createButton(doc, h, {
+                  kind: "b-ghost",
+                  text: "Dismiss",
+                  focusId: "details-dismiss-press",
+                  disabled: anyBusyPress(),
+                  onclick: () => dismissDetailsPress(openPress),
+                }),
+              ),
+            )
+          : h(
+              "div",
+              { class: "w-pad" },
+              createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+            ),
+        drawn ? renderUsageRows(drawn) : null,
+        drawn ? renderLabelControl(drawn, presses) : null,
+      );
+      shell.replaceChildren(...children.flat().filter(Boolean));
+      restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+      clearElapsedTicker();
+      return;
+    }
+
+    if (!drawn) {
+      shell.replaceChildren();
+      clearElapsedTicker();
+      return;
+    }
+
+    // Track which feedback places are rendered inline inside their action section;
+    // any error or open press whose section vanished after a state transition renders at top.
+    const renderedPlaces = new Set(["label"]);
+    const openOverrides = (drawn.overrides ?? []).filter((ov) => ov.state === "open");
+    const blocked = drawn.blocked;
+    const providerLimit = isProviderLimitBlocked(blocked);
+
+    const topFeedbackSlot = [];
+
+    if (drawn.state === "free" && openOverrides.length > 0) {
+      renderedPlaces.add("withdraw");
+      const summaries = summarizeOpenOverrides(openOverrides);
+      children.push(
+        topFeedbackSlot,
+        h("p", { class: "w-head b-success" }, createIcon(doc, "lock-open"), h("span", null, "Override")),
+        summaries.map((s) => {
+          const until = formatReopens({ at: s.until, about: false });
+          const main = s.noLimit
+            ? `No limit on ${s.pool.name} until ${until}`
+            : `${round1(s.used)} of ${pct(s.amount)} of ${s.pool.name} used, until ${until}`;
+          const who = s.people.length > 0 ? `. ${andList(s.people)}` : "";
+          return h("p", { class: "b-dim" }, `${main}${who}`);
+        }),
+        openOverrides.length > 1
+          ? h(
+              "p",
+              { class: "b-dim" },
+              openOverrides.map((ov) => `${ov.by} ${formatOverrideAmount(ov.amount)}`).join(" · "),
+            )
+          : null,
+        renderEstimatedLine(drawn),
+        renderUsageRows(drawn),
+        renderLabelControl(drawn, presses),
+        renderPressFeedback("withdraw", presses),
+        h(
+          "div",
+          { class: "w-pad" },
+          openOverrides.map((ov, idx) => {
+            const wp = presses.find((p) => p.scopeKey === `${currentPrefix()}withdraw:${ov.id}`);
+            const busyWp = Boolean(wp && (wp.stage === "saving" || wp.stage === "checking"));
+            const btnLabel = openOverrides.length === 1 ? "Withdraw override" : `Withdraw ${ov.by} (${formatOverrideAmount(ov.amount)})`;
+            return h(
+              "button",
+              {
+                type: "button",
+                class: "b-btn",
+                "data-focus": `details-withdraw-${idx}`,
+                "aria-busy": busyWp ? "true" : null,
+                "aria-disabled": !canSendChange() ? "true" : null,
+                onclick: () => {
+                  if (!canSendChange()) return;
+                  pressWithdraw(ov);
+                },
+              },
+              busyWp ? createIcon(doc, "loader-circle", "spin") : null,
+              btnLabel,
+            );
+          }),
+        ),
+      );
+    } else if (drawn.state === "free") {
+      const recentlyWithdrawn = state.lastWithdrawn || (drawn.running && drawn.overrides?.[0]?.state === "withdrawn");
+      children.push(
+        topFeedbackSlot,
+        drawn.continued
+          ? [
+              h("p", { class: "w-head b-success" }, createIcon(doc, "circle-check"), h("span", null, `Continued ${formatClockTime(drawn.continued.at)}`)),
+              h("p", { class: "b-dim" }, drawn.continued.text),
+            ]
+          : drawn.moved
+            ? [
+                h("p", { class: "w-head b-info" }, createIcon(doc, "arrow-right"), h("span", null, `Moved from ${drawn.moved.from.name} to ${drawn.moved.to.name}`)),
+                h("p", { class: "b-dim" }, `${drawn.moved.text}, ${formatShortTime(drawn.moved.at)}`),
+              ]
+            : drawn.release
+              ? [
+                  h("p", { class: "w-head b-info" }, createIcon(doc, "hourglass"), h("span", null, "Ready work")),
+                  h(
+                    "p",
+                    { class: "b-dim" },
+                    `${round1(drawn.release.used)} of ${pct(drawn.release.amount)} used, since ${formatClockTime(drawn.release.at)}`,
+                  ),
+                ]
+              : recentlyWithdrawn
+                ? h("p", { class: "b-dim" }, "Override withdrawn. This turn runs to its end.")
+                : null,
+        renderUsageRows(drawn),
+        renderLabelControl(drawn, presses),
+        renderEstimatedLine(drawn),
+      );
+    } else if (drawn.state === "answering" && blocked) {
+      renderedPlaces.add("override");
+      const since = blocked.need?.state === "asking" ? blocked.need.since : null;
+      children.push(
+        topFeedbackSlot,
+        h(
+          "p",
+          { class: "w-head b-info", role: "status" },
+          createIcon(doc, "gauge"),
+          h("span", null, "Estimating"),
+          since ? h("span", { class: "b-num", "data-elapsed-since": since, "aria-hidden": "true" }, formatElapsedSeconds(since)) : null,
+        ),
+        blocked.reasons?.length > 0
+          ? h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text)))
+          : null,
+        renderEstimatedLine(drawn),
+        renderUsageRows(drawn),
+        renderOverrideGroup(drawn, blocked, presses),
+        renderLabelControl(drawn, presses),
+      );
+    } else if (blocked) {
+      // state === "held" || state === "blocked"
+      const reopensText = formatReopens(blocked.reopens, { short: true });
+      const firstPoolName = drawn.used?.[0]?.pool?.name ?? "Provider";
+      const heading = providerLimit
+        ? `${firstPoolName}’s limit is reached`
+        : drawn.state === "held"
+          ? `Held until ${reopensText}`
+          : drawn.running
+            ? `Next turn waits until ${reopensText}`
+            : `Next message waits until ${reopensText}`;
+      const recentlyWithdrawn = drawn.running && (state.lastWithdrawn || drawn.overrides?.[0]?.state === "withdrawn");
+
+      if (blocked["another-provider"] && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("move");
+      if (blocked.ask && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("ask");
+      if (blocked.override && !providerLimit) renderedPlaces.add("override");
+
+      children.push(
+        topFeedbackSlot,
+        h("p", { class: "w-head b-warning" }, createIcon(doc, "lock"), h("span", null, heading)),
+        providerLimit && blocked.reasons.length === 1
+          ? null
+          : h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))),
+        recentlyWithdrawn ? h("p", { class: "b-dim" }, "Override withdrawn. This turn runs to its end.") : null,
+        renderEstimatedLine(drawn),
+        renderUsageRows(drawn),
+        renderMoveControl(drawn, blocked, presses),
+        renderNeedAndAsk(drawn, blocked, presses),
+        providerLimit ? h("p", { class: "b-dim" }, `Resets ${reopensText}. No override.`) : renderOverrideGroup(drawn, blocked, presses),
+        renderLabelControl(drawn, presses),
+      );
+    }
+
+    // Any error or open press whose section is no longer on screen (for example, `not-held` after a thread went on by itself)
+    // is rendered at top so Broam's refusal words stay visible right beside the new state.
+    const orphanPlaces = new Set(["top"]);
+    if (state.placeError && !renderedPlaces.has(state.placeError.place)) {
+      orphanPlaces.add(state.placeError.place);
+    }
+    for (const press of presses) {
+      const p = press.meta?.place ?? "top";
+      if (!renderedPlaces.has(p)) orphanPlaces.add(p);
+    }
+    for (const place of orphanPlaces) {
+      topFeedbackSlot.push(...renderPressFeedback(place, presses));
+    }
+
+    shell.replaceChildren(...children.flat(Infinity).filter(Boolean));
+    const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+    if (selectInput && focusedKey) {
+      const el = [...root.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focusedKey);
+      el?.select?.();
+    }
+    if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
+      for (const entry of activePressFocus.values()) {
+        if (entry?.key === savedFocus.key) entry.key = focusedKey;
+      }
+    }
+    syncElapsedTicker();
+  }
+
+  const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
+    if (signal?.aborted) return;
+    if (reason === "session") {
+      resetSessionLocalState();
+      render();
+      return;
+    }
+    if (reason === "press-settled" && detail?.press) {
+      if (detail.press === lastSettledBySelf) {
+        lastSettledBySelf = null;
+        return;
+      }
+      if (detail.press.scopeKey.startsWith(currentPrefix()) && (state.callerVerified || detail.kind === "unauthenticated")) {
+        settlePressOutcome(detail, { place: detail.press.meta?.place ?? "top" });
+      } else if (detail.ok && state.callerVerified) {
+        void loadThread({ silent: true });
+      }
+      return;
+    }
+    if (reason === "press") {
+      if (detail === lastSettledBySelf) {
+        lastSettledBySelf = null;
+        return;
+      }
+      render();
+      return;
+    }
+    if (reason === "change" && state.callerVerified && !detail?.scopeKey?.startsWith(currentPrefix())) {
+      void loadThread({ silent: true });
+    }
+  });
+
+  const onVisibilityChange = () => {
+    if (signal?.aborted) return;
+    if (isVisible()) {
+      void loadThread({ silent: true });
+    } else {
+      pollTimer = clearTimer(pollTimer);
+    }
+  };
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+
+  const dispose = () => {
+    unsubSettings();
+    unsubStore();
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
+    threadController?.abort();
+    choicesController?.abort();
+    pollTimer = clearTimer(pollTimer);
+    clearElapsedTicker();
+  };
+  signal?.addEventListener("abort", dispose, { once: true });
+
+  render();
+  if (state.scope?.isServerThread && currentRef() && isVisible()) {
+    void loadThread();
+  }
+
+  return {
+    update(nextScope) {
+      if (signal?.aborted) return;
+      const prevRef = currentRef();
+      const nextRef = nextScope?.thread ?? null;
+      const sameThread =
+        Boolean(prevRef && nextRef && prevRef.environmentId === nextRef.environmentId && prevRef.threadId === nextRef.threadId) &&
+        Boolean(state.scope?.isServerThread) === Boolean(nextScope?.isServerThread);
+      state.scope = nextScope ?? { thread: null, project: null, isServerThread: false };
+      if (sameThread) {
+        if (state.transport) void loadThread({ silent: true });
+        return;
+      }
+      threadController?.abort();
+      pollTimer = clearTimer(pollTimer);
+      clearElapsedTicker();
+      state.loading = Boolean(state.scope.isServerThread && nextRef);
+      state.threadView = null;
+      state.drawnThread = null;
+      state.fetchedAt = null;
+      state.transport = null;
+      state.placeError = null;
+      state.otherForm = null;
+      state.labelForm = null;
+      state.lastWithdrawn = false;
+      render();
+      if (state.scope.isServerThread && nextRef && isVisible()) {
+        void loadThread();
+      }
+    },
+    focus() {
+      if (!focusByKey(root, "details-move-btn", "details-override-0", "details-withdraw-0", "details-label-btn", "details-retry-btn")) {
+        shell.querySelector("button, input, select, [tabindex='0']")?.focus();
+      }
+    },
+    dispose,
+  };
+}

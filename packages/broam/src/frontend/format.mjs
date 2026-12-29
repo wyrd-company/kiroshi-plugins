@@ -269,6 +269,49 @@ export function parsePercentInput(raw) {
   return { ok: true, value: round1(value) };
 }
 
+/** Parses an override amount: tenths from 0.1 to 100. Rejects zero, out-of-range, and finer than tenths. */
+export function parseOverrideAmount(raw) {
+  const cleaned = String(raw ?? "").trim().replace(/%$/u, "").trim();
+  if (cleaned === "") return { ok: false, message: "From 0.1 to 100" };
+  const value = Number(cleaned);
+  if (!Number.isFinite(value) || value < 0.1 || value > 100) return { ok: false, message: "From 0.1 to 100" };
+  const rounded = round1(value);
+  if (Math.abs(value - rounded) > 1e-9) return { ok: false, message: "From 0.1 to 100, in tenths" };
+  return { ok: true, value: rounded };
+}
+
+/** Formats about how long an override lasts at `minutesPerPercent`, or `null` when unknown. */
+export function formatLasts(minutesPerPercent, amount) {
+  if (minutesPerPercent === null || minutesPerPercent === undefined || !Number.isFinite(minutesPerPercent)) return null;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) return null;
+  const totalMinutes = minutesPerPercent * amount;
+  if (totalMinutes < 5) return `~${Math.max(1, Math.round(totalMinutes))} min`;
+  if (totalMinutes < 55) return `~${Math.round(totalMinutes / 5) * 5} min`;
+  const halfHours = Math.round(totalMinutes / 30) / 2;
+  const formatted = String(halfHours).replace(".5", "½").replace(/^0/u, "");
+  return `~${formatted} h`;
+}
+
+/** Formats elapsed seconds since an ISO timestamp, such as "4 s". */
+export function formatElapsedSeconds(sinceIso, nowMs = Date.now()) {
+  const date = safeDate(sinceIso);
+  if (!date) return "0 s";
+  return `${Math.max(0, Math.floor((nowMs - date.getTime()) / 1000))} s`;
+}
+
+/** Formats a Broam `Amount` ("no-limit" or tenths percent). */
+export function formatOverrideAmount(amount) {
+  if (amount === "no-limit") return "No limit";
+  return pct(amount);
+}
+
+/** Formats a UTC timestamp's weekday in full, such as "Wednesday". */
+export function formatLongDay(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-GB", { weekday: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
 export function noteText(division, note) {
   const poolName = poolNameById(division, note.pool);
   if (note.kind === "less") return `${poolName}: ${pct(note.share)} (all that is left there)`;

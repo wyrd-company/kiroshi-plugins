@@ -28,6 +28,7 @@ const MODULES = [
   "limits.mjs",
   "week.mjs",
   "page.mjs",
+  "details.mjs",
   "fields.mjs",
   "entry.mjs",
 ];

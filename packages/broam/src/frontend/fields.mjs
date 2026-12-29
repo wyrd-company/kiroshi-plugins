@@ -83,9 +83,13 @@ const fieldCoordinator = {
 
     const combined = AbortSignal.any([owner.signal, controller.signal]);
     const answer = await fetchThreads(host, [...byKey.values()], { signal: combined, viewSignal: owner.signal });
-    if (seq !== this.requestSeq || controller.signal.aborted || owner.signal.aborted || answer.kind === "session_changed") return;
+    if (seq !== this.requestSeq || controller.signal.aborted || owner.signal.aborted) return;
 
     if (!answer.ok) {
+      if (answer.kind === "session_changed") {
+        this.scheduleRefresh();
+        return;
+      }
       if (answer.kind !== "cancelled") {
         const message =
           answer.kind === "denied"
@@ -98,6 +102,10 @@ const fieldCoordinator = {
         }
       }
       return;
+    }
+
+    if (answer.result.caller) {
+      broamStore.syncCaller(answer.result.caller, answer.sessionId);
     }
 
     const { threads: entries, budgets, "work-types": workTypes } = answer.result;
