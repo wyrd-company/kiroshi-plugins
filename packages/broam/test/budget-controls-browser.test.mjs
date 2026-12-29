@@ -238,14 +238,18 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
+  const waitForOverviewAfter = async (beforeCount) => {
     const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
+    while (overviewCount <= beforeCount && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 20));
     }
     await new Promise((r) => setTimeout(r, 60));
+  };
+
+  const renewAndWait = async () => {
+    const before = overviewCount;
+    await page.evaluate("window.__broamTest.triggerRenewal()");
+    await waitForOverviewAfter(before);
   };
 
   await page.goto(harness.url);
@@ -268,8 +272,10 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
     true,
     "lends switch with same meaning must stay exact same element across renewal",
   );
+  const ovBeforeLend = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="toast-undo"]\') !== null');
+  await waitForOverviewAfter(ovBeforeLend);
   assert.equal(recorded.filter((r) => r.action === "lending.save").length, 1);
 
   // 1b. Changed meaning across renewal (revision bumps): new element & nothing sent!
@@ -297,8 +303,10 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   serverOverview.at = "2027-03-07T09:57:00Z";
   await renewAndWait();
   assert.equal(await page.evaluate(`window.__savedEl === window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)})`), true);
+  const ovBeforeHold = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\') !== null');
+  await waitForOverviewAfter(ovBeforeHold);
   assert.equal(recorded.filter((r) => r.action === "workspace.hold").length, 1);
 
   // Changed meaning (revision bumps while held) -> nothing sent!
@@ -615,14 +623,18 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
+  const waitForOverviewAfter = async (beforeCount) => {
     const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
+    while (overviewCount <= beforeCount && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 20));
     }
     await new Promise((r) => setTimeout(r, 60));
+  };
+
+  const renewAndWait = async () => {
+    const before = overviewCount;
+    await page.evaluate("window.__broamTest.triggerRenewal()");
+    await waitForOverviewAfter(before);
   };
 
   await page.goto(harness.url);
@@ -661,8 +673,10 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   serverOverview.at = "2027-03-07T09:56:00Z";
   await renewAndWait();
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')'), true);
+  const ovBeforeShareSave = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\') === null');
+  await waitForOverviewAfter(ovBeforeShareSave);
   assert.equal(recorded.filter((r) => r.action === "shares.save").length, 1);
 
   // --- 2. budget.add (add-budget-submit) ---
@@ -704,8 +718,10 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   serverOverview.at = "2027-03-07T09:57:00Z";
   await renewAndWait();
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="add-budget-submit"]\')'), true);
+  const ovBeforeAdd = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place") === null');
+  await waitForOverviewAfter(ovBeforeAdd);
   assert.equal(recorded.filter((r) => r.action === "budget.add").length, 1);
 
   // --- 3. budget.edit (edit-budget-submit) & budget.remove (edit-budget-remove) ---
@@ -761,13 +777,16 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   serverOverview.at = "2027-03-07T09:58:00Z";
   await renewAndWait();
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-submit"]\')'), true);
+  const ovBeforeEdit = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail") === null');
+  await waitForOverviewAfter(ovBeforeEdit);
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 1);
 
   // 3d. Edit Remove same meaning across renewal -> stays same element & sends!
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edit-btn-billing"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\') !== null');
+  await waitFor(page, '!window.__broamTest.getRoot().querySelector("form.b-detail")?.textContent.includes("Checking…")');
   pos = await centerOf(page, '[data-action="edit-budget-remove"]');
   await page.evaluate('window.__savedEl = window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\')');
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
@@ -775,8 +794,10 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   serverOverview.at = "2027-03-07T09:59:00Z";
   await renewAndWait();
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\')'), true);
+  const ovBeforeRemove = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail") === null');
+  await waitForOverviewAfter(ovBeforeRemove);
   assert.equal(recorded.filter((r) => r.action === "budget.remove").length, 1);
 
   // --- 4. Work-type limit Save (cap-save) ---
