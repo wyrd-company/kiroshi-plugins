@@ -2167,7 +2167,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   assert.equal(edit2.payload.covers.some((s) => s.kind === "project" && s.project === "project-deps"), true);
   assert.equal(edit2.payload.covers.some((s) => s.kind === "project" && s.project === "project-store"), false);
 
-  // 3. Tick project-store while another session gives project-store to Billing -> keeps tick and shows Moves from Billing!
+  // 3. Tick project-store while another session gives project-store to Billing -> rebuild drops tick and shows conflict; re-ticking after seeing Billing owns it previews Moves from Billing!
   env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
   await waitTick(40);
   serverOverview.division.budgets.find((b) => b.id === "billing").covers.push({ kind: "project", workspace: WS, project: "project-store" });
@@ -2176,7 +2176,13 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
 
   env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`).click();
   await waitTick(100);
-  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, true, "explicit tick stays checked after sync");
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, false, "concurrent cover takeover drops tick on rebuild");
+  assert.match(env.root.querySelector("form.b-detail").textContent, /The division of the week changed since you saw it\./);
+
+  // Re-ticking project-store after seeing it belongs to Billing now counts as a deliberate change and previews Moves from Billing.
+  env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`).click();
+  await waitTick(80);
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, true, "re-tick after rebuild stays checked");
   assert.match(env.root.querySelector("form.b-detail").textContent, /Moves from Billing/);
 
   // 4. Gone project drops silently from the draft when its project disappears meanwhile.
@@ -2719,4 +2725,554 @@ test("Every revision-sending press names the revision drawn at that place when a
   env.root.querySelector(`[data-focus="ws-rm-${WS}"]`).click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "workspace.remove").at(-1).payload.revision, 20, "workspace.remove names drawn overview revision (20)");
+});
+
+test("Field-by-field rebuild table: name, cover (project, environment, group), share, limit, and reserve across all six cases", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  const CASES = [
+    "only-me",
+    "only-peer",
+    "both-different",
+    "both-same",
+    "reverted-before-rebuild",
+    "type-old-value-after-rebuild",
+  ];
+
+  const makeHarness = () => {
+    const serverOverview = makeOverview({ caller: "caller-table-1" });
+    serverOverview.division.revision = 4;
+    const seen = [];
+    const env = createPageEnv(async ({ action, payload }) => {
+      seen.push({ action, payload: structuredClone(payload) });
+      if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+      if (action === "budget.preview") {
+        const next = structuredClone(serverOverview.division);
+        const b = next.budgets.find((x) => x.id === payload.budget);
+        if (b) {
+          b.name = payload.name;
+          b.covers = structuredClone(payload.covers);
+        }
+        return {
+          result: {
+            result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          },
+        };
+      }
+      if (action === "budget.edit") {
+        if (payload.revision !== serverOverview.division.revision) {
+          return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+        }
+        serverOverview.division.revision += 1;
+        const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+        if (b) {
+          b.name = payload.name;
+          b.covers = structuredClone(payload.covers);
+        }
+        return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+      }
+      if (action === "shares.preview") {
+        const next = structuredClone(serverOverview.division);
+        for (const ch of payload.changes) {
+          if (ch.target.kind === "budget") {
+            const b = next.budgets.find((x) => x.id === ch.target.budget);
+            if (b) b.share = ch.share;
+          } else if (ch.target.kind === "reserve") {
+            next.reserve.share = ch.share;
+          } else if (ch.target.kind === "type-cap") {
+            const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
+            if (c && ch.share !== null) c.share = ch.share;
+          }
+        }
+        return {
+          result: {
+            result: {
+              division: next,
+              budget: null,
+              changes: payload.changes.map((ch) => ({ target: ch.target, pool: ch.pool, from: 10, to: ch.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 10 } })),
+              notes: [],
+              opens: [],
+              closes: [],
+              covers: [],
+              offers: [],
+            },
+          },
+        };
+      }
+      if (action === "shares.save") {
+        if (payload.revision !== serverOverview.division.revision) {
+          return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+        }
+        serverOverview.division.revision += 1;
+        for (const ch of payload.changes) {
+          if (ch.target.kind === "budget") {
+            const b = serverOverview.division.budgets.find((x) => x.id === ch.target.budget);
+            if (b) b.share = ch.share;
+          } else if (ch.target.kind === "reserve") {
+            serverOverview.division.reserve.share = ch.share;
+          } else if (ch.target.kind === "type-cap") {
+            const c = serverOverview.division.caps.find((x) => x["work-type"] === ch.target["work-type"]);
+            if (c && ch.share !== null) c.share = ch.share;
+          }
+        }
+        return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+      }
+      return { result: { refused: { code: "invalid-call", message: action } } };
+    });
+    return { env, serverOverview, seen };
+  };
+
+  const fields = [
+    {
+      name: "name",
+      open: async ({ env }) => {
+        env.root.querySelector('[data-focus="twist-storefront"]').click();
+        await waitTick(10);
+        env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+        await waitTick(40);
+      },
+      setUser: async ({ env }, val) => {
+        const inp = env.root.querySelector('[data-focus="ef-name-storefront"]');
+        inp.value = val;
+        inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+        await waitTick(180);
+      },
+      userVal: "My Name",
+      peerVal: "Peer Name",
+      startVal: "Storefront",
+      applyPeer: ({ serverOverview }, val) => {
+        serverOverview.division.budgets.find((b) => b.id === "storefront").name = val;
+        serverOverview.division.revision += 1;
+      },
+      applyUnrelatedPeer: ({ serverOverview }) => {
+        serverOverview.division.budgets.find((b) => b.id === "billing").share = 17;
+        serverOverview.division.revision += 1;
+      },
+      triggerRebuild: async ({ env }) => {
+        env.setVisibility("visible");
+        await waitTick(40);
+        // Trigger form rebuild via ticking/unticking or typing current value (or clicking Save if enabled).
+        const save = env.root.querySelector('form.b-detail button[type="submit"]');
+        if (save && !save.disabled) {
+          save.click();
+          await waitTick(100);
+        } else {
+          const inp = env.root.querySelector('[data-focus="ef-name-storefront"]');
+          inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+          await waitTick(200);
+        }
+      },
+      readDisplay: ({ env }) => env.root.querySelector('[data-focus="ef-name-storefront"]').value,
+      readConflict: ({ env }) => env.root.querySelector("form.b-detail")?.textContent ?? "",
+      canSave: ({ env }) => !env.root.querySelector('form.b-detail button[type="submit"]').disabled,
+      saveAndReadSaved: async ({ env, seen }) => {
+        env.root.querySelector('form.b-detail button[type="submit"]').click();
+        await waitTick(60);
+        return seen.filter((c) => c.action === "budget.edit").at(-1)?.payload.name;
+      },
+    },
+    ...([
+      { name: "cover-project", chk: `edit-storefront-chk-pr:${WS}/project-deps`, src: { kind: "project", workspace: WS, project: "project-deps" } },
+      { name: "cover-workspace", chk: `edit-storefront-chk-ws:${WS}`, src: { kind: "workspace", workspace: WS } },
+      { name: "cover-group", chk: "edit-storefront-chk-tg:g-search", src: { kind: "thread-group", "thread-group": "g-search" } },
+    ].map(({ name, chk, src }) => {
+      const sameSrc = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      return {
+        name,
+        open: async ({ env }) => {
+          env.root.querySelector('[data-focus="twist-storefront"]').click();
+          await waitTick(10);
+          env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+          await waitTick(40);
+        },
+        setUser: async ({ env }, val) => {
+          const el = env.root.querySelector(`[data-focus="${chk}"]`);
+          const wantChecked = val === "storefront";
+          if (el.checked !== wantChecked) {
+            el.click();
+            await waitTick(120);
+          }
+        },
+        userVal: "storefront",
+        peerVal: "billing",
+        startVal: "unassigned",
+        applyPeer: ({ serverOverview }, val) => {
+          for (const b of serverOverview.division.budgets) {
+            b.covers = b.covers.filter((c) => !sameSrc(c, src));
+          }
+          if (val !== "unassigned") {
+            serverOverview.division.budgets.find((b) => b.id === val).covers.push(structuredClone(src));
+          }
+          serverOverview.division.revision += 1;
+        },
+        applyUnrelatedPeer: ({ serverOverview }) => {
+          serverOverview.division.budgets.find((b) => b.id === "billing").share = 17;
+          serverOverview.division.revision += 1;
+        },
+        triggerRebuild: async ({ env }) => {
+          env.setVisibility("visible");
+          await waitTick(40);
+          const save = env.root.querySelector('form.b-detail button[type="submit"]');
+          if (save && !save.disabled) {
+            save.click();
+            await waitTick(100);
+          } else {
+            const inp = env.root.querySelector('[data-focus="ef-name-storefront"]');
+            inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+            await waitTick(200);
+          }
+        },
+        readDisplay: ({ env }) => (env.root.querySelector(`[data-focus="${chk}"]`)?.checked ? "storefront" : "not-storefront"),
+        expectedDisplay: (val) => (val === "storefront" ? "storefront" : "not-storefront"),
+        readConflict: ({ env }) => env.root.querySelector("form.b-detail")?.textContent ?? "",
+        canSave: ({ env }) => !env.root.querySelector('form.b-detail button[type="submit"]').disabled,
+        saveAndReadSaved: async ({ env, seen }) => {
+          env.root.querySelector('form.b-detail button[type="submit"]').click();
+          await waitTick(60);
+          const covers = seen.filter((c) => c.action === "budget.edit").at(-1)?.payload.covers ?? [];
+          return covers.some((c) => sameSrc(c, src)) ? "storefront" : "unassigned";
+        },
+        // For "after rebuild I choose the old value on purpose": since peer gave it to Billing (unchecked on Storefront),
+        // choosing Storefront (or unticking if both-same gave it to Storefront) is a deliberate change.
+        afterRebuildTarget: "storefront",
+      };
+    })),
+    {
+      name: "share",
+      open: async ({ env }) => {
+        env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+        await waitTick(10);
+      },
+      setUser: async ({ env }, val) => {
+        const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+        inp.value = String(val);
+        inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+        await waitTick(180);
+      },
+      userVal: "22",
+      peerVal: "18",
+      startVal: "15",
+      applyPeer: ({ serverOverview }, val) => {
+        serverOverview.division.budgets.find((b) => b.id === "billing").share = Number(val);
+        serverOverview.division.revision += 1;
+      },
+      applyUnrelatedPeer: ({ serverOverview }) => {
+        serverOverview.division.budgets.find((b) => b.id === "storefront").share = 38;
+        serverOverview.division.revision += 1;
+      },
+      triggerRebuild: async ({ env }) => {
+        env.setVisibility("visible");
+        await waitTick(40);
+        const save = env.root.querySelector('[data-focus="save-shares-btn"]');
+        if (save && !save.disabled) {
+          save.click();
+          await waitTick(100);
+        } else {
+          const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+          inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+          await waitTick(200);
+        }
+      },
+      readDisplay: ({ env }) => env.root.querySelector('[data-focus="bar-share-budget:billing-input"]').value,
+      readConflict: ({ env }) => env.root.querySelector(".d-says")?.textContent ?? "",
+      canSave: ({ env }) => Boolean(env.root.querySelector('[data-focus="save-shares-btn"]') && !env.root.querySelector('[data-focus="save-shares-btn"]').disabled),
+      saveAndReadSaved: async ({ env, seen }) => {
+        env.root.querySelector('[data-focus="save-shares-btn"]').click();
+        await waitTick(60);
+        return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
+      },
+    },
+    {
+      name: "limit",
+      open: async ({ env }) => {
+        env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
+        await waitTick(20);
+      },
+      setUser: async ({ env }, val) => {
+        const inp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+        inp.value = String(val);
+        inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+        await waitTick(180);
+      },
+      userVal: "12",
+      peerVal: "8",
+      startVal: "3",
+      applyPeer: ({ serverOverview }, val) => {
+        serverOverview.division.caps.find((c) => c["work-type"] === "dependency-updates").share = Number(val);
+        serverOverview.division.revision += 1;
+      },
+      applyUnrelatedPeer: ({ serverOverview }) => {
+        serverOverview.division.budgets.find((b) => b.id === "billing").share = 17;
+        serverOverview.division.revision += 1;
+      },
+      triggerRebuild: async ({ env }) => {
+        env.setVisibility("visible");
+        await waitTick(40);
+        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
+        if (save && !save.disabled) {
+          save.click();
+          await waitTick(100);
+        } else {
+          const inp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+          inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+          await waitTick(200);
+        }
+      },
+      readDisplay: ({ env }) => env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').value,
+      readConflict: ({ env }) => [...env.root.querySelectorAll(".d-says")].at(-1)?.textContent ?? "",
+      canSave: ({ env }) => {
+        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
+        return Boolean(save && !save.disabled);
+      },
+      saveAndReadSaved: async ({ env, seen }) => {
+        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
+        save.click();
+        await waitTick(60);
+        return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
+      },
+    },
+    {
+      name: "reserve",
+      open: async ({ env }) => {
+        env.root.querySelector('[data-focus="bar-share-reserve"]').click();
+        await waitTick(10);
+      },
+      setUser: async ({ env }, val) => {
+        const inp = env.root.querySelector('[data-focus="bar-share-reserve-input"]');
+        inp.value = String(val);
+        inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+        await waitTick(180);
+      },
+      userVal: "14",
+      peerVal: "8",
+      startVal: "10",
+      applyPeer: ({ serverOverview }, val) => {
+        serverOverview.division.reserve.share = Number(val);
+        serverOverview.division.revision += 1;
+      },
+      applyUnrelatedPeer: ({ serverOverview }) => {
+        serverOverview.division.budgets.find((b) => b.id === "billing").share = 17;
+        serverOverview.division.revision += 1;
+      },
+      triggerRebuild: async ({ env }) => {
+        env.setVisibility("visible");
+        await waitTick(40);
+        const save = env.root.querySelector('[data-focus="save-shares-btn"]');
+        if (save && !save.disabled) {
+          save.click();
+          await waitTick(100);
+        } else {
+          const inp = env.root.querySelector('[data-focus="bar-share-reserve-input"]');
+          inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+          await waitTick(200);
+        }
+      },
+      readDisplay: ({ env }) => env.root.querySelector('[data-focus="bar-share-reserve-input"]').value,
+      readConflict: ({ env }) => env.root.querySelector(".d-says")?.textContent ?? "",
+      canSave: ({ env }) => Boolean(env.root.querySelector('[data-focus="save-shares-btn"]') && !env.root.querySelector('[data-focus="save-shares-btn"]').disabled),
+      saveAndReadSaved: async ({ env, seen }) => {
+        env.root.querySelector('[data-focus="save-shares-btn"]').click();
+        await waitTick(60);
+        return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
+      },
+    },
+  ];
+
+  for (const field of fields) {
+    const expDisplay = field.expectedDisplay ?? ((v) => v);
+    for (const kind of CASES) {
+      const h = makeHarness();
+      try {
+        await waitTick(35);
+        await field.open(h);
+
+        if (kind === "only-me") {
+          await field.setUser(h, field.userVal);
+          field.applyUnrelatedPeer(h);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.userVal), `${field.name} [${kind}]: keeps user value`);
+          assert.equal(field.canSave(h), true, `${field.name} [${kind}]: Save stays enabled`);
+          assert.equal(await field.saveAndReadSaved(h), field.userVal, `${field.name} [${kind}]: saves user value`);
+        } else if (kind === "only-peer") {
+          field.applyPeer(h, field.peerVal);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.peerVal), `${field.name} [${kind}]: takes peer value`);
+          assert.doesNotMatch(field.readConflict(h), /The division of the week changed since you saw it\./, `${field.name} [${kind}]: no conflict when untouched`);
+          assert.equal(field.canSave(h), false, `${field.name} [${kind}]: Save disabled`);
+        } else if (kind === "both-different") {
+          await field.setUser(h, field.userVal);
+          field.applyPeer(h, field.peerVal);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.peerVal), `${field.name} [${kind}]: drops user draft and takes peer value`);
+          assert.match(field.readConflict(h), /The division of the week changed since you saw it\./, `${field.name} [${kind}]: shows conflict sentence`);
+          assert.equal(field.canSave(h), false, `${field.name} [${kind}]: Save disabled after dropping conflicting draft`);
+        } else if (kind === "both-same") {
+          await field.setUser(h, field.userVal);
+          field.applyPeer(h, field.userVal);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.userVal), `${field.name} [${kind}]: shows agreed value`);
+          assert.match(field.readConflict(h), /The division of the week changed since you saw it\./, `${field.name} [${kind}]: shows conflict sentence`);
+          assert.equal(field.canSave(h), false, `${field.name} [${kind}]: Save disabled when already equal to new division`);
+        } else if (kind === "reverted-before-rebuild") {
+          await field.setUser(h, field.userVal);
+          await field.setUser(h, field.startVal);
+          field.applyPeer(h, field.peerVal);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.peerVal), `${field.name} [${kind}]: reverted draft takes peer value`);
+          assert.doesNotMatch(field.readConflict(h), /The division of the week changed since you saw it\./, `${field.name} [${kind}]: no conflict after revert`);
+          assert.equal(field.canSave(h), false, `${field.name} [${kind}]: Save disabled`);
+        } else if (kind === "type-old-value-after-rebuild") {
+          await field.setUser(h, field.userVal);
+          field.applyPeer(h, field.peerVal);
+          await field.triggerRebuild(h);
+          assert.equal(field.readDisplay(h), expDisplay(field.peerVal), `${field.name} [${kind}]: rebuilt to peer value first`);
+          const deliberate = field.afterRebuildTarget ?? field.startVal;
+          await field.setUser(h, deliberate);
+          assert.equal(field.canSave(h), true, `${field.name} [${kind}]: deliberate edit after rebuild enables Save`);
+          assert.equal(await field.saveAndReadSaved(h), deliberate, `${field.name} [${kind}]: deliberate edit after rebuild is saved`);
+        }
+      } finally {
+        h.env.cleanup();
+      }
+    }
+  }
+});
+
+test("Concurrent rebuild reproductions: edit name reverted after rebase and work-type limit restored after peer update", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  const serverOverview = makeOverview({ caller: "caller-repro-r4" });
+  serverOverview.division.revision = 4;
+  const seen = [];
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budget.preview") {
+      const next = structuredClone(serverOverview.division);
+      const b = next.budgets.find((x) => x.id === payload.budget);
+      if (b) {
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return {
+        result: {
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+        },
+      };
+    }
+    if (action === "budget.edit") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) {
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "shares.preview") {
+      const next = structuredClone(serverOverview.division);
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "type-cap") {
+          const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
+          if (c && ch.share !== null) c.share = ch.share;
+        }
+      }
+      return {
+        result: {
+          result: {
+            division: next,
+            budget: null,
+            changes: payload.changes.map((ch) => ({ target: ch.target, pool: ch.pool, from: 3, to: ch.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 10 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            covers: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "type-cap") {
+          const c = serverOverview.division.caps.find((x) => x["work-type"] === ch.target["work-type"]);
+          if (c && ch.share !== null) c.share = ch.share;
+        }
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => env.cleanup());
+  await waitTick(40);
+
+  // Reproduction 1: Open Storefront, enter temporary name "Temp", let another session rename to "Shop Core", tick project-deps to trigger rebase while "Temp" is still in the field.
+  // The rebase drops "Temp", puts "Shop Core" into Name with the conflict sentence, keeps project-deps ticked, and Save preserves "Shop Core"!
+  env.root.querySelector('[data-focus="twist-storefront"]').click();
+  await waitTick(10);
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  const nameInp = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInp.value = "Temp";
+  nameInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  serverOverview.division.budgets.find((b) => b.id === "storefront").name = "Shop Core";
+  serverOverview.division.revision = 5;
+
+  env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`).click();
+  await waitTick(120);
+  assert.equal(env.root.querySelector('[data-focus="ef-name-storefront"]').value, "Shop Core", "rebase drops temporary name and shows peer's rename");
+  assert.match(env.root.querySelector("form.b-detail").textContent, /The division of the week changed since you saw it\./);
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`).checked, true, "untouched cover change is kept");
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false);
+
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(60);
+  const editCall = seen.filter((c) => c.action === "budget.edit").at(-1);
+  assert.equal(editCall.payload.revision, 5);
+  assert.equal(editCall.payload.name, "Shop Core", "Save preserves peer's rename");
+
+  // Reproduction 2: Open existing 3% work-type limit, type 12%, another session sets limit to 8%, overview refreshes while editor stays open, person restores 3% and presses Enter.
+  // Rebuild sees peer changed 3% -> 8%, updates input to 8%, disables Save, and Enter sends nothing!
+  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
+  await waitTick(20);
+  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+  capInp.value = "12";
+  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  serverOverview.division.caps.find((c) => c["work-type"] === "dependency-updates").share = 8;
+  serverOverview.division.revision += 1;
+  env.setVisibility("visible");
+  await waitTick(50);
+
+  const savesBefore = seen.filter((c) => c.action === "shares.save").length;
+  const capInp2 = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+  capInp2.value = "3";
+  capInp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  assert.equal(env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').value, "8", "restoring 3% during peer change updates input to peer's 8%");
+  const capSave = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
+  assert.equal(capSave?.disabled, true, "Save stays disabled after taking peer's 8%");
+  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(40);
+  assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBefore, "Enter sends nothing instead of overwriting peer's 8%");
+
+  // After seeing 8% in the editor, typing 3% on purpose IS a change and IS saved.
+  const capInp3 = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+  capInp3.value = "3";
+  capInp3.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(60);
+  assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBefore + 1);
+  assert.equal(seen.filter((c) => c.action === "shares.save").at(-1).payload.changes[0].share, 3);
 });

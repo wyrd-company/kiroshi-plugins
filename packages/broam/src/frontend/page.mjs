@@ -6,8 +6,8 @@ import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mj
 import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { andList, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, startingShareOf, targetKey, targetName } from "./format.mjs";
-import { createFormsController, effectiveEditCovers, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
 import { enforcementMode } from "./status.mjs";
@@ -225,32 +225,57 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   }
 
-  function pruneShareDraft(draft, overview) {
+  function rebaseShareDraft(draft, nextOverview) {
     if (!draft) return false;
-    if (draft.poolId !== null && !(overview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
+    if (draft.poolId !== null && !(nextOverview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
       return false;
     }
-    const budgetIds = new Set((overview?.division?.budgets ?? []).map((b) => b.id));
+    const prevOverview = draft.rowsOverview ?? nextOverview;
+    const budgetIds = new Set((nextOverview?.division?.budgets ?? []).map((b) => b.id));
+    let hadConflict = false;
+
+    const touched = new Map();
     for (const [k, entry] of [...draft.entries.entries()]) {
       if (entry.target.kind === "budget" && !budgetIds.has(entry.target.budget)) {
         draft.entries.delete(k);
         continue;
       }
-      const starting = startingShareOf(overview?.division, entry.target, draft.poolId);
-      if (entry.clear) {
-        if (isUnchangedShare(starting, { clear: true }, draft.poolId)) draft.entries.delete(k);
-      } else {
-        const parsed = parsePercentInput(entry.text);
-        if (parsed.ok && isUnchangedShare(starting, { share: parsed.value, clear: false }, draft.poolId)) {
-          draft.entries.delete(k);
-        }
+      touched.set(k, entry.target);
+    }
+    if (draft.typing) {
+      if (draft.typing.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
+        draft.typing = null;
+      } else if (draft.typing.target) {
+        touched.set(draft.typing.key, draft.typing.target);
       }
     }
-    if (draft.typing?.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
-      draft.typing = null;
+
+    for (const [k, target] of touched.entries()) {
+      const prevBase = startingShareOf(prevOverview?.division, target, draft.poolId);
+      const nextBase = startingShareOf(nextOverview?.division, target, draft.poolId);
+      const entry = draft.entries.get(k);
+      const typingText = draft.typing?.key === k ? draft.typing.text : undefined;
+      const rawDraft = entry
+        ? { text: entry.text, clear: entry.clear }
+        : typingText !== undefined
+          ? { text: typingText, clear: false }
+          : null;
+      const current = rawDraft ? shareFieldState(prevBase, rawDraft, draft.poolId) : prevBase;
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        draft.entries.delete(k);
+        if (draft.typing?.key === k) {
+          draft.typing.text = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        }
+        if (res.conflict) hadConflict = true;
+      } else if (!res.changed) {
+        draft.entries.delete(k);
+      }
     }
-    draft.rowsOverview = overview;
-    draft.rowsRevision = overview?.division?.revision ?? null;
+
+    if (hadConflict) draft.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    draft.rowsOverview = nextOverview;
+    draft.rowsRevision = nextOverview?.division?.revision ?? null;
     return draft.entries.size > 0 || draft.typing !== null;
   }
 
@@ -319,7 +344,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     if (resetSync) draft.syncAttempts = 0;
-    if (!pruneShareDraft(draft, state.overview)) {
+    if (!keepConflict) draft.conflictMessage = null;
+    if (!rebaseShareDraft(draft, state.overview)) {
       const msg = draft.conflictMessage;
       state.draft = null;
       if (msg) showNotice({ text: msg, isError: true, renderNow: false });
@@ -330,7 +356,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     draft.previewError = null;
     draft.previewedKey = null;
     draft.rebasePending = false;
-    if (!keepConflict) draft.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -453,11 +478,20 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   function startTypingShare(target, at, poolId, initialText) {
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
-    draft.typing = { key, target, at, poolId, ...(initialText !== undefined ? { text: String(initialText) } : {}) };
+    const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
+    const starting = startingShareOf(baseDivision, target, poolId);
+    const existingEntry = draft.entries.get(key);
+    const seedText =
+      initialText !== undefined
+        ? String(initialText)
+        : existingEntry && !existingEntry.clear
+          ? existingEntry.text
+          : starting.exists && starting.share !== null
+            ? String(starting.share)
+            : "";
+    draft.typing = { key, target, at, poolId, text: seedText };
     lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
     if (initialText !== undefined) {
-      const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
-      const starting = startingShareOf(baseDivision, target, poolId);
       const parsed = parsePercentInput(String(initialText));
       if (!parsed.ok || !isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
         draft.entries.set(key, { target, text: String(initialText), clear: false });
@@ -488,7 +522,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (
         state.editForm?.budgetId === budgetId &&
         state.editForm.name.trim() === press.payload.name &&
-        JSON.stringify(effectiveEditCovers(state.editForm, state.editForm.rowsOverview ?? state.overview)) === JSON.stringify(press.payload.covers)
+        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
       ) {
         state.editForm = null;
       }

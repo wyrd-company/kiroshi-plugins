@@ -4,37 +4,25 @@ import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
 import { createButton, createIcon } from "./dom.mjs";
-import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, sourceKey, targetKey, targetName } from "./format.mjs";
+import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 export const MAX_REVISION_SYNC = 2;
 
-function availableSourceKeys(overview) {
-  const keys = new Set();
+function availableSourcesMap(overview) {
+  const byKey = new Map();
   for (const ws of overview?.workspaces ?? []) {
-    keys.add(sourceKey({ kind: "workspace", workspace: ws.id }));
+    const wsSrc = { kind: "workspace", workspace: ws.id };
+    byKey.set(sourceKey(wsSrc), wsSrc);
     for (const proj of ws.projects ?? []) {
-      keys.add(sourceKey({ kind: "project", workspace: ws.id, project: proj.id }));
+      const pSrc = { kind: "project", workspace: ws.id, project: proj.id };
+      byKey.set(sourceKey(pSrc), pSrc);
     }
   }
   for (const tg of overview?.["thread-groups"] ?? []) {
-    keys.add(sourceKey({ kind: "thread-group", "thread-group": tg.id }));
+    const tgSrc = { kind: "thread-group", "thread-group": tg.id };
+    byKey.set(sourceKey(tgSrc), tgSrc);
   }
-  return keys;
-}
-
-export function effectiveEditCovers(form, overview) {
-  const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-  if (!budget) return [];
-  const valid = availableSourceKeys(overview);
-  const byKey = new Map();
-  for (const src of budget.covers ?? []) {
-    const k = sourceKey(src);
-    if (!form.removedCovers.has(k)) byKey.set(k, src);
-  }
-  for (const [k, src] of form.addedCovers.entries()) {
-    if (valid.has(k)) byKey.set(k, src);
-  }
-  return [...byKey.values()];
+  return byKey;
 }
 
 export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
@@ -68,7 +56,6 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       product,
       owner,
       shareText: String(shareText ?? ""),
-      initialReserveText: String(state.overview?.division?.reserve?.share ?? 10),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [],
       covers: [...covers],
@@ -93,24 +80,51 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     render();
   }
 
-  function pruneAddForm(form, overview) {
-    const validSources = availableSourceKeys(overview);
-    form.covers = form.covers.filter((src) => validSources.has(sourceKey(src)));
-    const validPools = new Set((overview?.division?.pools ?? []).map((p) => p.id));
-    form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
-    if (form.product && !form.owner) {
-      const hasProduct = (overview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-      if (!hasProduct) form.product = null;
-    }
-    if (form.first) {
-      const nextReserve = String(overview?.division?.reserve?.share ?? 10);
-      if (form.reserveText.trim() === form.initialReserveText.trim()) {
-        form.reserveText = nextReserve;
+  function rebaseAddForm(form, nextOverview) {
+    const prevOverview = form.rowsOverview ?? nextOverview;
+    const validSources = availableSourcesMap(nextOverview);
+    let hadConflict = false;
+
+    const nextCovers = [];
+    for (const src of form.covers) {
+      const k = sourceKey(src);
+      if (!validSources.has(k)) continue;
+      const prevOwner = directCoverOwner(prevOverview?.division, k);
+      const nextOwner = directCoverOwner(nextOverview?.division, k);
+      const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: "__new__" });
+      if (res.conflict) {
+        hadConflict = true;
+      } else {
+        nextCovers.push(src);
       }
-      form.initialReserveText = nextReserve;
     }
-    form.rowsOverview = overview;
-    form.rowsRevision = overview?.division?.revision ?? null;
+    form.covers = nextCovers;
+
+    const validPools = new Set((nextOverview?.division?.pools ?? []).map((p) => p.id));
+    form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
+
+    if (form.product && !form.owner) {
+      const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+      if (!hasProduct) {
+        form.product = null;
+        hadConflict = true;
+      }
+    }
+
+    if (form.first) {
+      const prevBase = startingShareOf(prevOverview?.division, { kind: "reserve" }, null);
+      const nextBase = startingShareOf(nextOverview?.division, { kind: "reserve" }, null);
+      const current = shareFieldState(prevBase, { text: form.reserveText, clear: false }, null);
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        form.reserveText = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        if (res.conflict) hadConflict = true;
+      }
+    }
+
+    if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.rowsOverview = nextOverview;
+    form.rowsRevision = nextOverview?.division?.revision ?? null;
   }
 
   function closeAddForm() {
@@ -147,12 +161,12 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     addPreviewController?.abort();
     clearAddTimer();
     if (resetSync) form.syncAttempts = 0;
-    pruneAddForm(form, state.overview);
+    if (!keepConflict) form.conflictMessage = null;
+    rebaseAddForm(form, state.overview);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
     form.rebasePending = false;
-    if (!keepConflict) form.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -307,34 +321,64 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     });
   }
 
-  const isEditNameChanged = (form) => form.name.trim() !== form.initialName.trim();
-
   function hasEditChanges(form, overview) {
-    if (isEditNameChanged(form)) return true;
     const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
     if (!budget) return false;
+    if (!sameTrimmed(form.name, budget.name)) return true;
     const baseKeys = new Set((budget.covers ?? []).map(sourceKey));
-    const nextKeys = new Set(effectiveEditCovers(form, overview).map(sourceKey));
+    const nextKeys = new Set((form.covers ?? []).map(sourceKey));
     if (baseKeys.size !== nextKeys.size) return true;
     for (const k of baseKeys) if (!nextKeys.has(k)) return true;
     return false;
   }
 
-  function pruneEditForm(form, overview) {
-    const valid = availableSourceKeys(overview);
-    for (const k of [...form.addedCovers.keys()]) {
-      if (!valid.has(k)) form.addedCovers.delete(k);
+  function rebaseEditForm(form, nextOverview) {
+    const prevOverview = form.rowsOverview ?? nextOverview;
+    const prevBudget = prevOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    const nextBudget = nextOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    if (!nextBudget) {
+      form.rowsOverview = nextOverview;
+      form.rowsRevision = nextOverview?.division?.revision ?? null;
+      return;
     }
-    for (const k of [...form.removedCovers]) {
-      if (!valid.has(k)) form.removedCovers.delete(k);
+
+    let hadConflict = false;
+    const nameRes = rebaseField({
+      prevBase: prevBudget?.name ?? nextBudget.name,
+      nextBase: nextBudget.name,
+      current: form.name,
+      same: sameTrimmed,
+    });
+    form.name = nameRes.value;
+    if (nameRes.conflict) hadConflict = true;
+
+    const sourcesByKey = availableSourcesMap(nextOverview);
+    for (const src of nextBudget.covers ?? []) {
+      const k = sourceKey(src);
+      if (!sourcesByKey.has(k)) sourcesByKey.set(k, src);
     }
-    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-    if (budget) {
-      if (!isEditNameChanged(form)) form.name = budget.name;
-      form.initialName = budget.name;
+    const currentKeys = new Set((form.covers ?? []).map(sourceKey));
+    const nextCovers = [];
+    for (const [k, src] of sourcesByKey.entries()) {
+      const prevOwner = directCoverOwner(prevOverview?.division, k);
+      const nextOwner = directCoverOwner(nextOverview?.division, k);
+      const isTicked = currentKeys.has(k);
+      const currentOwner = isTicked
+        ? prevOwner === form.budgetId
+          ? prevOwner
+          : form.budgetId
+        : prevOwner === form.budgetId
+          ? null
+          : prevOwner;
+      const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: currentOwner });
+      if (res.conflict) hadConflict = true;
+      if (res.value === form.budgetId) nextCovers.push(src);
     }
-    form.rowsOverview = overview;
-    form.rowsRevision = overview?.division?.revision ?? null;
+    form.covers = nextCovers;
+
+    if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.rowsOverview = nextOverview;
+    form.rowsRevision = nextOverview?.division?.revision ?? null;
   }
 
   function buildEditBudgetPayload(form, overview) {
@@ -342,26 +386,18 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     return {
       budget: form.budgetId,
       name: form.name.trim() || budget?.name || "",
-      covers: effectiveEditCovers(form, overview),
+      covers: form.covers,
     };
   }
 
   function toggleEditCover(source) {
     const form = state.editForm;
     if (!form) return;
-    const baseOverview = form.rowsOverview ?? state.overview;
-    const budget = baseOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
     const k = sourceKey(source);
-    const inBase = (budget?.covers ?? []).some((s) => sourceKey(s) === k);
-    const currentlyTicked = effectiveEditCovers(form, baseOverview).some((s) => sourceKey(s) === k);
-    if (currentlyTicked) {
-      form.addedCovers.delete(k);
-      if (inBase) form.removedCovers.add(k);
-      else form.removedCovers.delete(k);
+    if (form.covers.some((s) => sourceKey(s) === k)) {
+      form.covers = form.covers.filter((s) => sourceKey(s) !== k);
     } else {
-      form.removedCovers.delete(k);
-      if (!inBase) form.addedCovers.set(k, source);
-      else form.addedCovers.delete(k);
+      form.covers = [...form.covers, source];
     }
     scheduleEditPreview(true);
   }
@@ -372,10 +408,8 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
-      initialName: budget.name,
       name: budget.name,
-      addedCovers: new Map(),
-      removedCovers: new Set(),
+      covers: [...(budget.covers ?? [])],
       rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
@@ -410,14 +444,14 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     editPreviewController?.abort();
     clearEditTimer();
     if (resetSync) form.syncAttempts = 0;
-    pruneEditForm(form, state.overview);
+    if (!keepConflict) form.conflictMessage = null;
+    rebaseEditForm(form, state.overview);
     const baseOverview = form.rowsOverview;
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
     form.rebasePending = false;
-    if (!keepConflict) form.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -511,7 +545,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) return false;
-    const covers = effectiveEditCovers(form, baseOverview);
+    const covers = form.covers;
     if (!isEpic && covers.length === 0) return false;
     if (!hasEditChanges(form, baseOverview)) return false;
     const built = buildEditBudgetPayload(form, baseOverview);
@@ -531,7 +565,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       render();
       return;
     }
-    const covers = effectiveEditCovers(form, baseOverview);
+    const covers = form.covers;
     if (!isEpic && covers.length === 0) {
       setPendingFocus(`edit-${budget.id}-search`);
       render();
@@ -1152,7 +1186,7 @@ export function renderEditBudget(ctx, budget) {
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
   const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
-  const currentCovers = effectiveEditCovers(editing, rowsOverview);
+  const currentCovers = editing.covers;
   const editPress = getPress(`budget.edit:${formBudget.id}`);
   const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";

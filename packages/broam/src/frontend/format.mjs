@@ -171,6 +171,63 @@ export function isUnchangedShare(starting, { share = null, clear = false }, pool
   return round1(share) === round1(starting.share);
 }
 
+export const DIVISION_CHANGED_MESSAGE = "The division of the week changed since you saw it.";
+
+export const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
+
+/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
+export function directCoverOwner(division, key) {
+  for (const b of division?.budgets ?? []) {
+    if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
+  }
+  return null;
+}
+
+/** Normalizes a share/limit/reserve draft input against `prevBase` so base and draft states compare uniformly. */
+export function shareFieldState(prevBase, { text = "", clear = false }, poolId) {
+  if (clear) {
+    if (!prevBase?.exists) return { exists: false, share: null, differs: false };
+    if (poolId !== null) {
+      return prevBase.differs ? { exists: true, share: null, differs: false, cleared: true } : prevBase;
+    }
+    return { exists: false, share: null, differs: false };
+  }
+  const parsed = parsePercentInput(text);
+  if (!parsed.ok) return { invalid: true, raw: String(text) };
+  if (poolId !== null) {
+    const unchanged = prevBase?.exists && prevBase.share !== null && round1(parsed.value) === round1(prevBase.share);
+    return { exists: true, share: round1(parsed.value), differs: unchanged ? Boolean(prevBase.differs) : true };
+  }
+  return { exists: true, share: round1(parsed.value), differs: false };
+}
+
+/** True when two normalized share/limit/reserve states represent the same value. */
+export function sameShareState(a, b) {
+  if (a?.invalid || b?.invalid) return Boolean(a?.invalid && b?.invalid && a.raw === b.raw);
+  if (Boolean(a?.cleared) !== Boolean(b?.cleared)) return false;
+  if (Boolean(a?.exists) !== Boolean(b?.exists)) return false;
+  if (Boolean(a?.differs) !== Boolean(b?.differs)) return false;
+  if (a?.share === null || a?.share === undefined) return b?.share === null || b?.share === undefined;
+  if (b?.share === null || b?.share === undefined) return false;
+  return round1(a.share) === round1(b.share);
+}
+
+/**
+ * Reconciles one form field when rebuilding on a newer division.
+ * Compares the division the form had before (`prevBase`) with the new division (`nextBase`):
+ * - If another session changed the field (`!same(prevBase, nextBase)`), take `nextBase` and drop the person's change.
+ *   Reports `conflict: true` when the person had an active change (`!same(current, prevBase)`).
+ * - Otherwise (`same(prevBase, nextBase)`), keep `current`.
+ */
+export function rebaseField({ prevBase, nextBase, current, same = Object.is }) {
+  const peerChanged = !same(prevBase, nextBase);
+  const userChanged = !same(current, prevBase);
+  if (peerChanged) {
+    return { value: nextBase, changed: false, conflict: userChanged };
+  }
+  return { value: current, changed: userChanged, conflict: false };
+}
+
 export function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }

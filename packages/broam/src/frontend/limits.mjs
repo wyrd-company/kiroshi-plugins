@@ -3,7 +3,7 @@ import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
 import { MAX_REVISION_SYNC } from "./forms.mjs";
-import { andList, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, startingShareOf, workTypeLabel } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
@@ -86,19 +86,37 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     };
   }
 
+  function rebaseCapEdit(cap, nextOverview) {
+    const prevOverview = cap.rowsOverview ?? nextOverview;
+    const workType = resolvedCapWorkType(cap);
+    if (workType) {
+      const target = { kind: "type-cap", "work-type": workType };
+      const prevBase = startingShareOf(prevOverview?.division, target, cap.poolId);
+      const nextBase = startingShareOf(nextOverview?.division, target, cap.poolId);
+      const current = shareFieldState(prevBase, { text: cap.text, clear: cap.clear }, cap.poolId);
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        cap.clear = false;
+        cap.text = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        if (res.conflict) cap.conflictMessage = DIVISION_CHANGED_MESSAGE;
+      }
+    }
+    cap.rowsOverview = nextOverview;
+    cap.rowsRevision = nextOverview?.division?.revision ?? null;
+  }
+
   function scheduleCapPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
     if (resetSync) cap.syncAttempts = 0;
-    cap.rowsOverview = state.overview;
-    cap.rowsRevision = state.overview?.division?.revision ?? null;
+    if (!keepConflict) cap.conflictMessage = null;
+    rebaseCapEdit(cap, state.overview);
     cap.error = null;
     cap.previewError = null;
     cap.previewedKey = null;
     cap.rebasePending = false;
-    if (!keepConflict) cap.conflictMessage = null;
     cap.effect = null;
 
     const built = buildCapChanges(cap);

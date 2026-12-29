@@ -265,6 +265,63 @@ function isUnchangedShare(starting, { share = null, clear = false }, poolId) {
   return round1(share) === round1(starting.share);
 }
 
+const DIVISION_CHANGED_MESSAGE = "The division of the week changed since you saw it.";
+
+const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
+
+/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
+function directCoverOwner(division, key) {
+  for (const b of division?.budgets ?? []) {
+    if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
+  }
+  return null;
+}
+
+/** Normalizes a share/limit/reserve draft input against `prevBase` so base and draft states compare uniformly. */
+function shareFieldState(prevBase, { text = "", clear = false }, poolId) {
+  if (clear) {
+    if (!prevBase?.exists) return { exists: false, share: null, differs: false };
+    if (poolId !== null) {
+      return prevBase.differs ? { exists: true, share: null, differs: false, cleared: true } : prevBase;
+    }
+    return { exists: false, share: null, differs: false };
+  }
+  const parsed = parsePercentInput(text);
+  if (!parsed.ok) return { invalid: true, raw: String(text) };
+  if (poolId !== null) {
+    const unchanged = prevBase?.exists && prevBase.share !== null && round1(parsed.value) === round1(prevBase.share);
+    return { exists: true, share: round1(parsed.value), differs: unchanged ? Boolean(prevBase.differs) : true };
+  }
+  return { exists: true, share: round1(parsed.value), differs: false };
+}
+
+/** True when two normalized share/limit/reserve states represent the same value. */
+function sameShareState(a, b) {
+  if (a?.invalid || b?.invalid) return Boolean(a?.invalid && b?.invalid && a.raw === b.raw);
+  if (Boolean(a?.cleared) !== Boolean(b?.cleared)) return false;
+  if (Boolean(a?.exists) !== Boolean(b?.exists)) return false;
+  if (Boolean(a?.differs) !== Boolean(b?.differs)) return false;
+  if (a?.share === null || a?.share === undefined) return b?.share === null || b?.share === undefined;
+  if (b?.share === null || b?.share === undefined) return false;
+  return round1(a.share) === round1(b.share);
+}
+
+/**
+ * Reconciles one form field when rebuilding on a newer division.
+ * Compares the division the form had before (`prevBase`) with the new division (`nextBase`):
+ * - If another session changed the field (`!same(prevBase, nextBase)`), take `nextBase` and drop the person's change.
+ *   Reports `conflict: true` when the person had an active change (`!same(current, prevBase)`).
+ * - Otherwise (`same(prevBase, nextBase)`), keep `current`.
+ */
+function rebaseField({ prevBase, nextBase, current, same = Object.is }) {
+  const peerChanged = !same(prevBase, nextBase);
+  const userChanged = !same(current, prevBase);
+  if (peerChanged) {
+    return { value: nextBase, changed: false, conflict: userChanged };
+  }
+  return { value: current, changed: userChanged, conflict: false };
+}
+
 function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }
@@ -3386,33 +3443,21 @@ function renderEnvironments(ctx, firstRun = false) {
 // along with the add/edit form preview and save controller.
 const MAX_REVISION_SYNC = 2;
 
-function availableSourceKeys(overview) {
-  const keys = new Set();
+function availableSourcesMap(overview) {
+  const byKey = new Map();
   for (const ws of overview?.workspaces ?? []) {
-    keys.add(sourceKey({ kind: "workspace", workspace: ws.id }));
+    const wsSrc = { kind: "workspace", workspace: ws.id };
+    byKey.set(sourceKey(wsSrc), wsSrc);
     for (const proj of ws.projects ?? []) {
-      keys.add(sourceKey({ kind: "project", workspace: ws.id, project: proj.id }));
+      const pSrc = { kind: "project", workspace: ws.id, project: proj.id };
+      byKey.set(sourceKey(pSrc), pSrc);
     }
   }
   for (const tg of overview?.["thread-groups"] ?? []) {
-    keys.add(sourceKey({ kind: "thread-group", "thread-group": tg.id }));
+    const tgSrc = { kind: "thread-group", "thread-group": tg.id };
+    byKey.set(sourceKey(tgSrc), tgSrc);
   }
-  return keys;
-}
-
-function effectiveEditCovers(form, overview) {
-  const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-  if (!budget) return [];
-  const valid = availableSourceKeys(overview);
-  const byKey = new Map();
-  for (const src of budget.covers ?? []) {
-    const k = sourceKey(src);
-    if (!form.removedCovers.has(k)) byKey.set(k, src);
-  }
-  for (const [k, src] of form.addedCovers.entries()) {
-    if (valid.has(k)) byKey.set(k, src);
-  }
-  return [...byKey.values()];
+  return byKey;
 }
 
 function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
@@ -3446,7 +3491,6 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       product,
       owner,
       shareText: String(shareText ?? ""),
-      initialReserveText: String(state.overview?.division?.reserve?.share ?? 10),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [],
       covers: [...covers],
@@ -3471,24 +3515,51 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     render();
   }
 
-  function pruneAddForm(form, overview) {
-    const validSources = availableSourceKeys(overview);
-    form.covers = form.covers.filter((src) => validSources.has(sourceKey(src)));
-    const validPools = new Set((overview?.division?.pools ?? []).map((p) => p.id));
-    form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
-    if (form.product && !form.owner) {
-      const hasProduct = (overview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-      if (!hasProduct) form.product = null;
-    }
-    if (form.first) {
-      const nextReserve = String(overview?.division?.reserve?.share ?? 10);
-      if (form.reserveText.trim() === form.initialReserveText.trim()) {
-        form.reserveText = nextReserve;
+  function rebaseAddForm(form, nextOverview) {
+    const prevOverview = form.rowsOverview ?? nextOverview;
+    const validSources = availableSourcesMap(nextOverview);
+    let hadConflict = false;
+
+    const nextCovers = [];
+    for (const src of form.covers) {
+      const k = sourceKey(src);
+      if (!validSources.has(k)) continue;
+      const prevOwner = directCoverOwner(prevOverview?.division, k);
+      const nextOwner = directCoverOwner(nextOverview?.division, k);
+      const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: "__new__" });
+      if (res.conflict) {
+        hadConflict = true;
+      } else {
+        nextCovers.push(src);
       }
-      form.initialReserveText = nextReserve;
     }
-    form.rowsOverview = overview;
-    form.rowsRevision = overview?.division?.revision ?? null;
+    form.covers = nextCovers;
+
+    const validPools = new Set((nextOverview?.division?.pools ?? []).map((p) => p.id));
+    form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
+
+    if (form.product && !form.owner) {
+      const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+      if (!hasProduct) {
+        form.product = null;
+        hadConflict = true;
+      }
+    }
+
+    if (form.first) {
+      const prevBase = startingShareOf(prevOverview?.division, { kind: "reserve" }, null);
+      const nextBase = startingShareOf(nextOverview?.division, { kind: "reserve" }, null);
+      const current = shareFieldState(prevBase, { text: form.reserveText, clear: false }, null);
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        form.reserveText = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        if (res.conflict) hadConflict = true;
+      }
+    }
+
+    if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.rowsOverview = nextOverview;
+    form.rowsRevision = nextOverview?.division?.revision ?? null;
   }
 
   function closeAddForm() {
@@ -3525,12 +3596,12 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     addPreviewController?.abort();
     clearAddTimer();
     if (resetSync) form.syncAttempts = 0;
-    pruneAddForm(form, state.overview);
+    if (!keepConflict) form.conflictMessage = null;
+    rebaseAddForm(form, state.overview);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
     form.rebasePending = false;
-    if (!keepConflict) form.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -3685,34 +3756,64 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     });
   }
 
-  const isEditNameChanged = (form) => form.name.trim() !== form.initialName.trim();
-
   function hasEditChanges(form, overview) {
-    if (isEditNameChanged(form)) return true;
     const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
     if (!budget) return false;
+    if (!sameTrimmed(form.name, budget.name)) return true;
     const baseKeys = new Set((budget.covers ?? []).map(sourceKey));
-    const nextKeys = new Set(effectiveEditCovers(form, overview).map(sourceKey));
+    const nextKeys = new Set((form.covers ?? []).map(sourceKey));
     if (baseKeys.size !== nextKeys.size) return true;
     for (const k of baseKeys) if (!nextKeys.has(k)) return true;
     return false;
   }
 
-  function pruneEditForm(form, overview) {
-    const valid = availableSourceKeys(overview);
-    for (const k of [...form.addedCovers.keys()]) {
-      if (!valid.has(k)) form.addedCovers.delete(k);
+  function rebaseEditForm(form, nextOverview) {
+    const prevOverview = form.rowsOverview ?? nextOverview;
+    const prevBudget = prevOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    const nextBudget = nextOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    if (!nextBudget) {
+      form.rowsOverview = nextOverview;
+      form.rowsRevision = nextOverview?.division?.revision ?? null;
+      return;
     }
-    for (const k of [...form.removedCovers]) {
-      if (!valid.has(k)) form.removedCovers.delete(k);
+
+    let hadConflict = false;
+    const nameRes = rebaseField({
+      prevBase: prevBudget?.name ?? nextBudget.name,
+      nextBase: nextBudget.name,
+      current: form.name,
+      same: sameTrimmed,
+    });
+    form.name = nameRes.value;
+    if (nameRes.conflict) hadConflict = true;
+
+    const sourcesByKey = availableSourcesMap(nextOverview);
+    for (const src of nextBudget.covers ?? []) {
+      const k = sourceKey(src);
+      if (!sourcesByKey.has(k)) sourcesByKey.set(k, src);
     }
-    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
-    if (budget) {
-      if (!isEditNameChanged(form)) form.name = budget.name;
-      form.initialName = budget.name;
+    const currentKeys = new Set((form.covers ?? []).map(sourceKey));
+    const nextCovers = [];
+    for (const [k, src] of sourcesByKey.entries()) {
+      const prevOwner = directCoverOwner(prevOverview?.division, k);
+      const nextOwner = directCoverOwner(nextOverview?.division, k);
+      const isTicked = currentKeys.has(k);
+      const currentOwner = isTicked
+        ? prevOwner === form.budgetId
+          ? prevOwner
+          : form.budgetId
+        : prevOwner === form.budgetId
+          ? null
+          : prevOwner;
+      const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: currentOwner });
+      if (res.conflict) hadConflict = true;
+      if (res.value === form.budgetId) nextCovers.push(src);
     }
-    form.rowsOverview = overview;
-    form.rowsRevision = overview?.division?.revision ?? null;
+    form.covers = nextCovers;
+
+    if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.rowsOverview = nextOverview;
+    form.rowsRevision = nextOverview?.division?.revision ?? null;
   }
 
   function buildEditBudgetPayload(form, overview) {
@@ -3720,26 +3821,18 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     return {
       budget: form.budgetId,
       name: form.name.trim() || budget?.name || "",
-      covers: effectiveEditCovers(form, overview),
+      covers: form.covers,
     };
   }
 
   function toggleEditCover(source) {
     const form = state.editForm;
     if (!form) return;
-    const baseOverview = form.rowsOverview ?? state.overview;
-    const budget = baseOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
     const k = sourceKey(source);
-    const inBase = (budget?.covers ?? []).some((s) => sourceKey(s) === k);
-    const currentlyTicked = effectiveEditCovers(form, baseOverview).some((s) => sourceKey(s) === k);
-    if (currentlyTicked) {
-      form.addedCovers.delete(k);
-      if (inBase) form.removedCovers.add(k);
-      else form.removedCovers.delete(k);
+    if (form.covers.some((s) => sourceKey(s) === k)) {
+      form.covers = form.covers.filter((s) => sourceKey(s) !== k);
     } else {
-      form.removedCovers.delete(k);
-      if (!inBase) form.addedCovers.set(k, source);
-      else form.addedCovers.delete(k);
+      form.covers = [...form.covers, source];
     }
     scheduleEditPreview(true);
   }
@@ -3750,10 +3843,8 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
-      initialName: budget.name,
       name: budget.name,
-      addedCovers: new Map(),
-      removedCovers: new Set(),
+      covers: [...(budget.covers ?? [])],
       rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
@@ -3788,14 +3879,14 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     editPreviewController?.abort();
     clearEditTimer();
     if (resetSync) form.syncAttempts = 0;
-    pruneEditForm(form, state.overview);
+    if (!keepConflict) form.conflictMessage = null;
+    rebaseEditForm(form, state.overview);
     const baseOverview = form.rowsOverview;
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
     form.rebasePending = false;
-    if (!keepConflict) form.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -3889,7 +3980,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) return false;
-    const covers = effectiveEditCovers(form, baseOverview);
+    const covers = form.covers;
     if (!isEpic && covers.length === 0) return false;
     if (!hasEditChanges(form, baseOverview)) return false;
     const built = buildEditBudgetPayload(form, baseOverview);
@@ -3909,7 +4000,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       render();
       return;
     }
-    const covers = effectiveEditCovers(form, baseOverview);
+    const covers = form.covers;
     if (!isEpic && covers.length === 0) {
       setPendingFocus(`edit-${budget.id}-search`);
       render();
@@ -4530,7 +4621,7 @@ function renderEditBudget(ctx, budget) {
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
   const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
-  const currentCovers = effectiveEditCovers(editing, rowsOverview);
+  const currentCovers = editing.covers;
   const editPress = getPress(`budget.edit:${formBudget.id}`);
   const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
@@ -5422,19 +5513,37 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     };
   }
 
+  function rebaseCapEdit(cap, nextOverview) {
+    const prevOverview = cap.rowsOverview ?? nextOverview;
+    const workType = resolvedCapWorkType(cap);
+    if (workType) {
+      const target = { kind: "type-cap", "work-type": workType };
+      const prevBase = startingShareOf(prevOverview?.division, target, cap.poolId);
+      const nextBase = startingShareOf(nextOverview?.division, target, cap.poolId);
+      const current = shareFieldState(prevBase, { text: cap.text, clear: cap.clear }, cap.poolId);
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        cap.clear = false;
+        cap.text = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        if (res.conflict) cap.conflictMessage = DIVISION_CHANGED_MESSAGE;
+      }
+    }
+    cap.rowsOverview = nextOverview;
+    cap.rowsRevision = nextOverview?.division?.revision ?? null;
+  }
+
   function scheduleCapPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
     if (resetSync) cap.syncAttempts = 0;
-    cap.rowsOverview = state.overview;
-    cap.rowsRevision = state.overview?.division?.revision ?? null;
+    if (!keepConflict) cap.conflictMessage = null;
+    rebaseCapEdit(cap, state.overview);
     cap.error = null;
     cap.previewError = null;
     cap.previewedKey = null;
     cap.rebasePending = false;
-    if (!keepConflict) cap.conflictMessage = null;
     cap.effect = null;
 
     const built = buildCapChanges(cap);
@@ -6451,32 +6560,57 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
   }
 
-  function pruneShareDraft(draft, overview) {
+  function rebaseShareDraft(draft, nextOverview) {
     if (!draft) return false;
-    if (draft.poolId !== null && !(overview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
+    if (draft.poolId !== null && !(nextOverview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
       return false;
     }
-    const budgetIds = new Set((overview?.division?.budgets ?? []).map((b) => b.id));
+    const prevOverview = draft.rowsOverview ?? nextOverview;
+    const budgetIds = new Set((nextOverview?.division?.budgets ?? []).map((b) => b.id));
+    let hadConflict = false;
+
+    const touched = new Map();
     for (const [k, entry] of [...draft.entries.entries()]) {
       if (entry.target.kind === "budget" && !budgetIds.has(entry.target.budget)) {
         draft.entries.delete(k);
         continue;
       }
-      const starting = startingShareOf(overview?.division, entry.target, draft.poolId);
-      if (entry.clear) {
-        if (isUnchangedShare(starting, { clear: true }, draft.poolId)) draft.entries.delete(k);
-      } else {
-        const parsed = parsePercentInput(entry.text);
-        if (parsed.ok && isUnchangedShare(starting, { share: parsed.value, clear: false }, draft.poolId)) {
-          draft.entries.delete(k);
-        }
+      touched.set(k, entry.target);
+    }
+    if (draft.typing) {
+      if (draft.typing.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
+        draft.typing = null;
+      } else if (draft.typing.target) {
+        touched.set(draft.typing.key, draft.typing.target);
       }
     }
-    if (draft.typing?.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
-      draft.typing = null;
+
+    for (const [k, target] of touched.entries()) {
+      const prevBase = startingShareOf(prevOverview?.division, target, draft.poolId);
+      const nextBase = startingShareOf(nextOverview?.division, target, draft.poolId);
+      const entry = draft.entries.get(k);
+      const typingText = draft.typing?.key === k ? draft.typing.text : undefined;
+      const rawDraft = entry
+        ? { text: entry.text, clear: entry.clear }
+        : typingText !== undefined
+          ? { text: typingText, clear: false }
+          : null;
+      const current = rawDraft ? shareFieldState(prevBase, rawDraft, draft.poolId) : prevBase;
+      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+      if (!sameShareState(prevBase, nextBase)) {
+        draft.entries.delete(k);
+        if (draft.typing?.key === k) {
+          draft.typing.text = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
+        }
+        if (res.conflict) hadConflict = true;
+      } else if (!res.changed) {
+        draft.entries.delete(k);
+      }
     }
-    draft.rowsOverview = overview;
-    draft.rowsRevision = overview?.division?.revision ?? null;
+
+    if (hadConflict) draft.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    draft.rowsOverview = nextOverview;
+    draft.rowsRevision = nextOverview?.division?.revision ?? null;
     return draft.entries.size > 0 || draft.typing !== null;
   }
 
@@ -6545,7 +6679,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     if (resetSync) draft.syncAttempts = 0;
-    if (!pruneShareDraft(draft, state.overview)) {
+    if (!keepConflict) draft.conflictMessage = null;
+    if (!rebaseShareDraft(draft, state.overview)) {
       const msg = draft.conflictMessage;
       state.draft = null;
       if (msg) showNotice({ text: msg, isError: true, renderNow: false });
@@ -6556,7 +6691,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     draft.previewError = null;
     draft.previewedKey = null;
     draft.rebasePending = false;
-    if (!keepConflict) draft.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -6679,11 +6813,20 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   function startTypingShare(target, at, poolId, initialText) {
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
-    draft.typing = { key, target, at, poolId, ...(initialText !== undefined ? { text: String(initialText) } : {}) };
+    const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
+    const starting = startingShareOf(baseDivision, target, poolId);
+    const existingEntry = draft.entries.get(key);
+    const seedText =
+      initialText !== undefined
+        ? String(initialText)
+        : existingEntry && !existingEntry.clear
+          ? existingEntry.text
+          : starting.exists && starting.share !== null
+            ? String(starting.share)
+            : "";
+    draft.typing = { key, target, at, poolId, text: seedText };
     lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
     if (initialText !== undefined) {
-      const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
-      const starting = startingShareOf(baseDivision, target, poolId);
       const parsed = parsePercentInput(String(initialText));
       if (!parsed.ok || !isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
         draft.entries.set(key, { target, text: String(initialText), clear: false });
@@ -6714,7 +6857,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (
         state.editForm?.budgetId === budgetId &&
         state.editForm.name.trim() === press.payload.name &&
-        JSON.stringify(effectiveEditCovers(state.editForm, state.editForm.rowsOverview ?? state.overview)) === JSON.stringify(press.payload.covers)
+        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
       ) {
         state.editForm = null;
       }
