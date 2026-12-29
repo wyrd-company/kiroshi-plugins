@@ -18,9 +18,11 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
   function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
     addPreviewController?.abort();
     clearAddTimer();
-    clearDraft();
+    clearDraft({ restoreReturnFocus: false });
+    const returnFocusKey = key.startsWith("project:") ? `add-proj-${key.slice("project:".length).replace("/", "-")}` : "add-budget-btn";
     state.addForm = {
       key,
+      returnFocusKey,
       name,
       product,
       owner,
@@ -47,8 +49,9 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
   function closeAddForm() {
     addPreviewController?.abort();
     clearAddTimer();
+    const returnKey = state.addForm?.returnFocusKey ?? "add-budget-btn";
     state.addForm = null;
-    setPendingFocus("add-budget-btn");
+    setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
 
@@ -396,7 +399,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
@@ -445,6 +448,8 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
       ? h("i", { class: "b-skel", style: "block-size:76px" })
       : renderBar({
           h,
+          shell,
+          signal,
           division: displayDivision,
           poolId,
           vertical: state.narrow,
@@ -454,8 +459,14 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
           disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
           freshBudgetId,
           dragState: state.drag,
+          registerActiveDrag,
           onDragLive: (nextDrag) => {
             state.drag = nextDrag;
+            render();
+          },
+          onDragCancel: (focusKey) => {
+            state.drag = null;
+            if (focusKey) setPendingFocus(focusKey);
             render();
           },
           onDragCommit: (target, value, targetPoolId) => {

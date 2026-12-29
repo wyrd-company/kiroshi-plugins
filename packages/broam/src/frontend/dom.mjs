@@ -172,33 +172,148 @@ export function focusByKey(root, ...keys) {
   return false;
 }
 
-/** Captures focus key and text selection before a DOM replace, and restores them afterwards. */
+const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
+
+function isUsableFocusable(node) {
+  return Boolean(node && !node.disabled && typeof node.focus === "function");
+}
+
+function replacementFocusKeys(key) {
+  if (!key) return [];
+  if (key.startsWith("bar-share-") && key.endsWith("-input")) {
+    const base = key.slice(0, -"-input".length);
+    return [base, `edge-${base.slice("bar-share-".length)}`];
+  }
+  if (key.startsWith("row-share-") && key.endsWith("-input")) {
+    return [key.slice(0, -"-input".length)];
+  }
+  if (key.startsWith("cell-share-") && key.endsWith("-input")) {
+    const rest = key.slice("cell-share-".length, -"-input".length);
+    return [`cell-${rest}`];
+  }
+  if (key === "save-shares-btn") return ["toast-undo", "use-limit-btn", "retry-shares-preview-btn", "cancel-shares-btn"];
+  if (key === "use-limit-btn") return ["save-shares-btn", "cancel-shares-btn"];
+  if (key === "retry-shares-preview-btn") return ["save-shares-btn", "use-limit-btn", "cancel-shares-btn"];
+  if (key === "retry-add-preview-btn") return ["af-share", "add-budget-btn"];
+  if (key === "retry-cap-preview-btn") return ["add-limit-btn"];
+  if (key.startsWith("cap-input-")) {
+    const rest = key.slice("cap-input-".length);
+    if (rest === "new") return ["add-limit-btn"];
+    const dash = rest.lastIndexOf("-");
+    const wt = dash > 0 ? rest.slice(0, dash) : rest;
+    const pool = dash > 0 ? rest.slice(dash + 1) : "all";
+    return pool === "all" ? [`cap-share-${wt}`, "add-limit-btn"] : [`cap-cell-${wt}-${pool}`, `cap-share-${wt}`, "add-limit-btn"];
+  }
+  if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
+  if (key === "toast-undo") return ["add-budget-btn"];
+  return [];
+}
+
+/** Captures focus key, row/section context, and text selection before a DOM replace. */
 export function captureFocus(root) {
   const active = safeActiveElement(root);
   if (!active) return null;
   const key = active.dataset?.focus ?? active.id ?? null;
-  if (!key) return null;
+  const rowEl = active.closest?.("tr[id], li[id]") ?? null;
+  const sectionEl = active.closest?.("section[id], tbody[id]") ?? null;
   const isText = active.tagName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(active.type);
   return {
     key,
     byId: !active.dataset?.focus && Boolean(active.id),
+    rowId: rowEl?.id ?? null,
+    sectionId: sectionEl?.id ?? null,
+    replacements: replacementFocusKeys(key),
     start: isText ? active.selectionStart : null,
     end: isText ? active.selectionEnd : null,
   };
 }
 
-export function restoreFocus(root, saved) {
-  if (!saved) return;
-  const target = saved.byId
-    ? root.getElementById?.(saved.key) ?? root.querySelector(`#${CSS.escape(saved.key)}`)
-    : [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === saved.key);
-  if (!target || target.disabled) return;
-  target.focus();
-  if (saved.start !== null && saved.end !== null && typeof target.setSelectionRange === "function") {
-    try {
-      target.setSelectionRange(saved.start, saved.end);
-    } catch {
-      // Some input types do not support selection ranges.
+function findById(root, id) {
+  if (!id) return null;
+  if (typeof root.getElementById === "function") {
+    const found = root.getElementById(id);
+    if (found) return found;
+  }
+  return [...root.querySelectorAll("[id]")].find((node) => node.id === id) ?? null;
+}
+
+function findFocusNode(root, key, byId = false) {
+  if (!key) return null;
+  if (byId) return findById(root, key);
+  const byData = [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
+  if (byData) return byData;
+  return findById(root, key);
+}
+
+/**
+ * Restores focus after a render using one rule:
+ * 1. Explicit target keys from an action (e.g., Undo after save, button replaced by Cancel).
+ * 2. Exact previously focused control (preserving text selection while typing/refreshing).
+ * 3. What took that control's place (`replacements`).
+ * 4. First usable control in the same row, then the same section, then the page.
+ * Never steals focus if focus was outside the plugin and no explicit keys were requested.
+ */
+export function restoreFocus(root, saved, explicitKeys = []) {
+  const explicit = Array.isArray(explicitKeys) ? explicitKeys.filter(Boolean) : explicitKeys ? [explicitKeys] : [];
+  if (!saved && explicit.length === 0) return;
+
+  for (const key of explicit) {
+    const target = findFocusNode(root, key, false);
+    if (isUsableFocusable(target)) {
+      target.focus();
+      return;
     }
+  }
+
+  if (saved?.key) {
+    const exact = findFocusNode(root, saved.key, saved.byId);
+    if (isUsableFocusable(exact)) {
+      exact.focus();
+      if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
+        try {
+          exact.setSelectionRange(saved.start, saved.end);
+        } catch {
+          // Some input types do not support selection ranges.
+        }
+      }
+      return;
+    }
+    for (const key of saved.replacements ?? []) {
+      const replacement = findFocusNode(root, key, false);
+      if (isUsableFocusable(replacement)) {
+        replacement.focus();
+        return;
+      }
+    }
+  }
+
+  if (saved?.rowId) {
+    const row = findById(root, saved.rowId);
+    const rowControl = row?.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(rowControl)) {
+      rowControl.focus();
+      return;
+    }
+  }
+
+  if (saved?.sectionId) {
+    const section = findById(root, saved.sectionId);
+    const sectionControl = section?.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(sectionControl)) {
+      sectionControl.focus();
+      return;
+    }
+  }
+
+  // Last resort when focus was inside the plugin and its row/section vanished or became disabled.
+  if (saved) {
+    const retryPress = root.querySelector('[data-focus^="retry-press-"]');
+    if (isUsableFocusable(retryPress)) {
+      retryPress.focus();
+      return;
+    }
+    if (focusByKey(root, "retry-overview-btn", "open-settings-btn", "toast-undo", "add-budget-btn")) return;
+    const anyControl = root.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(anyControl)) anyControl.focus();
   }
 }

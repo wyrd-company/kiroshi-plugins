@@ -888,34 +888,149 @@ function focusByKey(root, ...keys) {
   return false;
 }
 
-/** Captures focus key and text selection before a DOM replace, and restores them afterwards. */
+const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
+
+function isUsableFocusable(node) {
+  return Boolean(node && !node.disabled && typeof node.focus === "function");
+}
+
+function replacementFocusKeys(key) {
+  if (!key) return [];
+  if (key.startsWith("bar-share-") && key.endsWith("-input")) {
+    const base = key.slice(0, -"-input".length);
+    return [base, `edge-${base.slice("bar-share-".length)}`];
+  }
+  if (key.startsWith("row-share-") && key.endsWith("-input")) {
+    return [key.slice(0, -"-input".length)];
+  }
+  if (key.startsWith("cell-share-") && key.endsWith("-input")) {
+    const rest = key.slice("cell-share-".length, -"-input".length);
+    return [`cell-${rest}`];
+  }
+  if (key === "save-shares-btn") return ["toast-undo", "use-limit-btn", "retry-shares-preview-btn", "cancel-shares-btn"];
+  if (key === "use-limit-btn") return ["save-shares-btn", "cancel-shares-btn"];
+  if (key === "retry-shares-preview-btn") return ["save-shares-btn", "use-limit-btn", "cancel-shares-btn"];
+  if (key === "retry-add-preview-btn") return ["af-share", "add-budget-btn"];
+  if (key === "retry-cap-preview-btn") return ["add-limit-btn"];
+  if (key.startsWith("cap-input-")) {
+    const rest = key.slice("cap-input-".length);
+    if (rest === "new") return ["add-limit-btn"];
+    const dash = rest.lastIndexOf("-");
+    const wt = dash > 0 ? rest.slice(0, dash) : rest;
+    const pool = dash > 0 ? rest.slice(dash + 1) : "all";
+    return pool === "all" ? [`cap-share-${wt}`, "add-limit-btn"] : [`cap-cell-${wt}-${pool}`, `cap-share-${wt}`, "add-limit-btn"];
+  }
+  if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
+  if (key === "toast-undo") return ["add-budget-btn"];
+  return [];
+}
+
+/** Captures focus key, row/section context, and text selection before a DOM replace. */
 function captureFocus(root) {
   const active = safeActiveElement(root);
   if (!active) return null;
   const key = active.dataset?.focus ?? active.id ?? null;
-  if (!key) return null;
+  const rowEl = active.closest?.("tr[id], li[id]") ?? null;
+  const sectionEl = active.closest?.("section[id], tbody[id]") ?? null;
   const isText = active.tagName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(active.type);
   return {
     key,
     byId: !active.dataset?.focus && Boolean(active.id),
+    rowId: rowEl?.id ?? null,
+    sectionId: sectionEl?.id ?? null,
+    replacements: replacementFocusKeys(key),
     start: isText ? active.selectionStart : null,
     end: isText ? active.selectionEnd : null,
   };
 }
 
-function restoreFocus(root, saved) {
-  if (!saved) return;
-  const target = saved.byId
-    ? root.getElementById?.(saved.key) ?? root.querySelector(`#${CSS.escape(saved.key)}`)
-    : [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === saved.key);
-  if (!target || target.disabled) return;
-  target.focus();
-  if (saved.start !== null && saved.end !== null && typeof target.setSelectionRange === "function") {
-    try {
-      target.setSelectionRange(saved.start, saved.end);
-    } catch {
-      // Some input types do not support selection ranges.
+function findById(root, id) {
+  if (!id) return null;
+  if (typeof root.getElementById === "function") {
+    const found = root.getElementById(id);
+    if (found) return found;
+  }
+  return [...root.querySelectorAll("[id]")].find((node) => node.id === id) ?? null;
+}
+
+function findFocusNode(root, key, byId = false) {
+  if (!key) return null;
+  if (byId) return findById(root, key);
+  const byData = [...root.querySelectorAll("[data-focus]")].find((node) => node.dataset.focus === key);
+  if (byData) return byData;
+  return findById(root, key);
+}
+
+/**
+ * Restores focus after a render using one rule:
+ * 1. Explicit target keys from an action (e.g., Undo after save, button replaced by Cancel).
+ * 2. Exact previously focused control (preserving text selection while typing/refreshing).
+ * 3. What took that control's place (`replacements`).
+ * 4. First usable control in the same row, then the same section, then the page.
+ * Never steals focus if focus was outside the plugin and no explicit keys were requested.
+ */
+function restoreFocus(root, saved, explicitKeys = []) {
+  const explicit = Array.isArray(explicitKeys) ? explicitKeys.filter(Boolean) : explicitKeys ? [explicitKeys] : [];
+  if (!saved && explicit.length === 0) return;
+
+  for (const key of explicit) {
+    const target = findFocusNode(root, key, false);
+    if (isUsableFocusable(target)) {
+      target.focus();
+      return;
     }
+  }
+
+  if (saved?.key) {
+    const exact = findFocusNode(root, saved.key, saved.byId);
+    if (isUsableFocusable(exact)) {
+      exact.focus();
+      if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
+        try {
+          exact.setSelectionRange(saved.start, saved.end);
+        } catch {
+          // Some input types do not support selection ranges.
+        }
+      }
+      return;
+    }
+    for (const key of saved.replacements ?? []) {
+      const replacement = findFocusNode(root, key, false);
+      if (isUsableFocusable(replacement)) {
+        replacement.focus();
+        return;
+      }
+    }
+  }
+
+  if (saved?.rowId) {
+    const row = findById(root, saved.rowId);
+    const rowControl = row?.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(rowControl)) {
+      rowControl.focus();
+      return;
+    }
+  }
+
+  if (saved?.sectionId) {
+    const section = findById(root, saved.sectionId);
+    const sectionControl = section?.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(sectionControl)) {
+      sectionControl.focus();
+      return;
+    }
+  }
+
+  // Last resort when focus was inside the plugin and its row/section vanished or became disabled.
+  if (saved) {
+    const retryPress = root.querySelector('[data-focus^="retry-press-"]');
+    if (isUsableFocusable(retryPress)) {
+      retryPress.focus();
+      return;
+    }
+    if (focusByKey(root, "retry-overview-btn", "open-settings-btn", "toast-undo", "add-budget-btn")) return;
+    const anyControl = root.querySelector(FOCUSABLE_SELECTOR);
+    if (isUsableFocusable(anyControl)) anyControl.focus();
   }
 }
 
@@ -1651,6 +1766,8 @@ function renderStrip({ h, division, freshBudgetId }) {
 /** Interactive week division bar with draggable/keyboard edges and inline typing. */
 function renderBar({
   h,
+  shell,
+  signal,
   division,
   poolId,
   vertical,
@@ -1660,7 +1777,9 @@ function renderBar({
   disabled,
   freshBudgetId,
   dragState,
+  registerActiveDrag,
   onDragLive,
+  onDragCancel,
   onDragCommit,
   onType,
   onText,
@@ -1700,29 +1819,84 @@ function renderBar({
     return own;
   };
 
+  const roundTenths = (n) => Math.round(n * 10) / 10;
+
   const makeEdge = ({ target, name, back = false }) => {
     const info = displayedShare(target);
     if (info.least === null || info.most === null) return null;
-    const min = info.least;
-    const max = info.most;
+    const min = roundTenths(info.least);
+    const max = roundTenths(info.most);
     const now = info.share;
     const key = targetKey(target);
-    const clamp = (value) => Math.round(Math.max(min, Math.min(max, value)));
+    const clamp = (value) => {
+      if (min >= max) return min;
+      if (Math.floor(max) < Math.ceil(min)) {
+        return Math.max(min, Math.min(max, roundTenths(value)));
+      }
+      const rounded = Math.round(value);
+      if (rounded < min) return min;
+      if (rounded > max) return max;
+      return rounded;
+    };
 
     const onPointerDown = (event) => {
       if (disabled) return;
+      if (event.button !== undefined && event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
       const handle = event.currentTarget;
-      const win = handle.ownerDocument?.defaultView ?? globalThis;
+      const doc = handle.ownerDocument;
+      const win = doc?.defaultView ?? globalThis;
+      const pointerId = event.pointerId;
       handle.focus();
       const rect = barEl.getBoundingClientRect();
       const size = Math.max(1, vertical ? rect.height : rect.width);
       const from = vertical ? event.clientY : event.clientX;
       const start = now;
       let latest = start;
+      let finished = false;
+      let captured = false;
+
+      if (typeof pointerId === "number" && typeof shell?.setPointerCapture === "function") {
+        try {
+          shell.setPointerCapture(pointerId);
+          captured = true;
+        } catch {
+          // Synthetic pointer events in tests may not be capturable.
+        }
+      }
+
+      const cleanup = () => {
+        if (finished) return false;
+        finished = true;
+        win.removeEventListener("pointermove", onMove);
+        win.removeEventListener("pointerup", onUp);
+        win.removeEventListener("pointercancel", onPointerCancel);
+        win.removeEventListener("blur", onBlur);
+        win.removeEventListener("keydown", onKeyDown, true);
+        doc?.removeEventListener("visibilitychange", onVisibility);
+        shell?.removeEventListener("lostpointercapture", onLostCapture);
+        signal?.removeEventListener("abort", onAbort);
+        if (captured && typeof shell?.releasePointerCapture === "function") {
+          try {
+            if (shell.hasPointerCapture?.(pointerId)) shell.releasePointerCapture(pointerId);
+          } catch {
+            // Ignore if already released.
+          }
+        }
+        registerActiveDrag?.(null);
+        return true;
+      };
+
+      const cancel = (focusKey = null) => {
+        if (!cleanup()) return;
+        onDragCancel(focusKey);
+      };
+
+      const matchesPointer = (ev) => pointerId === undefined || ev.pointerId === undefined || ev.pointerId === pointerId;
 
       const onMove = (moveEvent) => {
+        if (finished || !matchesPointer(moveEvent)) return;
         const currentPos = vertical ? moveEvent.clientY : moveEvent.clientX;
         const next = clamp(start + ((back ? -1 : 1) * 100 * (currentPos - from)) / size);
         if (next !== latest) {
@@ -1730,16 +1904,46 @@ function renderBar({
           onDragLive({ key, target, value: next });
         }
       };
-      const finish = () => {
-        win.removeEventListener("pointermove", onMove);
-        win.removeEventListener("pointerup", finish);
-        win.removeEventListener("pointercancel", finish);
+
+      const onUp = (upEvent) => {
+        if (!matchesPointer(upEvent)) return;
+        if (!cleanup()) return;
         onDragLive(null);
         if (latest !== start) onDragCommit(target, latest, poolId);
       };
+
+      const onPointerCancel = (cancelEvent) => {
+        if (!matchesPointer(cancelEvent)) return;
+        cancel(`edge-${key}`);
+      };
+
+      const onLostCapture = (lostEvent) => {
+        if (!matchesPointer(lostEvent)) return;
+        cancel(`edge-${key}`);
+      };
+
+      const onBlur = () => cancel(null);
+      const onVisibility = () => {
+        if (doc?.visibilityState === "hidden") cancel(null);
+      };
+      const onKeyDown = (keyEvent) => {
+        if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          cancel(`edge-${key}`);
+        }
+      };
+      const onAbort = () => cancel(null);
+
+      registerActiveDrag?.(() => cancel(null));
       win.addEventListener("pointermove", onMove);
-      win.addEventListener("pointerup", finish);
-      win.addEventListener("pointercancel", finish);
+      win.addEventListener("pointerup", onUp);
+      win.addEventListener("pointercancel", onPointerCancel);
+      win.addEventListener("blur", onBlur);
+      win.addEventListener("keydown", onKeyDown, true);
+      doc?.addEventListener("visibilitychange", onVisibility);
+      shell?.addEventListener("lostpointercapture", onLostCapture);
+      signal?.addEventListener("abort", onAbort, { once: true });
     };
 
     const keyStep = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 5, PageDown: -5 };
@@ -2710,9 +2914,11 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
   function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
     addPreviewController?.abort();
     clearAddTimer();
-    clearDraft();
+    clearDraft({ restoreReturnFocus: false });
+    const returnFocusKey = key.startsWith("project:") ? `add-proj-${key.slice("project:".length).replace("/", "-")}` : "add-budget-btn";
     state.addForm = {
       key,
+      returnFocusKey,
       name,
       product,
       owner,
@@ -2739,8 +2945,9 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
   function closeAddForm() {
     addPreviewController?.abort();
     clearAddTimer();
+    const returnKey = state.addForm?.returnFocusKey ?? "add-budget-btn";
     state.addForm = null;
-    setPendingFocus("add-budget-btn");
+    setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
 
@@ -3088,7 +3295,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 }
 
 function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
@@ -3137,6 +3344,8 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
       ? h("i", { class: "b-skel", style: "block-size:76px" })
       : renderBar({
           h,
+          shell,
+          signal,
           division: displayDivision,
           poolId,
           vertical: state.narrow,
@@ -3146,8 +3355,14 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
           disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
           freshBudgetId,
           dragState: state.drag,
+          registerActiveDrag,
           onDragLive: (nextDrag) => {
             state.drag = nextDrag;
+            render();
+          },
+          onDragCancel: (focusKey) => {
+            state.drag = null;
+            if (focusKey) setPendingFocus(focusKey);
             render();
           },
           onDragCommit: (target, value, targetPoolId) => {
@@ -4244,6 +4459,7 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
     const choices = [...new Set([...available, ...defaults])];
     state.capEdit = {
       workType,
+      returnFocusKey: workType ? (poolId ? `cap-cell-${workType}-${poolId}` : `cap-share-${workType}`) : "add-limit-btn",
       selectedType: workType ?? choices[0] ?? "",
       customType: "",
       poolId,
@@ -4265,7 +4481,9 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
   function closeCapEdit() {
     capPreviewController?.abort();
     clearCapTimer();
+    const returnKey = state.capEdit?.returnFocusKey ?? "add-limit-btn";
     state.capEdit = null;
+    setPendingFocus(returnKey, "add-limit-btn");
     render();
   }
 
@@ -5117,7 +5335,27 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   let toastTimer = null;
   let copyTimer = null;
   let refreshInterval = null;
-  let pendingFocusKey = null;
+  let pendingFocusKeys = [];
+  let cancelActiveDragFn = null;
+  let lastShareReturnFocus = null;
+  let lastActionReturnFocus = null;
+
+  const registerActiveDrag = (cancelFn) => {
+    if (cancelFn && cancelActiveDragFn && cancelActiveDragFn !== cancelFn) {
+      const prev = cancelActiveDragFn;
+      cancelActiveDragFn = null;
+      prev();
+    }
+    cancelActiveDragFn = cancelFn;
+  };
+
+  const cancelActiveDrag = () => {
+    if (cancelActiveDragFn) {
+      const fn = cancelActiveDragFn;
+      cancelActiveDragFn = null;
+      fn();
+    }
+  };
 
   const getPresses = () => broamStore.getPresses(host);
   const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
@@ -5252,11 +5490,22 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     return state.draft;
   }
 
-  function clearDraft() {
+  function shareControlFocusKey(target, at, poolId) {
+    const key = targetKey(target);
+    if (at === "bar") return `bar-share-${key}`;
+    if (poolId) return target.kind === "reserve" ? `cell-reserve-${poolId}` : `cell-${key}-${poolId}`;
+    return `row-share-${key}`;
+  }
+
+  function clearDraft({ restoreReturnFocus = true } = {}) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
+    cancelActiveDrag();
+    const returnKey = lastShareReturnFocus;
+    lastShareReturnFocus = null;
     state.draft = null;
     state.drag = null;
+    if (restoreReturnFocus && returnKey) setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
 
@@ -5361,6 +5610,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     draft.typing = { key, target, at, poolId };
+    lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
     if (initialText !== undefined) {
       draft.entries.set(key, { target, text: String(initialText), clear: false });
       scheduleDraftPreview(true);
@@ -5368,7 +5618,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       render();
     }
     const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
-    pendingFocusKey = `${focusPrefix}-input`;
+    setPendingFocus(`${focusPrefix}-input`);
     render();
   }
 
@@ -5414,10 +5664,17 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       await loadOverview({ silent: true });
       broamStore.notify("change");
+      const undoUntil = press.isUndo ? null : (answer.result?.["undo-until"] ?? null);
+      const hasUndo = Boolean(!press.isUndo && undoUntil && Number.isFinite(Date.parse(undoUntil)) && Date.parse(undoUntil) > Date.now());
+      if (hasUndo) {
+        setPendingFocus("toast-undo", ...pendingFocusKeys, lastActionReturnFocus, "add-budget-btn");
+      } else if (pendingFocusKeys.length === 0) {
+        setPendingFocus(lastActionReturnFocus, "add-budget-btn");
+      }
       showToast({
         text: toastText,
         undoChangeId: press.isUndo ? null : answer.changeId,
-        undoUntil: press.isUndo ? null : (answer.result?.["undo-until"] ?? null),
+        undoUntil,
       });
       return answer;
     }
@@ -5489,6 +5746,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     const { changes } = buildShareChanges(draft);
     const division = draft.effect.division ?? state.overview?.division;
     const poolId = draft.poolId;
+    const returnKey = lastShareReturnFocus ?? (changes[0] ? shareControlFocusKey(changes[0].target, "bar", poolId) : "add-budget-btn");
+    lastActionReturnFocus = returnKey;
     const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
     draft.saveError = null;
 
@@ -5498,11 +5757,16 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       payload: { changes },
       label,
       summary: label,
+      onOk: () => {
+        lastShareReturnFocus = null;
+        setPendingFocus("toast-undo", returnKey, "add-budget-btn");
+      },
       onRefused: (refused) => {
         if (state.draft === draft) {
           draft.refusal = refused;
           draft.effect = null;
           draft.previewedKey = null;
+          setPendingFocus(refused.limit ? "use-limit-btn" : returnKey, "cancel-shares-btn");
         }
       },
       onLocalError: (message) => {
@@ -5540,8 +5804,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  const setPendingFocus = (key) => {
-    pendingFocusKey = key;
+  const setPendingFocus = (...keys) => {
+    pendingFocusKeys = keys.flat().filter(Boolean);
   };
 
   const forms = createFormsController({ host, signal, win, state, clearDraft, getPress, hasOpenPress, startPress, setPendingFocus, render });
@@ -5551,11 +5815,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     doc,
     win,
     root,
+    shell,
     h,
     host,
     signal,
     state,
     features,
+    registerActiveDrag,
     getPresses,
     getPress,
     hasOpenPress,
@@ -5588,8 +5854,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   };
 
   function render() {
-    const savedFocus = pendingFocusKey ? { key: pendingFocusKey, byId: false, start: null, end: null } : captureFocus(root);
-    pendingFocusKey = null;
+    if (state.drag && (mutationsDisabled() || Boolean(state.addForm))) {
+      cancelActiveDrag();
+      state.drag = null;
+    }
+    const savedFocus = captureFocus(root);
+    const explicitFocus = pendingFocusKeys;
+    pendingFocusKeys = [];
 
     const overview = state.overview;
     const children = [...renderBanners(ctx)];
@@ -5682,7 +5953,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (toastNode) children.push(toastNode);
 
     shell.replaceChildren(...children.flat().filter(Boolean));
-    restoreFocus(root, savedFocus);
+    restoreFocus(root, savedFocus, explicitFocus);
   }
 
   let resizeObserver = null;
@@ -5714,6 +5985,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
+    cancelActiveDrag();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     overviewController?.abort();

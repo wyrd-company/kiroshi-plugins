@@ -23,6 +23,7 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
     const choices = [...new Set([...available, ...defaults])];
     state.capEdit = {
       workType,
+      returnFocusKey: workType ? (poolId ? `cap-cell-${workType}-${poolId}` : `cap-share-${workType}`) : "add-limit-btn",
       selectedType: workType ?? choices[0] ?? "",
       customType: "",
       poolId,
@@ -44,7 +45,9 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
   function closeCapEdit() {
     capPreviewController?.abort();
     clearCapTimer();
+    const returnKey = state.capEdit?.returnFocusKey ?? "add-limit-btn";
     state.capEdit = null;
+    setPendingFocus(returnKey, "add-limit-btn");
     render();
   }
 

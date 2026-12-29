@@ -104,6 +104,8 @@ export function renderStrip({ h, division, freshBudgetId }) {
 /** Interactive week division bar with draggable/keyboard edges and inline typing. */
 export function renderBar({
   h,
+  shell,
+  signal,
   division,
   poolId,
   vertical,
@@ -113,7 +115,9 @@ export function renderBar({
   disabled,
   freshBudgetId,
   dragState,
+  registerActiveDrag,
   onDragLive,
+  onDragCancel,
   onDragCommit,
   onType,
   onText,
@@ -153,29 +157,84 @@ export function renderBar({
     return own;
   };
 
+  const roundTenths = (n) => Math.round(n * 10) / 10;
+
   const makeEdge = ({ target, name, back = false }) => {
     const info = displayedShare(target);
     if (info.least === null || info.most === null) return null;
-    const min = info.least;
-    const max = info.most;
+    const min = roundTenths(info.least);
+    const max = roundTenths(info.most);
     const now = info.share;
     const key = targetKey(target);
-    const clamp = (value) => Math.round(Math.max(min, Math.min(max, value)));
+    const clamp = (value) => {
+      if (min >= max) return min;
+      if (Math.floor(max) < Math.ceil(min)) {
+        return Math.max(min, Math.min(max, roundTenths(value)));
+      }
+      const rounded = Math.round(value);
+      if (rounded < min) return min;
+      if (rounded > max) return max;
+      return rounded;
+    };
 
     const onPointerDown = (event) => {
       if (disabled) return;
+      if (event.button !== undefined && event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
       const handle = event.currentTarget;
-      const win = handle.ownerDocument?.defaultView ?? globalThis;
+      const doc = handle.ownerDocument;
+      const win = doc?.defaultView ?? globalThis;
+      const pointerId = event.pointerId;
       handle.focus();
       const rect = barEl.getBoundingClientRect();
       const size = Math.max(1, vertical ? rect.height : rect.width);
       const from = vertical ? event.clientY : event.clientX;
       const start = now;
       let latest = start;
+      let finished = false;
+      let captured = false;
+
+      if (typeof pointerId === "number" && typeof shell?.setPointerCapture === "function") {
+        try {
+          shell.setPointerCapture(pointerId);
+          captured = true;
+        } catch {
+          // Synthetic pointer events in tests may not be capturable.
+        }
+      }
+
+      const cleanup = () => {
+        if (finished) return false;
+        finished = true;
+        win.removeEventListener("pointermove", onMove);
+        win.removeEventListener("pointerup", onUp);
+        win.removeEventListener("pointercancel", onPointerCancel);
+        win.removeEventListener("blur", onBlur);
+        win.removeEventListener("keydown", onKeyDown, true);
+        doc?.removeEventListener("visibilitychange", onVisibility);
+        shell?.removeEventListener("lostpointercapture", onLostCapture);
+        signal?.removeEventListener("abort", onAbort);
+        if (captured && typeof shell?.releasePointerCapture === "function") {
+          try {
+            if (shell.hasPointerCapture?.(pointerId)) shell.releasePointerCapture(pointerId);
+          } catch {
+            // Ignore if already released.
+          }
+        }
+        registerActiveDrag?.(null);
+        return true;
+      };
+
+      const cancel = (focusKey = null) => {
+        if (!cleanup()) return;
+        onDragCancel(focusKey);
+      };
+
+      const matchesPointer = (ev) => pointerId === undefined || ev.pointerId === undefined || ev.pointerId === pointerId;
 
       const onMove = (moveEvent) => {
+        if (finished || !matchesPointer(moveEvent)) return;
         const currentPos = vertical ? moveEvent.clientY : moveEvent.clientX;
         const next = clamp(start + ((back ? -1 : 1) * 100 * (currentPos - from)) / size);
         if (next !== latest) {
@@ -183,16 +242,46 @@ export function renderBar({
           onDragLive({ key, target, value: next });
         }
       };
-      const finish = () => {
-        win.removeEventListener("pointermove", onMove);
-        win.removeEventListener("pointerup", finish);
-        win.removeEventListener("pointercancel", finish);
+
+      const onUp = (upEvent) => {
+        if (!matchesPointer(upEvent)) return;
+        if (!cleanup()) return;
         onDragLive(null);
         if (latest !== start) onDragCommit(target, latest, poolId);
       };
+
+      const onPointerCancel = (cancelEvent) => {
+        if (!matchesPointer(cancelEvent)) return;
+        cancel(`edge-${key}`);
+      };
+
+      const onLostCapture = (lostEvent) => {
+        if (!matchesPointer(lostEvent)) return;
+        cancel(`edge-${key}`);
+      };
+
+      const onBlur = () => cancel(null);
+      const onVisibility = () => {
+        if (doc?.visibilityState === "hidden") cancel(null);
+      };
+      const onKeyDown = (keyEvent) => {
+        if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          cancel(`edge-${key}`);
+        }
+      };
+      const onAbort = () => cancel(null);
+
+      registerActiveDrag?.(() => cancel(null));
       win.addEventListener("pointermove", onMove);
-      win.addEventListener("pointerup", finish);
-      win.addEventListener("pointercancel", finish);
+      win.addEventListener("pointerup", onUp);
+      win.addEventListener("pointercancel", onPointerCancel);
+      win.addEventListener("blur", onBlur);
+      win.addEventListener("keydown", onKeyDown, true);
+      doc?.addEventListener("visibilitychange", onVisibility);
+      shell?.addEventListener("lostpointercapture", onLostCapture);
+      signal?.addEventListener("abort", onAbort, { once: true });
     };
 
     const keyStep = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 5, PageDown: -5 };

@@ -60,7 +60,27 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   let toastTimer = null;
   let copyTimer = null;
   let refreshInterval = null;
-  let pendingFocusKey = null;
+  let pendingFocusKeys = [];
+  let cancelActiveDragFn = null;
+  let lastShareReturnFocus = null;
+  let lastActionReturnFocus = null;
+
+  const registerActiveDrag = (cancelFn) => {
+    if (cancelFn && cancelActiveDragFn && cancelActiveDragFn !== cancelFn) {
+      const prev = cancelActiveDragFn;
+      cancelActiveDragFn = null;
+      prev();
+    }
+    cancelActiveDragFn = cancelFn;
+  };
+
+  const cancelActiveDrag = () => {
+    if (cancelActiveDragFn) {
+      const fn = cancelActiveDragFn;
+      cancelActiveDragFn = null;
+      fn();
+    }
+  };
 
   const getPresses = () => broamStore.getPresses(host);
   const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
@@ -195,11 +215,22 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     return state.draft;
   }
 
-  function clearDraft() {
+  function shareControlFocusKey(target, at, poolId) {
+    const key = targetKey(target);
+    if (at === "bar") return `bar-share-${key}`;
+    if (poolId) return target.kind === "reserve" ? `cell-reserve-${poolId}` : `cell-${key}-${poolId}`;
+    return `row-share-${key}`;
+  }
+
+  function clearDraft({ restoreReturnFocus = true } = {}) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
+    cancelActiveDrag();
+    const returnKey = lastShareReturnFocus;
+    lastShareReturnFocus = null;
     state.draft = null;
     state.drag = null;
+    if (restoreReturnFocus && returnKey) setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
 
@@ -304,6 +335,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     draft.typing = { key, target, at, poolId };
+    lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
     if (initialText !== undefined) {
       draft.entries.set(key, { target, text: String(initialText), clear: false });
       scheduleDraftPreview(true);
@@ -311,7 +343,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       render();
     }
     const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
-    pendingFocusKey = `${focusPrefix}-input`;
+    setPendingFocus(`${focusPrefix}-input`);
     render();
   }
 
@@ -357,10 +389,17 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       await loadOverview({ silent: true });
       broamStore.notify("change");
+      const undoUntil = press.isUndo ? null : (answer.result?.["undo-until"] ?? null);
+      const hasUndo = Boolean(!press.isUndo && undoUntil && Number.isFinite(Date.parse(undoUntil)) && Date.parse(undoUntil) > Date.now());
+      if (hasUndo) {
+        setPendingFocus("toast-undo", ...pendingFocusKeys, lastActionReturnFocus, "add-budget-btn");
+      } else if (pendingFocusKeys.length === 0) {
+        setPendingFocus(lastActionReturnFocus, "add-budget-btn");
+      }
       showToast({
         text: toastText,
         undoChangeId: press.isUndo ? null : answer.changeId,
-        undoUntil: press.isUndo ? null : (answer.result?.["undo-until"] ?? null),
+        undoUntil,
       });
       return answer;
     }
@@ -432,6 +471,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     const { changes } = buildShareChanges(draft);
     const division = draft.effect.division ?? state.overview?.division;
     const poolId = draft.poolId;
+    const returnKey = lastShareReturnFocus ?? (changes[0] ? shareControlFocusKey(changes[0].target, "bar", poolId) : "add-budget-btn");
+    lastActionReturnFocus = returnKey;
     const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
     draft.saveError = null;
 
@@ -441,11 +482,16 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       payload: { changes },
       label,
       summary: label,
+      onOk: () => {
+        lastShareReturnFocus = null;
+        setPendingFocus("toast-undo", returnKey, "add-budget-btn");
+      },
       onRefused: (refused) => {
         if (state.draft === draft) {
           draft.refusal = refused;
           draft.effect = null;
           draft.previewedKey = null;
+          setPendingFocus(refused.limit ? "use-limit-btn" : returnKey, "cancel-shares-btn");
         }
       },
       onLocalError: (message) => {
@@ -483,8 +529,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  const setPendingFocus = (key) => {
-    pendingFocusKey = key;
+  const setPendingFocus = (...keys) => {
+    pendingFocusKeys = keys.flat().filter(Boolean);
   };
 
   const forms = createFormsController({ host, signal, win, state, clearDraft, getPress, hasOpenPress, startPress, setPendingFocus, render });
@@ -494,11 +540,13 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     doc,
     win,
     root,
+    shell,
     h,
     host,
     signal,
     state,
     features,
+    registerActiveDrag,
     getPresses,
     getPress,
     hasOpenPress,
@@ -531,8 +579,13 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   };
 
   function render() {
-    const savedFocus = pendingFocusKey ? { key: pendingFocusKey, byId: false, start: null, end: null } : captureFocus(root);
-    pendingFocusKey = null;
+    if (state.drag && (mutationsDisabled() || Boolean(state.addForm))) {
+      cancelActiveDrag();
+      state.drag = null;
+    }
+    const savedFocus = captureFocus(root);
+    const explicitFocus = pendingFocusKeys;
+    pendingFocusKeys = [];
 
     const overview = state.overview;
     const children = [...renderBanners(ctx)];
@@ -625,7 +678,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (toastNode) children.push(toastNode);
 
     shell.replaceChildren(...children.flat().filter(Boolean));
-    restoreFocus(root, savedFocus);
+    restoreFocus(root, savedFocus, explicitFocus);
   }
 
   let resizeObserver = null;
@@ -657,6 +710,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
+    cancelActiveDrag();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     overviewController?.abort();

@@ -72,9 +72,32 @@ const HOST_HTML = `<!doctype html>
       },
     };
     const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
-    const el = document.getElementById("mount");
-    const instance = pageContrib.mount({ element: el, scope: { location: { path: "", search: {} } }, signal: ac.signal, host });
-    window.__broamTest = { plugin, el, instance, openedThreads, getRoot: () => el.shadowRoot };
+    const mount = () => {
+      const ac = new AbortController();
+      const parent = document.querySelector("main");
+      let el = document.getElementById("mount");
+      if (el) el.remove();
+      el = document.createElement("div");
+      el.id = "mount";
+      el.style.display = "contents";
+      parent.append(el);
+      const instance = pageContrib.mount({ element: el, scope: { location: { path: "", search: {} } }, signal: ac.signal, host });
+      window.__broamTest = {
+        plugin,
+        el,
+        instance,
+        ac,
+        openedThreads,
+        getRoot: () => el.shadowRoot,
+        remount: () => {
+          ac.abort();
+          instance.dispose();
+          return mount();
+        },
+      };
+      return window.__broamTest;
+    };
+    mount();
   </script>
 </body>
 </html>`;
@@ -292,4 +315,152 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
   assert.equal(phoneOverflow, false, "no horizontal scroll on phone");
   const isVerticalBar = await page.evaluate('window.__broamTest.getRoot().querySelector(".d-bar.d-tall") !== null');
   assert.equal(isVerticalBar, true, "division bar switches to vertical on phone");
+});
+
+test("Chromium browser test: rules A (remount retry), C (status + unreachable), E (drag cancel + fractional bounds), and F (keyboard focus)", async (t) => {
+  const overview = makeOverview();
+  overview.division.budgets[0].most = 55.6;
+  overview.division.budgets[0].share = 55;
+  const recorded = [];
+  let failSavesRemaining = 0;
+  let overviewUnreachable = false;
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload });
+    if (action === "overview") {
+      if (overviewUnreachable) return { error: { code: "unavailable", message: "Connection refused." } };
+      return { result: { result: overview } };
+    }
+    if (action === "shares.preview") {
+      return {
+        result: {
+          result: {
+            division: overview.division,
+            budget: null,
+            changes: payload.changes.map((c) => ({ target: c.target, pool: c.pool, from: 15, to: c.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 17 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      if (failSavesRemaining > 0) {
+        failSavesRemaining -= 1;
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    if (action === "change.undo") {
+      return { result: { result: { undone: payload.undo } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+
+  // Rule E: Escape mid-drag cancels without calling shares.preview, and fractional most=55.6 never rounds to 56.
+  const previewsBefore = recorded.filter((r) => r.action === "shares.preview").length;
+  const edgeRect = await page.evaluate(`(() => {
+    const r = window.__broamTest.getRoot().querySelector('[data-focus="edge-budget:storefront"]').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await page.mouse("mouseMoved", edgeRect.x, edgeRect.y, { buttons: 0 });
+  await page.mouse("mousePressed", edgeRect.x, edgeRect.y, { buttons: 1 });
+  await page.mouse("mouseMoved", edgeRect.x - 60, edgeRect.y, { buttons: 1 });
+  await page.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+  await page.mouse("mouseReleased", edgeRect.x - 60, edgeRect.y, { buttons: 0 });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBefore, "Escape mid-drag must cancel without preview");
+
+  await page.evaluate(`(() => {
+    const el = window.__broamTest.getRoot().querySelector('[data-focus="edge-budget:storefront"]');
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") !== null');
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").at(-1).payload.changes[0].share, 55.6);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="cancel-shares-btn"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"cancel-shares-btn\\"]") === null');
+
+  // Rule F: full keyboard path in Chromium (open share -> Escape returns to button -> reopen -> Enter saves -> focus on Undo -> Undo returns inside plugin).
+  await page.evaluate(`(() => {
+    const btn = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]');
+    btn.focus();
+    btn.click();
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.focus === "bar-share-budget:billing-input"');
+  await page.evaluate(`window.__broamTest.getRoot().activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.focus === "bar-share-budget:billing"');
+
+  await page.evaluate(`window.__broamTest.getRoot().activeElement.click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.focus === "bar-share-budget:billing-input"');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().activeElement;
+    inp.value = "18";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await page.evaluate(`window.__broamTest.getRoot().activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.focus === "toast-undo"');
+  await page.evaluate(`window.__broamTest.getRoot().activeElement.click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Undone.")');
+  const activeAfterUndo = await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus ?? null');
+  assert.ok(activeAfterUndo, "focus must stay inside the plugin after Undo");
+
+  // Rule A: two save timeouts -> leave page (remount) -> open press survives and retries with exact same change-id.
+  failSavesRemaining = 2;
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") !== null');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.value = "19";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  const savesBeforeA = recorded.filter((r) => r.action === "shares.save").length;
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="save-shares-btn"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"retry-press-shares\\"]") !== null');
+  const firstTwo = recorded.filter((r) => r.action === "shares.save").slice(savesBeforeA);
+  assert.equal(firstTwo.length, 2);
+  assert.equal(firstTwo[0].payload["change-id"], firstTwo[1].payload["change-id"]);
+
+  // Remount page (leaving and returning) -> open press still shown and retries exact same change-id!
+  await page.evaluate(`window.__broamTest.remount()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"retry-press-shares\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-shares"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  const afterRetry = recorded.filter((r) => r.action === "shares.save").slice(savesBeforeA);
+  assert.equal(afterRetry.length, 3);
+  assert.equal(afterRetry[2].payload["change-id"], firstTwo[0].payload["change-id"]);
+  assert.equal(afterRetry[2].payload.changes[0].share, 19);
+
+  // Rule C: Xolotl silent aligns visible + spoken text; unreachable says "Budgets may not be applied." (no 15s) and mutes states.
+  overview["xolotl-silent-since"] = "2027-03-07T09:42:00Z";
+  await page.evaluate(`window.__broamTest.remount()`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Xolotl isn’t answering.")');
+  const silentAria = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"cell-budget:storefront/checkout-epic-claude/7d\\"]").getAttribute("aria-label")');
+  assert.match(silentAria, /not applied/i);
+  assert.doesNotMatch(silentAria, /closed until/i);
+
+  overview["xolotl-silent-since"] = null;
+  overviewUnreachable = true;
+  await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Broam can’t be reached.")');
+  const unreachText = await page.evaluate('window.__broamTest.getRoot().textContent');
+  assert.match(unreachText, /Budgets may not be applied\./u);
+  assert.doesNotMatch(unreachText, /15 seconds/u);
 });
