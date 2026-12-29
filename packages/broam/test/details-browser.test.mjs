@@ -409,7 +409,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
     if (action === "override.grant") {
       if (scenario === "self-resume") {
         currentView = makeThreadView({ state: "free", "held-run": null, running: true, blocked: null, continued: { at: "2027-03-07T09:00:00Z", text: "Claude's week reset" } });
-        return { result: { refused: { code: "not-held", message: "There is no held run to go on with." } } };
+        return { result: { refused: { code: "not-held", message: "The thread changed since you saw it." } } };
       }
       if (scenario === "race-refused") {
         currentView = makeThreadView({
@@ -431,7 +431,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
             },
           ],
         });
-        return { result: { refused: { code: "not-held", message: "The thread is already continuing." } } };
+        return { result: { refused: { code: "not-held", message: "The thread changed since you saw it." } } };
       }
       // race-stacked: both grants applied in the moment before thread resumed!
       currentView = makeThreadView({
@@ -492,7 +492,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   // 1. Thread goes on by itself while details are open.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override-1"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Continued")');
-  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /There is no held run to go on with\./u);
+  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread changed since you saw it\./u);
 
   // 2. Second person overrides at the same time -> Case A: refused with not-held, shows first person's override.
   scenario = "race-refused";
@@ -502,7 +502,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override-1"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("0 of 3% of Claude used")');
   const raceAText = await page.evaluate("window.__detailsTest.getRoot().textContent");
-  assert.match(raceAText, /The thread is already continuing\./u);
+  assert.match(raceAText, /The thread changed since you saw it\./u);
   assert.match(raceAText, /Ben Ito/u);
 
   // 3. Second person overrides at the same time -> Case B: both grants apply -> shows combined total (6%).
@@ -571,7 +571,7 @@ test("Chromium details: label editing with saw, label-changed peer reconciliatio
           },
           budget: { id: "billing", name: "Billing" },
         };
-        return { result: { refused: { code: "label-changed", message: "The thread's label changed since you saw it." } } };
+        return { result: { refused: { code: "label-changed", message: "The thread's budget changed since you saw it." } } };
       }
       currentView = {
         ...currentView,
@@ -632,7 +632,7 @@ test("Chromium details: label editing with saw, label-changed peer reconciliatio
   })()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-budget\\"]")?.value === "billing"');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-type\\"]").value'), "building");
-  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread's label changed since you saw it\./u);
+  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread's budget changed since you saw it\./u);
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 1, "must not auto-resend on label-changed");
 
   // Deliberate Save now sends updated saw and only work-type: "building" (omits owner).

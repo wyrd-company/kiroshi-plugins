@@ -7563,7 +7563,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 const POLL_IDLE_MS = 4_000;
 const POLL_ANSWERING_MS = 2_000;
 const ELAPSED_TICK_MS = 1_000;
-const LABEL_CONFLICT_MESSAGE = "The thread’s label changed since you saw it.";
+
+function labelConflictMessage({ owner, workType }) {
+  if (owner && workType) return "The thread changed since you saw it.";
+  if (owner) return "The thread's budget changed since you saw it.";
+  if (workType) return "The thread's type of work changed since you saw it.";
+  return null;
+}
 
 const threadKeyOf = (ref) => (ref ? `${ref.environmentId}\0${ref.threadId}` : "");
 const pressPrefixOf = (ref) => `thread:${threadKeyOf(ref)}:`;
@@ -7804,8 +7810,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     form.baseLabel = structuredClone(nextView.label);
     form.baseOwnerState = nextOwnerState;
     form.baseTypeState = nextTypeState;
+    if (ownerRebased.conflict) form.conflictOwner = true;
+    if (typeRebased.conflict) form.conflictType = true;
     if (ownerRebased.conflict || typeRebased.conflict) {
-      form.conflictMessage = LABEL_CONFLICT_MESSAGE;
+      form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
     }
   }
 
@@ -8120,6 +8128,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       owner: baseOwnerVal,
       workType: baseTypeVal,
       wholePeriod: hasThreadUsage(drawn),
+      conflictOwner: false,
+      conflictType: false,
       conflictMessage: null,
       refusal: null,
       choicesLoading: !state.choices,
@@ -8141,6 +8151,9 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       return;
     }
     form.refusal = null;
+    form.conflictOwner = false;
+    form.conflictType = false;
+    form.conflictMessage = null;
     const payload = {
       thread: drawn.thread,
       saw: structuredClone(form.baseLabel),
@@ -8301,9 +8314,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         budgetChoices.push({ id: "unassigned", name: "Unassigned" });
       }
       const typeSlugs = [...(state.choices?.workTypes ?? [])];
-      for (const fallback of FALLBACK_WORK_TYPE_CHOICES) {
-        if (!typeSlugs.includes(fallback.value)) typeSlugs.push(fallback.value);
-      }
       if (form.workType && !typeSlugs.includes(form.workType)) {
         typeSlugs.unshift(form.workType);
       }
@@ -8355,6 +8365,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
               value: form.owner,
               onchange: (e) => {
                 form.owner = e.currentTarget.value;
+                form.conflictOwner = false;
+                form.conflictType = false;
                 form.conflictMessage = null;
                 form.refusal = null;
                 render();
@@ -8377,6 +8389,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
               value: form.workType,
               onchange: (e) => {
                 form.workType = e.currentTarget.value;
+                form.conflictOwner = false;
+                form.conflictType = false;
                 form.conflictMessage = null;
                 form.refusal = null;
                 render();

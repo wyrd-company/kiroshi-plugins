@@ -223,7 +223,7 @@ test("Thread going on by itself: stale held-run is refused with not-held, shows 
     if (action === "thread") return { result: { result: threadGoneOn ? freeView : heldView } };
     if (action === "override.grant" || action === "thread.move" || action === "need.ask") {
       if (threadGoneOn) {
-        return { result: { refused: { code: "not-held", message: "There is no held run to go on with." } } };
+        return { result: { refused: { code: "not-held", message: "The thread changed since you saw it." } } };
       }
       return { result: { result: { "undo-until": null } } };
     }
@@ -240,7 +240,7 @@ test("Thread going on by itself: stale held-run is refused with not-held, shows 
   const grant = calls.find((c) => c.action === "override.grant");
   assert.equal(grant.payload["held-run"], "run-4a19");
   const content = env.text();
-  assert.match(content, /There is no held run to go on with\./u, "must keep Broam's refusal words visible");
+  assert.match(content, /The thread changed since you saw it\./u, "must keep Broam's refusal words visible");
   assert.match(content, /Continued/u, "must show refreshed new state alongside refusal");
   assert.match(content, /Claude's week reset/u);
   assert.equal(env.root.querySelector('[data-focus="details-override-1"]'), null);
@@ -455,7 +455,7 @@ test("Label form sends only changed fields with saw, reconciles peer edits field
           },
           budget: { id: "billing", name: "Billing" },
         });
-        return { result: { refused: { code: "label-changed", message: "The thread's label changed since you saw it." } } };
+        return { result: { refused: { code: "label-changed", message: "The thread's budget changed since you saw it." } } };
       }
       return { result: { result: { "undo-until": null } } };
     }
@@ -499,7 +499,7 @@ test("Label form sends only changed fields with saw, reconciles peer edits field
   await waitTick(60);
 
   assert.equal(calls.filter((c) => c.action === "thread.label").length, 2, "must NOT auto-resend after label-changed");
-  assert.match(env.text(), /The thread's label changed since you saw it\./u);
+  assert.match(env.text(), /The thread's budget changed since you saw it\./u);
   assert.equal(env.root.querySelector('[data-focus="details-label-budget"]').value, "billing", "peer-changed field takes peer value");
   assert.equal(env.root.querySelector('[data-focus="details-label-type"]').value, "orchestration", "untouched peer field keeps user's edit");
 
@@ -777,15 +777,75 @@ test("Label form 2-field x 6-case field-by-field rebuild table (owner and work-t
       await waitTick(35);
 
       const expected = c.expectVal === "base" ? spec.base : c.expectVal === "user" ? spec.user : spec.peer;
+      const expectedNotice =
+        spec.field === "owner"
+          ? "The thread's budget changed since you saw it."
+          : "The thread's type of work changed since you saw it.";
       assert.equal(env.root.querySelector(spec.selector).value, expected, `${spec.field} / ${c.name}: value`);
       assert.equal(
-        env.text().includes("The thread’s label changed since you saw it."),
+        env.text().includes(expectedNotice),
         c.expectConflict,
         `${spec.field} / ${c.name}: conflict notice`,
       );
       env.cleanup();
     }
   }
+
+  // When both budget and type of work conflict on a newer answer, show the combined sentence.
+  let bothView = makeThreadView({
+    label: {
+      owner: { value: "storefront", from: "project" },
+      "work-type": { value: "review", from: "thread" },
+      operator: { value: "ana", from: "thread" },
+    },
+    budget: { id: "storefront", name: "Storefront" },
+  });
+  const bothEnv = createDetailsEnv(async ({ action }) => {
+    if (action === "thread") return { result: { result: bothView } };
+    if (action === "threads") {
+      return {
+        result: {
+          result: {
+            caller: bothView.caller,
+            threads: [],
+            budgets: [
+              { id: "storefront", name: "Storefront" },
+              { id: "storefront/checkout-epic", name: "Checkout" },
+              { id: "billing", name: "Billing" },
+              { id: "unassigned", name: "Unassigned" },
+            ],
+            "work-types": ["building", "review", "orchestration"],
+          },
+        },
+      };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => bothEnv.cleanup());
+  await waitTick(35);
+  bothEnv.root.querySelector('[data-focus="details-label-btn"]').click();
+  await waitTick(35);
+  const bSel = bothEnv.root.querySelector('[data-focus="details-label-budget"]');
+  bSel.value = "storefront/checkout-epic";
+  bSel.dispatchEvent(new bothEnv.win.Event("change", { bubbles: true }));
+  const tSel = bothEnv.root.querySelector('[data-focus="details-label-type"]');
+  tSel.value = "building";
+  tSel.dispatchEvent(new bothEnv.win.Event("change", { bubbles: true }));
+
+  bothView = makeThreadView({
+    ...bothView,
+    label: {
+      owner: { value: "billing", from: "thread" },
+      "work-type": { value: "orchestration", from: "thread" },
+      operator: { value: "ana", from: "thread" },
+    },
+    budget: { id: "billing", name: "Billing" },
+  });
+  bothEnv.setVisibility("visible");
+  await waitTick(35);
+  assert.equal(bothEnv.root.querySelector('[data-focus="details-label-budget"]').value, "billing");
+  assert.equal(bothEnv.root.querySelector('[data-focus="details-label-type"]').value, "orchestration");
+  assert.ok(bothEnv.text().includes("The thread changed since you saw it."));
 });
 
 test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, release, denied, unauthenticated, unreachable, and update() thread switch", async (t) => {
@@ -808,6 +868,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
       if (mode === "denied") return { error: { code: "denied", message: "No address configured." } };
       if (mode === "unauthenticated") return { error: { code: "unauthenticated", message: "Please sign in again." } };
       if (mode === "unreachable") return { error: { code: "unavailable", message: "Connection refused." } };
+      if (action === "threads") return { result: { result: { caller: currentView.caller, threads: [], budgets: [], "work-types": [] } } };
       return { result: { result: currentView } };
     },
     { scope: { thread: { environmentId: WS_BUILD, threadId: "draft-1" }, project: null, isServerThread: false } },
@@ -817,7 +878,11 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.equal(calls.length, 0);
   assert.match(env.text(), /Not started yet/u);
 
-  // Empty work-types from a fresh Broam still offers fallback work-type choices in LabelForm.
+  // Empty work-types from Broam shows only the present type (never invents fallback types).
+  currentView = {
+    ...currentView,
+    label: { owner: { value: null, from: null }, "work-type": { value: "writing", from: "thread" }, operator: { value: null, from: null } },
+  };
   env.instance.update({ thread: { environmentId: WS_BUILD, threadId: "thread-moved" }, project: null, isServerThread: true });
   await waitTick(40);
   assert.match(env.text(), /Moved from Claude to Codex/u);
@@ -828,7 +893,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   env.root.querySelector('[data-focus="details-label-btn"]').click();
   await waitTick(40);
   const typeOpts = [...env.root.querySelectorAll('#broam-lf-type option')].map((o) => o.value);
-  assert.ok(typeOpts.includes("building") && typeOpts.includes("review") && typeOpts.includes("orchestration"), "fallback work types stay selectable when Broam returns empty work-types");
+  assert.deepEqual(typeOpts, ["", "writing"], "empty work-types must show only None and the present type, never guessed types");
   env.root.querySelector('[data-focus="details-label-cancel"]').click();
   await waitTick(20);
 
