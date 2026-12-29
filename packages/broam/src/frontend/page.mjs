@@ -84,10 +84,10 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  const getPresses = () => broamStore.getPresses(host);
-  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
-  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
-  const getUndos = () => broamStore.getUndos(host);
+  const getPresses = () => broamStore.getPresses(host, signal);
+  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host, signal);
+  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host, signal);
+  const getUndos = () => broamStore.getUndos(host, signal);
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
@@ -134,7 +134,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   async function loadOverview({ silent = false } = {}) {
-    broamStore.syncSession(host);
+    if (signal?.aborted) return;
+    broamStore.syncSession(host, signal);
     overviewController?.abort();
     const controller = new AbortController();
     overviewController = controller;
@@ -143,7 +144,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.loading = true;
       render();
     }
-    const answer = await callBroam(host, "overview", {}, { signal: combined });
+    const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || controller.signal.aborted || answer.kind === "session_changed") return;
 
     state.loading = false;
@@ -248,7 +249,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       draft.refusal = null;
       draft.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft || answer.kind === "session_changed") return;
       draft.previewing = false;
       if (answer.ok) {
@@ -727,8 +728,16 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
     if (signal?.aborted) return;
-    if ((reason === "press-settled" || reason === "press") && detail && detail === lastSettledBySelf) {
+    if (reason === "press-settled" && detail?.press && detail.press === lastSettledBySelf) {
       lastSettledBySelf = null;
+      return;
+    }
+    if (reason === "press" && detail && detail === lastSettledBySelf) {
+      lastSettledBySelf = null;
+      return;
+    }
+    if (reason === "press-settled" && detail?.press) {
+      settlePressOutcome(detail);
       return;
     }
     if (reason === "session") {
@@ -748,9 +757,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.readyForm = null;
       state.undoExpanded = false;
     }
-    if (reason === "press" || reason === "press-settled" || reason === "undo" || reason === "session") {
+    if (reason === "press" || reason === "undo" || reason === "session") {
       if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
+      if (reason === "press" && detail?.needsRecheck && !signal?.aborted) {
+        queueMicrotask(() => {
+          if (!signal?.aborted) void broamStore.recheckCancelledPresses(host, signal);
+        });
+      }
     }
   });
 
@@ -787,6 +801,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   render();
   if (isPageVisible()) void loadOverview();
+  void broamStore.recheckCancelledPresses(host, signal);
 
   return {
     update: () => {

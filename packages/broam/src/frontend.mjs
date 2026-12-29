@@ -511,10 +511,12 @@ function classifyTransportError(error) {
 }
 
 /** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap and session boundary at the common boundary. Never throws. */
-async function callBroam(host, action, payload, { signal } = {}) {
-  broamStore.syncSession(host);
+async function callBroam(host, action, payload, { signal, viewSignal } = {}) {
+  const isCancelled = () => Boolean(signal?.aborted || viewSignal?.aborted);
+  const guardSignal = viewSignal ?? signal;
+  if (isCancelled()) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: broamStore.sessionId };
+  broamStore.syncSession(host, guardSignal);
   const requestSessionId = broamStore.sessionId;
-  if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
   const input = { action, payload };
   const encodedBytes = utf8Bytes(JSON.stringify(input));
   if (encodedBytes > MAX_PAYLOAD_BYTES) {
@@ -535,7 +537,10 @@ async function callBroam(host, action, payload, { signal } = {}) {
       input,
       ...(signal ? { signal } : {}),
     });
-    broamStore.syncSession(host);
+    if (isCancelled()) {
+      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
+    }
+    broamStore.syncSession(host, guardSignal);
     if (broamStore.sessionId !== requestSessionId) {
       return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
     }
@@ -547,11 +552,14 @@ async function callBroam(host, action, payload, { signal } = {}) {
     return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response.", sessionId: requestSessionId };
   } catch (error) {
     const classified = classifyTransportError(error);
+    if (isCancelled() || classified.kind === "cancelled") {
+      return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
+    }
     if (classified.kind === "unauthenticated") {
       if (broamStore.sessionId === requestSessionId) broamStore.endSession();
       return { ...classified, sessionId: requestSessionId };
     }
-    broamStore.syncSession(host);
+    broamStore.syncSession(host, guardSignal);
     if (broamStore.sessionId !== requestSessionId) {
       return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
     }
@@ -564,15 +572,16 @@ async function callBroam(host, action, payload, { signal } = {}) {
  * When the first answer is lost (unreachable/timeout/backend_failed), automatically retries once
  * with the exact same `change-id` so Broam deduplicates and never applies the change twice.
  */
-async function submitChange(host, action, payload, { changeId, signal, onStage, win } = {}) {
+async function submitChange(host, action, payload, { changeId, signal, viewSignal, onStage, win } = {}) {
   const id = changeId ?? newChangeId(win);
   const body = { "change-id": id, ...payload };
+  const callOpts = { signal, viewSignal: viewSignal ?? signal };
   onStage?.("saving", id);
-  const first = await callBroam(host, action, body, { signal });
+  const first = await callBroam(host, action, body, callOpts);
   if (first.ok || first.kind !== "unreachable") return { ...first, changeId: id };
-  if (signal?.aborted) return { ...first, changeId: id };
+  if (signal?.aborted || viewSignal?.aborted) return { ...first, changeId: id };
   onStage?.("checking", id);
-  const second = await callBroam(host, action, body, { signal });
+  const second = await callBroam(host, action, body, callOpts);
   return { ...second, changeId: id };
 }
 
@@ -606,14 +615,14 @@ function chunkThreads(threads) {
 
 const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too_large"]);
 
-async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
-  const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
+async function fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft = 2 } = {}) {
+  const answer = await callBroam(host, "threads", { threads: chunk }, { signal, viewSignal });
   if (answer.ok || answer.kind === "cancelled" || answer.kind === "session_changed") return answer;
   if (splitsLeft > 0 && chunk.length > 1 && CAN_SPLIT_CODES.has(answer.code)) {
     const mid = Math.ceil(chunk.length / 2);
-    const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, splitsLeft: splitsLeft - 1 });
+    const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, viewSignal, splitsLeft: splitsLeft - 1 });
     if (!left.ok) return left;
-    const right = await fetchThreadsChunk(host, chunk.slice(mid), { signal, splitsLeft: splitsLeft - 1 });
+    const right = await fetchThreadsChunk(host, chunk.slice(mid), { signal, viewSignal, splitsLeft: splitsLeft - 1 });
     if (!right.ok) return right;
     return {
       ok: true,
@@ -632,13 +641,13 @@ async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
  * On a reply-too-large failure (`backend_failed`/`invalid_reply`), splits a chunk in half at most twice.
  * Takes `budgets` and `work-types` whole from the last chunk's answer.
  */
-async function fetchThreads(host, threads, { signal } = {}) {
+async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
   const chunks = chunkThreads(threads);
   const entries = [];
   let budgets = [];
   let workTypes = [];
   for (const chunk of chunks) {
-    const answer = await fetchThreadsChunk(host, chunk, { signal, splitsLeft: 2 });
+    const answer = await fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft: 2 });
     if (!answer.ok) return answer;
     entries.push(...(answer.result.threads ?? []));
     budgets = answer.result.budgets ?? [];
@@ -697,18 +706,22 @@ const broamStore = {
     }
   },
 
-  syncSession(host) {
+  syncSession(host, signal) {
+    // A view or field whose signal has aborted has ended; Kiroshi's guarded getSettings()
+    // returns null for disposed views even while the user remains signed in.
+    if (signal?.aborted) return;
     if (typeof host?.getSettings === "function") {
       this.observeSettings(host.getSettings());
     }
   },
 
   subscribeHost(host, signal) {
-    this.syncSession(host);
+    if (signal?.aborted) return () => {};
+    this.syncSession(host, signal);
     if (typeof host?.onSettingsChange !== "function") return () => {};
     let active = true;
     const unsub = host.onSettingsChange((next) => {
-      if (active) this.observeSettings(next);
+      if (active && !signal?.aborted) this.observeSettings(next);
     });
     const cleanup = () => {
       if (!active) return;
@@ -726,23 +739,23 @@ const broamStore = {
     return true;
   },
 
-  getPresses(host) {
-    if (host) this.syncSession(host);
+  getPresses(host, signal) {
+    if (host) this.syncSession(host, signal);
     return [...this.presses.values()].filter((press) => press.sessionId === this.sessionId);
   },
 
-  getPress(scopeKey, host) {
-    if (host) this.syncSession(host);
+  getPress(scopeKey, host, signal) {
+    if (host) this.syncSession(host, signal);
     const press = this.presses.get(scopeKey) ?? null;
     return press && press.sessionId === this.sessionId ? press : null;
   },
 
-  hasOpenPress(scopeKey, host) {
-    return Boolean(this.getPress(scopeKey, host));
+  hasOpenPress(scopeKey, host, signal) {
+    return Boolean(this.getPress(scopeKey, host, signal));
   },
 
-  getUndos(host) {
-    if (host) this.syncSession(host);
+  getUndos(host, signal) {
+    if (host) this.syncSession(host, signal);
     const now = Date.now();
     let pruned = false;
     const kept = [];
@@ -791,8 +804,9 @@ const broamStore = {
   },
 
   async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null, onSettled = null }) {
-    this.syncSession(host);
-    const existing = this.getPress(scopeKey);
+    if (signal?.aborted) return { ok: false, kind: "cancelled" };
+    this.syncSession(host, signal);
+    const existing = this.getPress(scopeKey, host, signal);
     if (existing) return { ok: false, kind: "blocked", press: existing };
 
     const id = newChangeId(win);
@@ -805,41 +819,73 @@ const broamStore = {
       summary: summary ?? label,
       sessionId: this.sessionId,
       stage: "saving",
+      needsRecheck: false,
       error: null,
       isUndo,
       undoTargetId,
     };
     this.presses.set(scopeKey, press);
-    this.notify("press");
+    this.notify("press", press);
     return this._runPress(press, host, signal, onSettled);
   },
 
   async retryPress(scopeKey, host, { signal, onSettled = null } = {}) {
-    this.syncSession(host);
-    const press = this.getPress(scopeKey);
+    if (signal?.aborted) return { ok: false, kind: "cancelled" };
+    this.syncSession(host, signal);
+    const press = this.getPress(scopeKey, host, signal);
     if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
     return this._runPress(press, host, signal, onSettled);
   },
 
-  async _runPress(press, host, signal, onSettled = null) {
-    press.stage = "saving";
-    press.error = null;
-    this.notify("press");
+  /**
+   * Automatically re-checks any press that was cancelled when its view ended, sending the exact same
+   * record once more with stage "checking" as soon as a living page or thread field is mounted again.
+   */
+  recheckCancelledPresses(host, signal) {
+    if (signal?.aborted || typeof host?.callOperation !== "function") return Promise.resolve([]);
+    const pending = this.getPresses(host, signal).filter((press) => press.stage === "open" && press.needsRecheck);
+    if (pending.length === 0) return Promise.resolve([]);
+    const runs = [];
+    for (const press of pending) {
+      // Claim synchronously before awaiting so sibling mounts never send duplicate re-checks.
+      press.needsRecheck = false;
+      press.stage = "checking";
+      press.error = null;
+      this.notify("press", press);
+      runs.push(this._runPress(press, host, signal, null, { singleCheck: true }));
+    }
+    return Promise.all(runs);
+  },
 
-    const answer = await submitChange(host, press.action, press.payload, {
-      changeId: press.id,
-      signal,
-      onStage: (stage) => {
-        if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
-          press.stage = stage;
-          this.notify("press");
+  async _runPress(press, host, signal, onSettled = null, { singleCheck = false } = {}) {
+    if (!singleCheck) {
+      press.stage = "saving";
+      press.needsRecheck = false;
+      press.error = null;
+      this.notify("press", press);
+    }
+
+    const answer = singleCheck
+      ? {
+          ...(await callBroam(host, press.action, { "change-id": press.id, ...press.payload }, { signal, viewSignal: signal })),
+          changeId: press.id,
         }
-      },
-    });
+      : await submitChange(host, press.action, press.payload, {
+          changeId: press.id,
+          signal,
+          viewSignal: signal,
+          onStage: (stage) => {
+            if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
+              press.stage = stage;
+              this.notify("press", press);
+            }
+          },
+        });
 
     if (answer.kind === "unauthenticated") {
       const settled = { ...answer, changeId: press.id, press };
       onSettled?.(settled);
+      this.notify("press-settled", settled);
       return settled;
     }
 
@@ -869,7 +915,7 @@ const broamStore = {
       }
       const settled = { ...answer, changeId: press.id, press, summaryText, addedUndo };
       onSettled?.(settled);
-      this.notify("press-settled", press);
+      this.notify("press-settled", settled);
       this.notify("change", press);
       return settled;
     }
@@ -880,11 +926,12 @@ const broamStore = {
       }
       const settled = { ...answer, changeId: press.id, press };
       onSettled?.(settled);
-      this.notify("press-settled", press);
+      this.notify("press-settled", settled);
       return settled;
     }
 
     press.stage = "open";
+    press.needsRecheck = answer.kind === "cancelled";
     press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
     const settled = { ...answer, changeId: press.id, press };
     onSettled?.(settled);
@@ -3308,7 +3355,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       form.refusal = null;
       form.previewError = null;
       render();
-      const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
+      const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.addForm !== form || answer.kind === "session_changed") return;
       form.previewing = false;
       if (answer.ok) {
@@ -4843,7 +4890,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       cap.refusal = null;
       cap.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap || answer.kind === "session_changed") return;
       cap.previewing = false;
       if (answer.ok) {
@@ -5664,10 +5711,10 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  const getPresses = () => broamStore.getPresses(host);
-  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
-  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
-  const getUndos = () => broamStore.getUndos(host);
+  const getPresses = () => broamStore.getPresses(host, signal);
+  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host, signal);
+  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host, signal);
+  const getUndos = () => broamStore.getUndos(host, signal);
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
@@ -5714,7 +5761,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   async function loadOverview({ silent = false } = {}) {
-    broamStore.syncSession(host);
+    if (signal?.aborted) return;
+    broamStore.syncSession(host, signal);
     overviewController?.abort();
     const controller = new AbortController();
     overviewController = controller;
@@ -5723,7 +5771,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.loading = true;
       render();
     }
-    const answer = await callBroam(host, "overview", {}, { signal: combined });
+    const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || controller.signal.aborted || answer.kind === "session_changed") return;
 
     state.loading = false;
@@ -5828,7 +5876,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       draft.refusal = null;
       draft.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft || answer.kind === "session_changed") return;
       draft.previewing = false;
       if (answer.ok) {
@@ -6307,8 +6355,16 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
     if (signal?.aborted) return;
-    if ((reason === "press-settled" || reason === "press") && detail && detail === lastSettledBySelf) {
+    if (reason === "press-settled" && detail?.press && detail.press === lastSettledBySelf) {
       lastSettledBySelf = null;
+      return;
+    }
+    if (reason === "press" && detail && detail === lastSettledBySelf) {
+      lastSettledBySelf = null;
+      return;
+    }
+    if (reason === "press-settled" && detail?.press) {
+      settlePressOutcome(detail);
       return;
     }
     if (reason === "session") {
@@ -6328,9 +6384,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.readyForm = null;
       state.undoExpanded = false;
     }
-    if (reason === "press" || reason === "press-settled" || reason === "undo" || reason === "session") {
+    if (reason === "press" || reason === "undo" || reason === "session") {
       if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
+      if (reason === "press" && detail?.needsRecheck && !signal?.aborted) {
+        queueMicrotask(() => {
+          if (!signal?.aborted) void broamStore.recheckCancelledPresses(host, signal);
+        });
+      }
     }
   });
 
@@ -6367,6 +6428,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   render();
   if (isPageVisible()) void loadOverview();
+  void broamStore.recheckCancelledPresses(host, signal);
 
   return {
     update: () => {
@@ -6457,11 +6519,13 @@ const fieldCoordinator = {
     for (const obs of active) {
       for (const ref of obs.threads) byKey.set(threadRefKey(ref), ref);
     }
-    const host = { callOperation: active[0].callOperation, getSettings: active[0].getSettings };
-    broamStore.syncSession(host);
+    const owner = active[0];
+    const host = { callOperation: owner.callOperation, getSettings: owner.getSettings };
+    broamStore.syncSession(host, owner.signal);
 
-    const answer = await fetchThreads(host, [...byKey.values()], { signal: controller.signal });
-    if (seq !== this.requestSeq || controller.signal.aborted || answer.kind === "session_changed") return;
+    const combined = AbortSignal.any([owner.signal, controller.signal]);
+    const answer = await fetchThreads(host, [...byKey.values()], { signal: combined, viewSignal: owner.signal });
+    if (seq !== this.requestSeq || controller.signal.aborted || owner.signal.aborted || answer.kind === "session_changed") return;
 
     if (!answer.ok) {
       if (answer.kind !== "cancelled") {
@@ -6528,13 +6592,17 @@ const fieldCoordinator = {
     };
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
-    const unsubStore = broamStore.subscribe(context.signal, (reason) => {
+    const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
         obs.lastChoices = null;
       } else if (reason === "change") {
         this.scheduleRefresh();
+      } else if (reason === "press" && detail?.needsRecheck && !context.signal.aborted) {
+        queueMicrotask(() => {
+          if (!context.signal.aborted) void broamStore.recheckCancelledPresses(obs, context.signal);
+        });
       }
     });
     const cleanup = () => {
@@ -6552,6 +6620,7 @@ const fieldCoordinator = {
     };
     context.signal.addEventListener("abort", cleanup, { once: true });
     this.scheduleRefresh();
+    void broamStore.recheckCancelledPresses(obs, context.signal);
     return {
       update: (nextThreads) => {
         obs.threads = nextThreads;

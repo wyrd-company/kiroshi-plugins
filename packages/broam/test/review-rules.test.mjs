@@ -1101,3 +1101,334 @@ test("Round 3: late read answer (overview or preview) arriving after session end
   assert.doesNotMatch(env.root.textContent, /OldSessionBudget/, "late session 1 overview must be dropped after session end");
   assert.match(env2.root.textContent, /NewSessionBudget/, "session 2 must keep its own overview");
 });
+
+/**
+ * Faithful replica of Kiroshi 0.6.0's view/field lifecycle guards and Controller sign-out/suspension flow:
+ * - `packages/frontend-extensions/src/lifecycle.ts` (`teardown`, `guardedHost.getSettings` returning `null`
+ *   when `!isCurrent`, `guardedHost.onSettingsChange` auto-unsubscribing on abort, `guardedHost.callOperation`
+ *   combining `current.controller.signal` and rejecting with `{ code: "cancelled" }` when disposed)
+ * - `packages/frontend-extensions/src/fields.ts` (same guards for `hostThreadField`)
+ * - `derivation/web/kiroshi/activation.ts` (`transitionSignedOut` calling `clearPluginSettings()` ->
+ *   `onSettingsChange(null)` synchronously BEFORE disposing views/fields; plugin disable/enable disposing
+ *   views/fields WITHOUT clearing settings; `callOperation` rejecting with `cancelled` on abort)
+ */
+function createKiroshiLifecycleHarness(onAction, { initialSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) } = {}) {
+  const baseCallOperation = createBackendCallOperation(onAction);
+  let settings = initialSettings;
+  const settingsListeners = new Set();
+  const mountedViews = new Set();
+  const mountedFields = new Set();
+  const inFlightAborts = new Set();
+
+  const rawCallOperation = (operation, options = {}) => {
+    if (options.signal?.aborted) {
+      return Promise.reject(Object.assign(new Error("The operation call was cancelled."), { code: "cancelled" }));
+    }
+    const callAc = new AbortController();
+    inFlightAborts.add(callAc);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        inFlightAborts.delete(callAc);
+        options.signal?.removeEventListener("abort", onAbort);
+        callAc.signal.removeEventListener("abort", onAbort);
+        fn(val);
+      };
+      const onAbort = () => done(reject, Object.assign(new Error("The operation call was cancelled."), { code: "cancelled" }));
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      callAc.signal.addEventListener("abort", onAbort, { once: true });
+      baseCallOperation(operation, options).then(
+        (res) => done(resolve, res),
+        (err) => done(reject, err),
+      );
+    });
+  };
+
+  const subscribeSettings = (fn) => {
+    settingsListeners.add(fn);
+    return () => settingsListeners.delete(fn);
+  };
+
+  const mountPage = ({ width = 1280 } = {}) => {
+    const win = new Window({ width, height: 900 });
+    const activeDesc = Object.getOwnPropertyDescriptor(win.ShadowRoot.prototype, "activeElement");
+    if (activeDesc?.get) {
+      Object.defineProperty(win.ShadowRoot.prototype, "activeElement", {
+        get() {
+          try {
+            return activeDesc.get.call(this);
+          } catch {
+            return null;
+          }
+        },
+      });
+    }
+    const el = win.document.createElement("div");
+    el.getBoundingClientRect = () => ({ width, height: 900, left: 0, top: 0, right: width, bottom: 900 });
+    win.document.body.append(el);
+
+    const controller = new AbortController();
+    let live = true;
+    const isCurrent = () => live;
+
+    // Matches Kiroshi 0.6.0 `lifecycle.ts` guardedHost exactly.
+    const guardedHost = Object.freeze({
+      callOperation(operation, callOptions = {}) {
+        if (!isCurrent()) {
+          return Promise.reject(Object.assign(new Error("The contribution is no longer active."), { code: "cancelled" }));
+        }
+        const combined = callOptions.signal ? AbortSignal.any([controller.signal, callOptions.signal]) : controller.signal;
+        return rawCallOperation(operation, { ...callOptions, signal: combined });
+      },
+      getSettings() {
+        if (!isCurrent()) return null;
+        return settings;
+      },
+      onSettingsChange(listener) {
+        if (!isCurrent() || typeof listener !== "function") return () => {};
+        const stop = subscribeSettings((next) => {
+          if (isCurrent()) listener(next);
+        });
+        const cleanup = () => stop();
+        controller.signal.addEventListener("abort", cleanup, { once: true });
+        return cleanup;
+      },
+      openThread: () => {},
+      openSettings: () => {},
+      openPage: () => {},
+      navigate: () => {},
+      reportError: () => {},
+    });
+
+    const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
+    const instance = pageContrib.mount({ element: el, scope: { location: { path: "", search: {} } }, signal: controller.signal, host: guardedHost });
+    const root = el.shadowRoot;
+
+    const handle = {
+      win,
+      el,
+      root,
+      host: guardedHost,
+      dispose() {
+        if (!live) return;
+        live = false;
+        controller.abort();
+        instance?.dispose?.();
+        el.remove();
+        win.close();
+        mountedViews.delete(handle);
+      },
+    };
+    mountedViews.add(handle);
+    return handle;
+  };
+
+  const mountField = (fieldId = "thread-budget", threads = []) => {
+    const controller = new AbortController();
+    let live = true;
+    const isCurrent = () => live;
+    const values = [];
+    const failures = [];
+    const fieldContrib = plugin.contributions.find((c) => c.point === "thread-field" && c.id === fieldId);
+    const observer = fieldContrib.observe({
+      threads,
+      signal: controller.signal,
+      callOperation(operation, callOptions = {}) {
+        if (!isCurrent()) {
+          return Promise.reject(Object.assign(new Error("The thread field is no longer active."), { code: "cancelled" }));
+        }
+        const combined = callOptions.signal ? AbortSignal.any([controller.signal, callOptions.signal]) : controller.signal;
+        return rawCallOperation(operation, { ...callOptions, signal: combined });
+      },
+      getSettings() {
+        if (!isCurrent()) return null;
+        return settings;
+      },
+      onSettingsChange(listener) {
+        if (!isCurrent() || typeof listener !== "function") return () => {};
+        const stop = subscribeSettings((next) => {
+          if (isCurrent()) listener(next);
+        });
+        const cleanup = () => stop();
+        controller.signal.addEventListener("abort", cleanup, { once: true });
+        return cleanup;
+      },
+      sink: {
+        set: (entries) => values.push(entries),
+        setChoices: () => {},
+        fail: (msg) => failures.push(msg),
+      },
+    });
+    const handle = {
+      values,
+      failures,
+      dispose() {
+        if (!live) return;
+        live = false;
+        controller.abort();
+        observer?.dispose?.();
+        mountedFields.delete(handle);
+      },
+    };
+    mountedFields.add(handle);
+    return handle;
+  };
+
+  const signOut = () => {
+    // Matches `activation.ts:770-818` (`transitionSignedOut`): abort calls, clearPluginSettings -> onSettingsChange(null) while still live, then dispose all contributions.
+    for (const ac of [...inFlightAborts]) ac.abort();
+    settings = null;
+    for (const fn of [...settingsListeners]) fn(null);
+    for (const v of [...mountedViews]) v.dispose();
+    for (const f of [...mountedFields]) f.dispose();
+  };
+
+  const signIn = (nextSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } })) => {
+    settings = nextSettings;
+  };
+
+  const disablePlugin = () => {
+    // Disabling a plugin disposes mounted views/fields WITHOUT clearing settings or ending the session.
+    for (const v of [...mountedViews]) v.dispose();
+    for (const f of [...mountedFields]) f.dispose();
+  };
+
+  return { mountPage, mountField, signOut, signIn, disablePlugin };
+}
+
+test("Round 4 (Kiroshi 0.6.0 guarded lifecycle): leaving during save, leaving before overview, returning to both, sign-out, and disable/enable", async (t) => {
+  const overview = makeOverview();
+  const seen = [];
+  let holdSave = false;
+  let releaseSave = null;
+  let holdOverview = false;
+  let releaseOverview = null;
+  let holdRecheck = false;
+  let releaseRecheck = null;
+
+  const kiroshi = createKiroshiLifecycleHarness(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (holdOverview) {
+        holdOverview = false;
+        await new Promise((resolve) => {
+          releaseOverview = resolve;
+        });
+      }
+      return { result: { result: overview } };
+    }
+    if (action === "workspace.hold") {
+      if (holdSave) {
+        holdSave = false;
+        await new Promise((resolve) => {
+          releaseSave = resolve;
+        });
+      } else if (holdRecheck) {
+        holdRecheck = false;
+        await new Promise((resolve) => {
+          releaseRecheck = resolve;
+        });
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "lending.save") {
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "threads") {
+      return { result: { result: { threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": ["building"] } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => kiroshi.signOut());
+
+  const wsId = overview.workspaces[0].id;
+
+  // 1. Leaving AFTER a confirmed save while the follow-up overview is still in flight -> disposed host returns null settings on cancelled overview -> MUST NOT end session or lose Undo/figures!
+  const p1 = kiroshi.mountPage();
+  await waitTick(40);
+  holdOverview = true;
+  p1.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(40);
+  assert.equal(Boolean(p1.root.querySelector('[data-focus="toast-undo"]')), true, "Undo registered immediately on confirmed save");
+  assert.equal(Boolean(releaseOverview), true, "follow-up overview still in flight");
+
+  // Leave page while overview is in flight (Kiroshi disposes view -> aborts call -> guarded getSettings() returns null!).
+  p1.dispose();
+  releaseOverview?.();
+  releaseOverview = null;
+  await waitTick(30);
+
+  // Come back -> figures AND the 10-minute Undo must still be intact!
+  const p2 = kiroshi.mountPage();
+  assert.match(p2.root.textContent, /Storefront/, "cached figures stay immediately across leaving and returning");
+  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), true, "10-minute Undo must survive leaving during cancelled overview");
+  await waitTick(40);
+
+  // 2. Leaving DURING an unanswered save -> call is cancelled -> session & existing Undo stay intact, press stays open -> coming back automatically re-checks once with "Checking" and the EXACT same change-id!
+  const holdCallsBefore = seen.filter((c) => c.action === "workspace.hold").length;
+  holdSave = true;
+  p2.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(30);
+  assert.equal(Boolean(releaseSave), true, "workspace.hold should be in flight");
+  const sentId = seen.filter((c) => c.action === "workspace.hold").at(-1).payload["change-id"];
+
+  // Leave page mid-save!
+  p2.dispose();
+  releaseSave?.();
+  releaseSave = null;
+  await waitTick(30);
+
+  // Come back -> plugin asks once more by itself with the same change-id, shows "Checking" meanwhile, and settles it!
+  holdRecheck = true;
+  const p3 = kiroshi.mountPage();
+  await waitTick(25);
+  assert.match(p3.root.textContent, /Checking whether/, "returning page must show Checking while auto-rechecking cancelled press");
+  const holdCallsDuringRecheck = seen.filter((c) => c.action === "workspace.hold").slice(holdCallsBefore);
+  assert.equal(holdCallsDuringRecheck.length, 2, "must auto-recheck cancelled press once");
+  assert.equal(holdCallsDuringRecheck[1].payload["change-id"], sentId, "auto-recheck must reuse the exact same change-id");
+
+  releaseRecheck?.();
+  releaseRecheck = null;
+  await waitTick(50);
+  assert.doesNotMatch(p3.root.textContent, /Checking whether/, "Checking banner clears once auto-recheck settles");
+  assert.equal(Boolean(p3.root.querySelector('[data-focus="toast-undo"]')), true, "settled re-check registers its Undo");
+  assert.equal(Boolean(p3.root.querySelector('[data-focus="toast-undo-more"]')), true, "prior Undo from before leaving also survived");
+
+  // 3. Plugin turned off and on (disabled -> both page & thread field disposed without sign-out) -> session, Undos, figures, and cancelled press survive and auto-check when re-enabled!
+  const field = kiroshi.mountField("thread-budget");
+  await waitTick(30);
+  holdSave = true;
+  p3.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(30);
+  const disabledPressId = seen.filter((c) => c.action === "workspace.hold").at(-1).payload["change-id"];
+  kiroshi.disablePlugin();
+  releaseSave?.();
+  releaseSave = null;
+  await waitTick(30);
+
+  // Turn plugin back on via thread field (or page) -> re-checks the cancelled press with exact same ID!
+  const fieldBack = kiroshi.mountField("thread-budget");
+  await waitTick(60);
+  const afterEnableCalls = seen.filter((c) => c.action === "workspace.hold" && c.payload["change-id"] === disabledPressId);
+  assert.equal(afterEnableCalls.length, 2, "re-enabling plugin must auto-recheck the cancelled press with the same change-id");
+
+  const p4 = kiroshi.mountPage();
+  assert.match(p4.root.textContent, /Storefront/, "figures survive plugin disable/enable");
+  assert.equal(Boolean(p4.root.querySelector('[data-focus="toast-undo"]')), true, "Undos survive plugin disable/enable");
+  await waitTick(40);
+
+  // 4. Real sign-out while page is open (`onSettingsChange(null)` while live, then dispose) -> clears presses, Undos, and cached figures!
+  kiroshi.signOut();
+  kiroshi.signIn(Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }));
+  holdOverview = true;
+  const pNext = kiroshi.mountPage();
+  assert.doesNotMatch(pNext.root.textContent, /Storefront/, "real sign-out must clear previous person's cached figures");
+  assert.equal(Boolean(pNext.root.querySelector('[data-focus="toast-undo"]')), false, "real sign-out must clear previous person's Undos");
+  releaseOverview?.();
+  releaseOverview = null;
+  await waitTick(40);
+  pNext.dispose();
+  fieldBack.dispose();
+});

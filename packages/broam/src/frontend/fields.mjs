@@ -77,11 +77,13 @@ const fieldCoordinator = {
     for (const obs of active) {
       for (const ref of obs.threads) byKey.set(threadRefKey(ref), ref);
     }
-    const host = { callOperation: active[0].callOperation, getSettings: active[0].getSettings };
-    broamStore.syncSession(host);
+    const owner = active[0];
+    const host = { callOperation: owner.callOperation, getSettings: owner.getSettings };
+    broamStore.syncSession(host, owner.signal);
 
-    const answer = await fetchThreads(host, [...byKey.values()], { signal: controller.signal });
-    if (seq !== this.requestSeq || controller.signal.aborted || answer.kind === "session_changed") return;
+    const combined = AbortSignal.any([owner.signal, controller.signal]);
+    const answer = await fetchThreads(host, [...byKey.values()], { signal: combined, viewSignal: owner.signal });
+    if (seq !== this.requestSeq || controller.signal.aborted || owner.signal.aborted || answer.kind === "session_changed") return;
 
     if (!answer.ok) {
       if (answer.kind !== "cancelled") {
@@ -148,13 +150,17 @@ const fieldCoordinator = {
     };
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
-    const unsubStore = broamStore.subscribe(context.signal, (reason) => {
+    const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
         obs.lastChoices = null;
       } else if (reason === "change") {
         this.scheduleRefresh();
+      } else if (reason === "press" && detail?.needsRecheck && !context.signal.aborted) {
+        queueMicrotask(() => {
+          if (!context.signal.aborted) void broamStore.recheckCancelledPresses(obs, context.signal);
+        });
       }
     });
     const cleanup = () => {
@@ -172,6 +178,7 @@ const fieldCoordinator = {
     };
     context.signal.addEventListener("abort", cleanup, { once: true });
     this.scheduleRefresh();
+    void broamStore.recheckCancelledPresses(obs, context.signal);
     return {
       update: (nextThreads) => {
         obs.threads = nextThreads;

@@ -79,6 +79,7 @@ const HOST_HTML = `<!doctype html>
     const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
     const mount = () => {
       const ac = new AbortController();
+      let live = true;
       const parent = document.querySelector("main");
       let el = document.getElementById("mount");
       if (el) el.remove();
@@ -86,7 +87,25 @@ const HOST_HTML = `<!doctype html>
       el.id = "mount";
       el.style.display = "contents";
       parent.append(el);
-      const instance = pageContrib.mount({ element: el, scope: { location: { path: "", search: {} } }, signal: ac.signal, host });
+      // Matches Kiroshi 0.6.0 lifecycle.ts guardedHost: disposed views return null settings and cancel calls.
+      const guardedHost = Object.freeze({
+        ...host,
+        getSettings: () => (live ? host.getSettings() : null),
+        onSettingsChange: (fn) => {
+          if (!live) return () => {};
+          const stop = host.onSettingsChange((next) => {
+            if (live) fn(next);
+          });
+          ac.signal.addEventListener("abort", stop, { once: true });
+          return stop;
+        },
+        callOperation: (operation, options = {}) => {
+          if (!live) return Promise.reject(Object.assign(new Error("The contribution is no longer active."), { code: "cancelled" }));
+          const combined = options.signal ? AbortSignal.any([ac.signal, options.signal]) : ac.signal;
+          return host.callOperation(operation, { ...options, signal: combined });
+        },
+      });
+      const instance = pageContrib.mount({ element: el, scope: { location: { path: "", search: {} } }, signal: ac.signal, host: guardedHost });
       window.__broamTest = {
         plugin,
         el,
@@ -100,7 +119,15 @@ const HOST_HTML = `<!doctype html>
             for (const fn of [...settingsListeners]) fn(next);
           }
         },
+        signOut: () => {
+          currentSettings = null;
+          for (const fn of [...settingsListeners]) fn(null);
+          live = false;
+          ac.abort();
+          instance.dispose();
+        },
         remount: () => {
+          live = false;
           ac.abort();
           instance.dispose();
           return mount();
@@ -719,10 +746,52 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") === null'), true, "Save button must already be gone");
   assert.equal(await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus'), "toast-undo");
 
-  // Leave and reopen the page while the follow-up overview is still held -> Undo must survive!
+  // Leave and reopen the page while the follow-up overview is still held -> Undo and figures must survive Kiroshi's guarded disposal!
   await page.evaluate(`window.__broamTest.remount()`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  const figuresIntact = await page.evaluate('window.__broamTest.getRoot().textContent.includes("Storefront")');
+  assert.equal(figuresIntact, true, "figures must survive leaving during cancelled overview");
   releaseOverview?.();
   releaseOverview = null;
   assert.equal(recorded.filter((r) => r.action === "shares.save").length, 1);
+
+  // Leave DURING an unanswered workspace hold -> coming back automatically re-checks with the exact same change-id!
+  let holdSaveOnce = true;
+  let releaseWsSave = null;
+  const wsId = overview.workspaces[0].id;
+  // Use a second harness page where workspace.hold is held on the first attempt and succeeds on auto-recheck.
+  const harness2 = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: overview } };
+    if (action === "workspace.hold") {
+      if (holdSaveOnce) {
+        holdSaveOnce = false;
+        await new Promise((resolve) => {
+          releaseWsSave = resolve;
+        });
+      }
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  const page2 = await browser.newPage({ width: 1280, height: 900 });
+  t.after(async () => {
+    releaseWsSave?.();
+    await page2.close();
+    await harness2.close();
+  });
+  await page2.goto(harness2.url);
+  await waitFor(page2, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-hold-${wsId}"]').click()`);
+  await new Promise((r) => setTimeout(r, 80));
+  const wsCallsBeforeLeave = recorded.filter((r) => r.action === "workspace.hold");
+  assert.equal(wsCallsBeforeLeave.length, 1);
+  const wsChangeId = wsCallsBeforeLeave[0].payload["change-id"];
+
+  // Leave mid-save (Kiroshi guarded disposal cancels call and returns null settings) -> come back -> auto-rechecks same change-id and settles Undo!
+  await page2.evaluate(`window.__broamTest.remount()`);
+  releaseWsSave?.();
+  await waitFor(page2, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  const wsCallsAfterReturn = recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId);
+  assert.equal(wsCallsAfterReturn.length, 2, "returning after leaving mid-save must auto-recheck the exact same change-id in Chromium");
 });

@@ -103,7 +103,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       cap.refusal = null;
       cap.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap || answer.kind === "session_changed") return;
       cap.previewing = false;
       if (answer.ok) {
