@@ -333,13 +333,13 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
   const base = saved ?? "";
   const list = validValues ?? [];
   const valid = new Set(list);
-  if (cur === "" && allowEmpty) return { value: cur, conflict: false };
+  if (cur === "" && (allowEmpty || list.length === 0)) return { value: "", conflict: false };
   if (cur === base && (savedAlwaysValid || valid.has(base) || (base === "" && allowEmpty))) {
     return { value: cur, conflict: false };
   }
   if (valid.has(cur)) return { value: cur, conflict: false };
   const baseUsable = base !== "" ? savedAlwaysValid || valid.has(base) : allowEmpty;
-  const fallback = baseUsable ? base : list[0] ?? base;
+  const fallback = baseUsable ? base : list[0] ?? "";
   return { value: fallback, conflict: true };
 }
 
@@ -2726,7 +2726,6 @@ function renderBar({
   onDragLive,
   onDragCancel,
   onDragCommit,
-  onKeyStart,
   onKeyMove,
   onType,
   onText,
@@ -2932,11 +2931,13 @@ function renderBar({
           else if (event.key === "End") next = max;
           if (next !== null) {
             event.preventDefault();
-            if (onKeyStart && !onKeyStart(event, key)) return;
-            if (next !== now) {
-              const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
-              (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart);
-            }
+            const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
+            (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart, {
+              repeat: Boolean(event.repeat),
+              pressKey: event.key,
+              pressCode: event.code ?? "",
+              moved: next !== now,
+            });
           }
         };
       },
@@ -3639,7 +3640,7 @@ function renderReady(ctx) {
       current: readyForm.choiceKey,
       saved: readyForm.baseChoiceKey,
       validValues: candidates.map((c) => c.key),
-      allowEmpty: candidates.length === 0,
+      allowEmpty: false,
     });
     if (readyRes.conflict) {
       readyForm.choiceKey = readyRes.value;
@@ -5043,7 +5044,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 }
 
 function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -5121,7 +5122,6 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
-        onKeyStart,
         onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
@@ -7786,24 +7786,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  // Tracks the currently held slider key: { targetKey, key, code, canceled }.
-  // A repeat belongs only to the gesture its first press began; once ended, repeats do nothing until keyup + a new press.
-  let heldSliderKey = null;
-  const cancelHeldSliderKey = () => {
-    if (heldSliderKey) heldSliderKey.canceled = true;
-  };
-  const onWindowKeyUp = (e) => {
-    if (!heldSliderKey) return;
-    if (e.key === heldSliderKey.key || (e.code && e.code === heldSliderKey.code)) {
-      heldSliderKey = null;
-    }
-  };
-  const onWindowBlur = () => {
-    heldSliderKey = null;
-  };
-  win?.addEventListener("keyup", onWindowKeyUp, true);
-  win?.addEventListener("blur", onWindowBlur);
-
   const endGestureAndRebaseDraft = (endedDrag, res) => {
     const shareChanged = res.reason === "share-changed";
     if (!state.draft) {
@@ -7842,7 +7824,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         state.keyDrag = null;
-        cancelHeldSliderKey();
         endGestureAndRebaseDraft(ended, res);
       }
     }
@@ -8080,7 +8061,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     cancelActiveDrag();
-    cancelHeldSliderKey();
     const returnKey = lastShareReturnFocus;
     lastShareReturnFocus = null;
     state.draft = null;
@@ -8604,25 +8584,32 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.keyDrag = null;
       state.barConflictMessage = null;
     },
-    onKeyStart: (event, key) => {
-      const sameKey = Boolean(heldSliderKey && (event.key === heldSliderKey.key || (event.code && event.code === heldSliderKey.code)));
-      if (event.repeat || (event.isTrusted && sameKey && heldSliderKey?.canceled)) {
-        return Boolean(heldSliderKey && !heldSliderKey.canceled && heldSliderKey.targetKey === key);
-      }
-      heldSliderKey = { targetKey: key, key: event.key, code: event.code ?? "", canceled: false };
-      return true;
-    },
-    onKeyMove: (target, value, poolId, startShare) => {
+    onKeyMove: (target, value, poolId, startShare, keyMeta = {}) => {
       const key = targetKey(target);
-      state.barConflictMessage = null;
-      if (
-        !state.keyDrag ||
-        state.keyDrag.sessionId !== broamStore.sessionId ||
-        state.keyDrag.key !== key ||
-        state.keyDrag.poolId !== poolId
-      ) {
-        state.keyDrag = { sessionId: broamStore.sessionId, key, target, poolId, startShare };
+      const pressKey = keyMeta.pressKey ?? "";
+      const pressCode = keyMeta.pressCode ?? "";
+      if (keyMeta.repeat) {
+        const alive =
+          state.keyDrag &&
+          state.keyDrag.sessionId === broamStore.sessionId &&
+          state.keyDrag.key === key &&
+          state.keyDrag.poolId === poolId &&
+          state.keyDrag.pressKey === pressKey &&
+          state.keyDrag.pressCode === pressCode;
+        if (!alive) return;
+      } else {
+        state.keyDrag = {
+          sessionId: broamStore.sessionId,
+          key,
+          target,
+          poolId,
+          startShare,
+          pressKey,
+          pressCode,
+        };
       }
+      if (keyMeta.moved === false) return;
+      state.barConflictMessage = null;
       setDraftEntry(target, String(value), poolId, { immediate: true });
     },
     getPresses,
@@ -8847,7 +8834,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
     if (reason === "session") {
       cancelActiveDrag();
-      cancelHeldSliderKey();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -8886,10 +8872,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   });
 
   const onVisibilityChange = () => {
-    if (!signal?.aborted) {
-      if (isPageVisible()) void loadOverview({ silent: true });
-      else heldSliderKey = null;
-    }
+    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -8900,9 +8883,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   const dispose = () => {
     cancelActiveDrag();
-    heldSliderKey = null;
-    win?.removeEventListener("keyup", onWindowKeyUp, true);
-    win?.removeEventListener("blur", onWindowBlur);
     unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
@@ -9352,31 +9332,27 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
         const form = state.labelForm;
-        if (state.choices.budgets.length > 0) {
-          const ownerRes = reconcileChoiceField({
-            current: form.owner,
-            saved: form.baseOwnerState.value,
-            validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
-            allowEmpty: false,
-            savedAlwaysValid: true,
-          });
-          if (ownerRes.conflict) {
-            form.owner = ownerRes.value;
-            form.conflictOwner = true;
-          }
+        const ownerRes = reconcileChoiceField({
+          current: form.owner,
+          saved: form.baseOwnerState.value,
+          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+          allowEmpty: false,
+          savedAlwaysValid: true,
+        });
+        if (ownerRes.conflict) {
+          form.owner = ownerRes.value;
+          form.conflictOwner = true;
         }
-        if (state.choices.workTypes.length > 0) {
-          const typeRes = reconcileChoiceField({
-            current: form.workType,
-            saved: form.baseTypeState.value,
-            validValues: state.choices.workTypes,
-            allowEmpty: true,
-            savedAlwaysValid: true,
-          });
-          if (typeRes.conflict) {
-            form.workType = typeRes.value;
-            form.conflictType = true;
-          }
+        const typeRes = reconcileChoiceField({
+          current: form.workType,
+          saved: form.baseTypeState.value,
+          validValues: state.choices.workTypes,
+          allowEmpty: true,
+          savedAlwaysValid: true,
+        });
+        if (typeRes.conflict) {
+          form.workType = typeRes.value;
+          form.conflictType = true;
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });

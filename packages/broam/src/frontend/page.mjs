@@ -97,24 +97,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
-  // Tracks the currently held slider key: { targetKey, key, code, canceled }.
-  // A repeat belongs only to the gesture its first press began; once ended, repeats do nothing until keyup + a new press.
-  let heldSliderKey = null;
-  const cancelHeldSliderKey = () => {
-    if (heldSliderKey) heldSliderKey.canceled = true;
-  };
-  const onWindowKeyUp = (e) => {
-    if (!heldSliderKey) return;
-    if (e.key === heldSliderKey.key || (e.code && e.code === heldSliderKey.code)) {
-      heldSliderKey = null;
-    }
-  };
-  const onWindowBlur = () => {
-    heldSliderKey = null;
-  };
-  win?.addEventListener("keyup", onWindowKeyUp, true);
-  win?.addEventListener("blur", onWindowBlur);
-
   const endGestureAndRebaseDraft = (endedDrag, res) => {
     const shareChanged = res.reason === "share-changed";
     if (!state.draft) {
@@ -153,7 +135,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         state.keyDrag = null;
-        cancelHeldSliderKey();
         endGestureAndRebaseDraft(ended, res);
       }
     }
@@ -391,7 +372,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     cancelActiveDrag();
-    cancelHeldSliderKey();
     const returnKey = lastShareReturnFocus;
     lastShareReturnFocus = null;
     state.draft = null;
@@ -915,25 +895,32 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.keyDrag = null;
       state.barConflictMessage = null;
     },
-    onKeyStart: (event, key) => {
-      const sameKey = Boolean(heldSliderKey && (event.key === heldSliderKey.key || (event.code && event.code === heldSliderKey.code)));
-      if (event.repeat || (event.isTrusted && sameKey && heldSliderKey?.canceled)) {
-        return Boolean(heldSliderKey && !heldSliderKey.canceled && heldSliderKey.targetKey === key);
-      }
-      heldSliderKey = { targetKey: key, key: event.key, code: event.code ?? "", canceled: false };
-      return true;
-    },
-    onKeyMove: (target, value, poolId, startShare) => {
+    onKeyMove: (target, value, poolId, startShare, keyMeta = {}) => {
       const key = targetKey(target);
-      state.barConflictMessage = null;
-      if (
-        !state.keyDrag ||
-        state.keyDrag.sessionId !== broamStore.sessionId ||
-        state.keyDrag.key !== key ||
-        state.keyDrag.poolId !== poolId
-      ) {
-        state.keyDrag = { sessionId: broamStore.sessionId, key, target, poolId, startShare };
+      const pressKey = keyMeta.pressKey ?? "";
+      const pressCode = keyMeta.pressCode ?? "";
+      if (keyMeta.repeat) {
+        const alive =
+          state.keyDrag &&
+          state.keyDrag.sessionId === broamStore.sessionId &&
+          state.keyDrag.key === key &&
+          state.keyDrag.poolId === poolId &&
+          state.keyDrag.pressKey === pressKey &&
+          state.keyDrag.pressCode === pressCode;
+        if (!alive) return;
+      } else {
+        state.keyDrag = {
+          sessionId: broamStore.sessionId,
+          key,
+          target,
+          poolId,
+          startShare,
+          pressKey,
+          pressCode,
+        };
       }
+      if (keyMeta.moved === false) return;
+      state.barConflictMessage = null;
       setDraftEntry(target, String(value), poolId, { immediate: true });
     },
     getPresses,
@@ -1158,7 +1145,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
     if (reason === "session") {
       cancelActiveDrag();
-      cancelHeldSliderKey();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -1197,10 +1183,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   });
 
   const onVisibilityChange = () => {
-    if (!signal?.aborted) {
-      if (isPageVisible()) void loadOverview({ silent: true });
-      else heldSliderKey = null;
-    }
+    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -1211,9 +1194,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   const dispose = () => {
     cancelActiveDrag();
-    heldSliderKey = null;
-    win?.removeEventListener("keyup", onWindowKeyUp, true);
-    win?.removeEventListener("blur", onWindowBlur);
     unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);

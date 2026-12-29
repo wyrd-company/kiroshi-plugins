@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 
 import { createNodeCache } from "../src/frontend/dom.mjs";
+import { reconcileChoiceField } from "../src/frontend/format.mjs";
 import { launchBrowser } from "./cdp.mjs";
 import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
@@ -225,6 +226,29 @@ test("Rule 5 unit: createNodeCache throws in test mode when one draw requests th
   cache.beginDraw();
   const b = cache.reuseNode("same-key", () => ({ id: 3 }));
   assert.equal(a, b);
+});
+
+test("Round 3 Rule 2 unit: reconcileChoiceField returns empty string (never a gone value) when no saved value and no other choice remain", () => {
+  // No saved value, last choice gone -> returns "" with conflict
+  assert.deepEqual(
+    reconcileChoiceField({ current: "owner:billing", saved: "owner:billing", validValues: [], allowEmpty: false }),
+    { value: "", conflict: true },
+  );
+  // Already empty with empty choices -> stays "" with no repeated conflict
+  assert.deepEqual(
+    reconcileChoiceField({ current: "", saved: "owner:billing", validValues: [], allowEmpty: false }),
+    { value: "", conflict: false },
+  );
+  // Saved value still valid on existing-item form even when validValues is empty -> falls back to saved
+  assert.deepEqual(
+    reconcileChoiceField({ current: "release-prep", saved: "building", validValues: [], allowEmpty: true, savedAlwaysValid: true }),
+    { value: "building", conflict: true },
+  );
+  // No saved value on optional field when validValues is empty -> falls back to ""
+  assert.deepEqual(
+    reconcileChoiceField({ current: "release-prep", saved: "", validValues: [], allowEmpty: true, savedAlwaysValid: true }),
+    { value: "", conflict: true },
+  );
 });
 
 test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option rebuild and drops gone choices on page and details", async (t) => {
@@ -520,6 +544,72 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
   })()`);
   await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0, "gone work-type fallback must never clear the saved label");
+
+  // 1f. Round 3 Rule 2 (r5092038767): last choice gone with work-types: [] BOTH with a saved value and without a saved value.
+  // Case A: WITH saved "building", select "release-prep", then peer empties work-types -> [] -> restores "building", Save sends nothing.
+  serverOverview["work-types"] = [{ "work-type": "release-prep", used: [] }];
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-btn"]\').click()');
+  await waitFor(page, '[...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    tSel.value = "release-prep";
+    tSel.dispatchEvent(new Event("change", { bubbles: true }));
+    const chk = dr.querySelector('[data-focus="details-label-whole"]');
+    if (chk.checked) chk.click();
+  })()`);
+  serverOverview["work-types"] = [];
+  await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  const emptyWithSaved = await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    return {
+      typeVal: tSel.value,
+      hasNotice: dr.querySelector(".w-form").textContent.includes("The thread's type of work changed since you saw it."),
+    };
+  })()`);
+  assert.deepEqual(emptyWithSaved, { typeVal: "building", hasNotice: true });
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').click()');
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
+  assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0);
+
+  // Case B: WITHOUT saved work type (work-type: null), select "release-prep", uncheck Move this week's use,
+  // peer empties work-types -> [] -> falls back to "" (None) with notice, and Save sends ZERO thread.label requests.
+  serverThread.label["work-type"] = { value: null, from: null };
+  serverOverview["work-types"] = [{ "work-type": "release-prep", used: [] }];
+  await page.evaluate(`window.__broamTest.mountDetails(${JSON.stringify(WS_BUILD)}, "thr-no-saved-type")`);
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-btn"]\') !== null');
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-btn"]\').click()');
+  await waitFor(page, '[...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    tSel.value = "release-prep";
+    tSel.dispatchEvent(new Event("change", { bubbles: true }));
+    const chk = dr.querySelector('[data-focus="details-label-whole"]');
+    if (chk.checked) chk.click();
+  })()`);
+  serverOverview["work-types"] = [];
+  await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  const emptyWithoutSaved = await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    return {
+      typeVal: tSel.value,
+      displayedText: tSel.selectedOptions[0]?.textContent ?? null,
+      hasReleasePrep: [...tSel.options].some((o) => o.value === "release-prep"),
+      hasNotice: dr.querySelector(".w-form").textContent.includes("The thread's type of work changed since you saw it."),
+    };
+  })()`);
+  assert.deepEqual(emptyWithoutSaved, {
+    typeVal: "",
+    displayedText: "None",
+    hasReleasePrep: false,
+    hasNotice: true,
+  });
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').click()');
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
+  assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0, "empty work-types response must clear gone unsaved choice and send no thread.label");
 });
 
 test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move validate session, budget existence, and starting share", async (t) => {
@@ -808,6 +898,79 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false && window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "11%"');
   assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeRepeats + 1, "fresh press after keyup must start a new edit");
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\') === null');
+
+  // 2h. Round 3 Rule 1 (r5092039232): first press begins a gesture even when clamped at ceiling or zero,
+  // and a repeat belongs only to the gesture of that very key (Right held while Left is pressed anew).
+  // Case A: Clamped at ceiling (Billing share === most === 15%).
+  serverOverview = makeForCaller("bob", 15);
+  serverOverview.division.revision += 9;
+  const billingAtMax = serverOverview.division.budgets.find((b) => b.id === "billing");
+  billingAtMax.most = 15;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\')?.getAttribute("aria-valuemax") === "15"');
+  const previewsBeforeCeil = recorded.filter((r) => r.action === "shares.preview").length;
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\').focus()');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: false, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  // Clamped: sends nothing yet, but gesture IS registered with startShare=15, key=ArrowRight!
+  serverOverview = makeForCaller("bob", 10);
+  serverOverview.division.revision += 10;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "10%"');
+  // Auto-repeat of clamped ArrowRight must do nothing!
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: true, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeCeil, "repeat of ceiling-clamped Right after peer edit must do nothing");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').textContent'), "10%");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')'), null);
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+
+  // Case B: Clamped at zero (Billing share === least === 0%).
+  serverOverview = makeForCaller("bob", 0);
+  serverOverview.division.revision += 11;
+  const billingAtZero = serverOverview.division.budgets.find((b) => b.id === "billing");
+  billingAtZero.least = 0;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\')?.getAttribute("aria-valuenow") === "0"');
+  const previewsBeforeZero = recorded.filter((r) => r.action === "shares.preview").length;
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\').focus()');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowLeft", code: "ArrowLeft", autoRepeat: false, windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 });
+  serverOverview = makeForCaller("bob", 10);
+  serverOverview.division.revision += 12;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "10%"');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowLeft", code: "ArrowLeft", autoRepeat: true, windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeZero, "repeat of zero-clamped Left after peer edit must do nothing");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').textContent'), "10%");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')'), null);
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 });
+
+  // Case C: Right held, peer cancels Right (15% -> 10%), then Left is pressed anew (10% -> 9%) while Right is still held
+  // and delivers an old Right repeat -> old Right repeat must do nothing; Left draft stays 9%!
+  serverOverview = makeForCaller("bob", 15);
+  serverOverview.division.revision += 13;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "15%"');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\').focus()');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: false, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "16%"');
+  serverOverview = makeForCaller("bob", 10);
+  serverOverview.division.revision += 14;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "10%" && window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\') === null');
+  // Press Left anew while Right is still held -> moves 10% -> 9%!
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowLeft", code: "ArrowLeft", autoRepeat: false, windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "9%"');
+  const previewsAfterLeft = recorded.filter((r) => r.action === "shares.preview").length;
+  // Old Right repeat arrives while Left gesture is active -> must be ignored!
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: true, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsAfterLeft, "old Right repeat must not leak through an active Left gesture");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').textContent'), "9%");
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
 });
 
 test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-stability test across two identical renewals", async (t) => {
@@ -1298,4 +1461,32 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   const orderCalls = recorded.filter((r) => r.action === "ready.order");
   assert.equal(orderCalls.length, 1);
   assert.deepEqual(orderCalls[0].payload.items, ["r-storefront", "r-billing", "r-third"]);
+
+  // Round 3 Rule 2 on Ready work: when the last candidate disappears while Add work form is open,
+  // ready-select becomes empty ("") with conflict message and Add button is disabled.
+  serverOverview.ready = serverOverview.ready.filter((r) => r.id !== "r-third");
+  serverOverview.workflows = [];
+  await renewAndWait();
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-ready-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="ready-select"]\') !== null');
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="ready-add"]\').disabled'), false);
+  // Peer adds the last remaining candidate ("storefront/checkout-epic") -> candidates becomes [].
+  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next" });
+  await renewAndWait();
+  const readyEmptyState = await page.evaluate(`(() => {
+    const root = window.__broamTest.getRoot();
+    const sel = root.querySelector('[data-focus="ready-select"]');
+    return {
+      value: sel.value,
+      optionCount: sel.options.length,
+      addDisabled: root.querySelector('[data-action="ready-add"]').disabled,
+      hasConflict: root.querySelector("#ready").textContent.includes("The division of the week changed since you saw it."),
+    };
+  })()`);
+  assert.deepEqual(readyEmptyState, {
+    value: "",
+    optionCount: 0,
+    addDisabled: true,
+    hasConflict: true,
+  });
 });

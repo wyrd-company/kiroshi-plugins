@@ -865,7 +865,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -943,7 +943,6 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
-        onKeyStart,
         onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),

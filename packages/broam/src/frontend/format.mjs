@@ -239,13 +239,13 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
   const base = saved ?? "";
   const list = validValues ?? [];
   const valid = new Set(list);
-  if (cur === "" && allowEmpty) return { value: cur, conflict: false };
+  if (cur === "" && (allowEmpty || list.length === 0)) return { value: "", conflict: false };
   if (cur === base && (savedAlwaysValid || valid.has(base) || (base === "" && allowEmpty))) {
     return { value: cur, conflict: false };
   }
   if (valid.has(cur)) return { value: cur, conflict: false };
   const baseUsable = base !== "" ? savedAlwaysValid || valid.has(base) : allowEmpty;
-  const fallback = baseUsable ? base : list[0] ?? base;
+  const fallback = baseUsable ? base : list[0] ?? "";
   return { value: fallback, conflict: true };
 }
 

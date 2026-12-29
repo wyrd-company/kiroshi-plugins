@@ -448,31 +448,27 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
         const form = state.labelForm;
-        if (state.choices.budgets.length > 0) {
-          const ownerRes = reconcileChoiceField({
-            current: form.owner,
-            saved: form.baseOwnerState.value,
-            validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
-            allowEmpty: false,
-            savedAlwaysValid: true,
-          });
-          if (ownerRes.conflict) {
-            form.owner = ownerRes.value;
-            form.conflictOwner = true;
-          }
+        const ownerRes = reconcileChoiceField({
+          current: form.owner,
+          saved: form.baseOwnerState.value,
+          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+          allowEmpty: false,
+          savedAlwaysValid: true,
+        });
+        if (ownerRes.conflict) {
+          form.owner = ownerRes.value;
+          form.conflictOwner = true;
         }
-        if (state.choices.workTypes.length > 0) {
-          const typeRes = reconcileChoiceField({
-            current: form.workType,
-            saved: form.baseTypeState.value,
-            validValues: state.choices.workTypes,
-            allowEmpty: true,
-            savedAlwaysValid: true,
-          });
-          if (typeRes.conflict) {
-            form.workType = typeRes.value;
-            form.conflictType = true;
-          }
+        const typeRes = reconcileChoiceField({
+          current: form.workType,
+          saved: form.baseTypeState.value,
+          validValues: state.choices.workTypes,
+          allowEmpty: true,
+          savedAlwaysValid: true,
+        });
+        if (typeRes.conflict) {
+          form.workType = typeRes.value;
+          form.conflictType = true;
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });

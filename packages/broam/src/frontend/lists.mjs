@@ -117,7 +117,7 @@ export function renderReady(ctx) {
       current: readyForm.choiceKey,
       saved: readyForm.baseChoiceKey,
       validValues: candidates.map((c) => c.key),
-      allowEmpty: candidates.length === 0,
+      allowEmpty: false,
     });
     if (readyRes.conflict) {
       readyForm.choiceKey = readyRes.value;
