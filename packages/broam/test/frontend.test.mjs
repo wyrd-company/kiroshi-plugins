@@ -284,19 +284,19 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   assert.doesNotMatch(view.text(), /Borrowed 1\.5%:/u);
   assert.match(view.text(), /0\.4% open now, about 4%/u);
 
-  view.root.querySelector('[data-focus="lends-storefront/checkout-epic"]').click();
+  view.root.querySelector('[data-action="lends"][data-budget-id="storefront/checkout-epic"]').click();
   await settle();
   assert.equal(calls.find((c) => c.action === "lending.save").payload.lends, false);
 
   // Workspace hold & remove.
-  view.root.querySelector(`[data-focus="ws-hold-${WS_BUILD}"]`).click();
+  view.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS_BUILD}"]`).click();
   await settle();
   assert.deepEqual(
     { workspace: calls.find((c) => c.action === "workspace.hold").payload.workspace, held: calls.find((c) => c.action === "workspace.hold").payload.held },
     { workspace: WS_BUILD, held: false },
   );
 
-  view.root.querySelector(`[data-focus="ws-rm-${WS_DOCS}"]`).click();
+  view.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS_DOCS}"]`).click();
   await settle();
   assert.equal(calls.find((c) => c.action === "workspace.remove").payload.workspace, WS_DOCS);
 

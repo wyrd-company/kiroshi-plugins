@@ -3,7 +3,7 @@
 import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
-import { createButton, createIcon } from "./dom.mjs";
+import { controlIdentityKey, createButton, createIcon, patchChildren, safeActiveElement, syncButtonContent, syncInputValue } from "./dom.mjs";
 import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 export const MAX_REVISION_SYNC = 2;
@@ -263,7 +263,14 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     return form.previewedKey === payloadSignature({ budget: built.budget });
   }
 
-  async function submitAddForm() {
+  function buildAddSubmitPayload(form = state.addForm) {
+    if (!form) return null;
+    const built = buildNewBudgetPayload(form);
+    if (!built.ok) return null;
+    return { revision: revisionForPress(form), budget: built.budget };
+  }
+
+  async function submitAddForm(expectedPayload = null) {
     const form = state.addForm;
     if (!canSendChange() || !form || hasOpenPress("budget.add")) return;
     form.tried = true;
@@ -292,12 +299,13 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 
     form.error = null;
     form.conflictMessage = null;
-    const addedName = built.budget.name;
-    const addedShare = built.budget.share;
+    const payload = expectedPayload ?? { revision: revisionForPress(form), budget: built.budget };
+    const addedName = payload.budget.name;
+    const addedShare = payload.budget.share;
     await startPress({
       scopeKey: "budget.add",
       action: "budget.add",
-      payload: { revision: revisionForPress(form), budget: built.budget },
+      payload,
       label: `Add ${addedName}`,
       summary: `${addedName} added, ${pct(addedShare)}`,
       okFocus: (result) => [`twist-${result.budget}`],
@@ -552,7 +560,15 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     return form.previewedKey === payloadSignature(built);
   }
 
-  async function submitEditForm() {
+  function buildEditSubmitPayload(form = state.editForm) {
+    if (!form) return null;
+    const baseOverview = form.rowsOverview ?? state.overview;
+    const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
+    if (!budget) return null;
+    return { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers: form.covers };
+  }
+
+  async function submitEditForm(expectedPayload = null) {
     const form = state.editForm;
     const baseOverview = form?.rowsOverview ?? state.overview;
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form?.budgetId);
@@ -579,11 +595,12 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 
     form.error = null;
     form.conflictMessage = null;
-    const savedName = form.name.trim();
+    const payload = expectedPayload ?? { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers };
+    const savedName = payload.name;
     await startPress({
       scopeKey,
       action: "budget.edit",
-      payload: { revision: revisionForPress(form), budget: budget.id, name: savedName, covers },
+      payload,
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
       okFocus: () => [`edit-btn-${budget.id}`],
@@ -620,12 +637,14 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     openAddForm,
     closeAddForm,
     scheduleAddPreview,
+    buildAddSubmitPayload,
     canSubmitAddForm,
     submitAddForm,
     openEditForm,
     closeEditForm,
     toggleEditCover,
     scheduleEditPreview,
+    buildEditSubmitPayload,
     canSubmitEditForm,
     submitEditForm,
     dispose,
@@ -633,13 +652,14 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 }
 
 export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
-  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft } = ctx;
+  const { doc, h, reuseNode, state, getPress, mutationsDisabled, setDraftEntry, buildShareSavePayload, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft, revisionForPress } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
   const sharePress = getPress("shares");
   const shareBusy = sharePress?.stage === "saving" || sharePress?.stage === "checking";
   const poolId = draft ? draft.poolId : state.selectedPoolId;
   const hasChanges = Boolean(draft && draft.entries.size > 0);
+  const saysScope = target ? targetKey(target) : "bar";
 
   const canResetTarget = (() => {
     if (!target || !poolId) return false;
@@ -662,21 +682,34 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     previewShareResets([target], poolId);
   };
 
+  const saysEl = reuseNode(`says:${saysScope}`, () => h("div", { class: "d-says" }));
+
   if (!hasChanges) {
-    return h(
-      "div",
-      { class: "d-says" },
+    let actsNode = extra;
+    if (target) {
+      actsNode = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
+      patchChildren(actsNode, [
+        canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
+        reuseNode(
+          "cancel-shares-btn",
+          () => {
+            const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
+            el.addEventListener("click", () => el._onPress?.());
+            return el;
+          },
+          (el) => {
+            el.disabled = false;
+            el._onPress = clearDraft;
+          },
+        ),
+      ]);
+    }
+    patchChildren(saysEl, [
       draft?.conflictMessage ? h("p", { class: "b-error", role: "alert" }, draft.conflictMessage) : null,
       hint ? h("p", { class: "b-dim" }, hint) : null,
-      target
-        ? h(
-            "div",
-            { class: "b-acts" },
-            canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
-            btn({ kind: "b-ghost", text: "Cancel", onclick: clearDraft }),
-          )
-        : extra,
-    );
+      actsNode,
+    ]);
+    return saysEl;
   }
 
   const activeDivision = draft.effect?.division ?? baseDivision;
@@ -726,51 +759,86 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
   }
 
   const limit = draft.refusal?.limit;
+  const builtSave = buildShareSavePayload(draft);
+  const saveReady = canSaveDraft(draft) && Boolean(builtSave);
+  const saveKeyPayload = saveReady ? builtSave : { disabled: true, revision: revisionForPress(draft), changes: builtSave?.changes ?? [] };
+  const saveKey = controlIdentityKey("save-shares", saveKeyPayload);
+
   const primaryBtn = limit
-    ? btn({
-        kind: "b-primary",
-        focusId: "use-limit-btn",
-        text: `Use ${pct(limit.share)}`,
-        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
-      })
+    ? reuseNode(
+        "use-limit-btn",
+        () => {
+          const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "use-limit-btn" });
+          el.addEventListener("click", () => el._onPress?.());
+          return el;
+        },
+        (el) => {
+          el.disabled = false;
+          el._onPress = () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true });
+          syncButtonContent(doc, el, { text: `Use ${pct(limit.share)}` });
+        },
+      )
     : draft.previewError
-      ? btn({
-          kind: "b-primary",
-          focusId: "retry-shares-preview-btn",
-          iconName: "refresh-cw",
-          text: "Retry preview",
-          disabled: Boolean(sharePress) || draft.previewing,
-          onclick: () => retryDraftPreview(),
-        })
-      : btn({
-          kind: "b-primary",
-          focusId: "save-shares-btn",
-          iconName: shareBusy ? "loader-circle" : null,
-          text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
-          disabled: !canSaveDraft(draft),
-          onclick: () => void saveDraft(),
-        });
+      ? reuseNode(
+          "retry-shares-preview-btn",
+          () => {
+            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "retry-shares-preview-btn" });
+            el.addEventListener("click", () => el._onPress?.());
+            return el;
+          },
+          (el) => {
+            el.disabled = Boolean(sharePress) || draft.previewing;
+            el._onPress = () => retryDraftPreview();
+            syncButtonContent(doc, el, { iconName: "refresh-cw", text: "Retry preview" });
+          },
+        )
+      : reuseNode(
+          saveKey,
+          () => {
+            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "save-shares" });
+            el.addEventListener("click", () => el._onPress?.());
+            return el;
+          },
+          (el) => {
+            el.disabled = !saveReady;
+            el._onPress = () => void saveDraft(builtSave);
+            syncButtonContent(doc, el, {
+              iconName: shareBusy ? "loader-circle" : null,
+              iconCls: shareBusy ? "spin" : "",
+              text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+            });
+          },
+        );
 
-  if (shareBusy && primaryBtn.querySelector("svg")) {
-    primaryBtn.querySelector("svg").classList.add("spin");
-  }
-
-  return h(
-    "div",
-    { class: "d-says" },
-    h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
-    h(
-      "div",
-      { class: "b-acts" },
-      primaryBtn,
-      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(sharePress), onclick: resetOne }) : null,
-      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: shareBusy, onclick: clearDraft }),
-    ),
+  const cancelBtn = reuseNode(
+    "cancel-shares-btn",
+    () => {
+      const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = shareBusy;
+      el._onPress = clearDraft;
+    },
   );
+
+  const linesEl = reuseNode(`says-lines:${saysScope}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" }));
+  patchChildren(linesEl, lines);
+
+  const actsEl = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
+  patchChildren(actsEl, [
+    primaryBtn,
+    canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(sharePress), onclick: resetOne }) : null,
+    cancelBtn,
+  ]);
+
+  patchChildren(saysEl, [linesEl, actsEl]);
+  return saysEl;
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, root, reuseNode, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
@@ -795,60 +863,63 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
     if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
   }
 
-  return h(
-    "section",
-    { class: "d-wrap", "aria-labelledby": "divide-t" },
-    h(
-      "header",
-      null,
-      h("h2", { id: "divide-t" }, "Shares"),
-      hasNamedBudgets && !state.loading && !state.addForm
-        ? renderProviderTabs({
-            doc,
-            h,
-            division: baseDivision,
-            selectedPoolId: poolId,
-            onSelect: (nextPoolId) => {
-              state.selectedPoolId = nextPoolId;
-              clearDraft();
-            },
-          })
-        : null,
-      action,
-    ),
-    state.loading
-      ? h("i", { class: "b-skel", style: "block-size:76px" })
-      : renderBar({
+  const head = reuseNode("section-head:shares", () => h("h2", { id: "divide-t", tabindex: "-1", "data-focus": "section-shares-head" }, "Shares"));
+  const header = reuseNode("section-header:shares", () => h("header"));
+  patchChildren(header, [
+    head,
+    hasNamedBudgets && !state.loading && !state.addForm
+      ? renderProviderTabs({
+          doc,
           h,
-          shell,
-          signal,
-          division: displayDivision,
-          poolId,
-          vertical: state.narrow,
-          typing: state.draft?.typing ?? null,
-          texts,
-          badKeys,
-          disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
-          freshBudgetId,
-          dragState: state.drag,
-          registerActiveDrag,
-          onDragLive: (nextDrag) => {
-            state.drag = nextDrag;
-            render();
+          reuseNode,
+          division: baseDivision,
+          selectedPoolId: poolId,
+          onSelect: (nextPoolId) => {
+            state.selectedPoolId = nextPoolId;
+            clearDraft();
           },
-          onDragCancel: (focusKey) => {
-            state.drag = null;
-            if (focusKey) setPendingFocus(focusKey);
-            render();
-          },
-          onDragCommit: (target, value, targetPoolId) => {
-            setDraftEntry(target, String(value), targetPoolId, { immediate: true });
-          },
-          onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
-          onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
-          onSave: () => void saveDraft(),
-          onCancel: clearDraft,
-        }),
+        })
+      : null,
+    action,
+  ]);
+
+  const barNode = state.loading
+    ? h("i", { class: "b-skel", style: "block-size:76px" })
+    : renderBar({
+        h,
+        root,
+        reuseNode,
+        shell,
+        signal,
+        division: displayDivision,
+        poolId,
+        vertical: state.narrow,
+        typing: state.draft?.typing ?? null,
+        texts,
+        badKeys,
+        disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
+        freshBudgetId,
+        dragState: state.drag,
+        registerActiveDrag,
+        onDragLive: (nextDrag) => {
+          state.drag = nextDrag;
+          render();
+        },
+        onDragCancel: (focusKey) => {
+          state.drag = null;
+          if (focusKey) setPendingFocus(focusKey);
+          render();
+        },
+        onDragCommit: (target, value, targetPoolId) => {
+          setDraftEntry(target, String(value), targetPoolId, { immediate: true });
+        },
+        onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
+        onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
+        onSave: () => void saveDraft(),
+        onCancel: clearDraft,
+      });
+
+  const saysNode =
     !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
       ? renderSays(ctx, {
           baseDivision,
@@ -863,13 +934,15 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
               ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
               : null,
         })
-      : null,
-  );
+      : null;
+
+  const section = reuseNode("section:shares", () => h("section", { class: "d-wrap", "aria-labelledby": "divide-t" }));
+  patchChildren(section, [header, barNode, saysNode]);
+  return section;
 }
 
 export function renderAddBudget(ctx) {
-  const { doc, h, state, getPress, scheduleAddPreview, canSubmitAddForm, submitAddForm, closeAddForm, render } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
+  const { doc, h, root, reuseNode, state, getPress, scheduleAddPreview, buildAddSubmitPayload, canSubmitAddForm, submitAddForm, closeAddForm, revisionForPress, render } = ctx;
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
@@ -1019,169 +1092,219 @@ export function renderAddBudget(ctx) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
   }
 
-  return h(
-    "form",
-    {
-      class: "b-place",
-      "aria-label": "Add a budget",
-      novalidate: true,
-      onkeydown: (e) => {
+  const fk = form.key;
+  const nameInput = reuseNode(
+    "af-name",
+    () => {
+      const el = h("input", { id: "af-name", "data-focus": "af-name", class: "b-input", maxlength: "100" });
+      el.addEventListener("input", (e) => el._onInput?.(e));
+      return el;
+    },
+    (el) => {
+      syncInputValue(root, el, form.name);
+      if (form.tried && !form.name.trim()) el.setAttribute("aria-invalid", "true");
+      else el.removeAttribute("aria-invalid");
+      el._onInput = (e) => {
+        form.name = e.currentTarget.value;
+        scheduleAddPreview(false);
+      };
+    },
+  );
+  const nameField = reuseNode(`add-f-name:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-name" }, "Name")));
+  patchChildren(nameField, [
+    nameField.firstChild,
+    nameInput,
+    form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+  ]);
+
+  let partOfField = null;
+  if (!form.first && !form.owner) {
+    const prodSelect = reuseNode(
+      "af-in",
+      () => {
+        const el = h("select", { id: "af-in", "data-focus": "af-in", class: "b-input" });
+        el.addEventListener("change", (e) => el._onChange?.(e));
+        return el;
+      },
+      (el) => {
+        const sig = JSON.stringify(products.map((p) => [p.id, p.name]));
+        if (el._sig !== sig) {
+          el._sig = sig;
+          el.replaceChildren(h("option", { value: "" }, "None"), ...products.map((prod) => h("option", { value: prod.id }, prod.name)));
+        }
+        const nextVal = form.product ?? "";
+        if (safeActiveElement(root) !== el && el.value !== nextVal) el.value = nextVal;
+        el._onChange = (e) => {
+          form.product = e.currentTarget.value || null;
+          scheduleAddPreview(true);
+        };
+      },
+    );
+    partOfField = reuseNode(`add-f-in:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-in" }, "Part of")));
+    patchChildren(partOfField, [partOfField.firstChild, prodSelect]);
+  }
+
+  const shareInput = reuseNode(
+    "af-share",
+    () => {
+      const el = h("input", {
+        id: "af-share",
+        "data-focus": "af-share",
+        type: "text",
+        inputmode: "decimal",
+        autocomplete: "off",
+        "aria-describedby": "af-says",
+      });
+      el.addEventListener("input", (e) => el._onInput?.(e));
+      return el;
+    },
+    (el) => {
+      syncInputValue(root, el, form.shareText);
+      if (shareInvalid) el.setAttribute("aria-invalid", "true");
+      else el.removeAttribute("aria-invalid");
+      el._onInput = (e) => {
+        form.shareText = e.currentTarget.value;
+        scheduleAddPreview(false);
+      };
+    },
+  );
+  const shareBox = reuseNode(`add-share-box:${fk}`, () => h("span", { class: "b-field" }, shareInput, h("span", null, "%")));
+  patchChildren(shareBox, [shareInput, shareBox.lastChild]);
+  const shareLine = reuseNode(`add-share-line:${fk}`, () => h("div", { class: "b-share-line" }, shareBox, h("span", { class: "b-dim" }, "of every provider’s week")));
+  patchChildren(shareLine, [shareBox, shareLine.lastChild]);
+  const afSays = reuseNode(`add-says:${fk}`, () => h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }));
+  patchChildren(afSays, saysNodes);
+  const shareField = reuseNode(`add-f-share:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-share" }, "Share")));
+  patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
+
+  let reserveField = null;
+  if (form.first) {
+    const resInput = reuseNode(
+      "af-res",
+      () => {
+        const el = h("input", { id: "af-res", "data-focus": "af-res", type: "text", inputmode: "decimal", autocomplete: "off" });
+        el.addEventListener("input", (e) => el._onInput?.(e));
+        return el;
+      },
+      (el) => {
+        syncInputValue(root, el, form.reserveText);
+        el._onInput = (e) => {
+          form.reserveText = e.currentTarget.value;
+          scheduleAddPreview(false);
+        };
+      },
+    );
+    const resBox = reuseNode(`add-res-box:${fk}`, () => h("span", { class: "b-field" }, resInput, h("span", null, "%")));
+    patchChildren(resBox, [resInput, resBox.lastChild]);
+    const resLine = reuseNode(`add-res-line:${fk}`, () => h("div", { class: "b-share-line" }, resBox, h("span", { class: "b-dim" }, "of every provider’s week")));
+    patchChildren(resLine, [resBox, resLine.lastChild]);
+    reserveField = reuseNode(`add-f-res:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-res" }, "Reserve")));
+    patchChildren(reserveField, [reserveField.firstChild, resLine]);
+  }
+
+  const fieldsCol = reuseNode(`add-fields:${fk}`, () => h("div", { class: "b-fields" }));
+  patchChildren(fieldsCol, [nameField, partOfField, shareField, reserveField]);
+
+  const coversNode = renderCovers({
+    doc,
+    h,
+    root,
+    reuseNode,
+    overview: form.rowsOverview ?? overview,
+    value: form.covers,
+    effectCovers: form.effect?.covers ?? null,
+    effectDivision: form.effect?.division ?? null,
+    selfId: form.effect?.budget ?? null,
+    onChange: (next) => {
+      form.covers = next;
+      scheduleAddPreview(true);
+    },
+    epic: isEpic,
+    wrong: coversWrong,
+    query: form.query,
+    onQueryChange: (q) => {
+      form.query = q;
+      render();
+    },
+    idPrefix: "add-cov",
+  });
+
+  const grid = reuseNode(`add-grid:${fk}`, () => h("div", { class: "b-place-grid" }));
+  patchChildren(grid, [fieldsCol, coversNode]);
+
+  const addCanSend = canSubmitAddForm(form);
+  const addPayload = buildAddSubmitPayload(form);
+  const addKeyPayload =
+    addCanSend && addPayload
+      ? addPayload
+      : {
+          disabled: true,
+          revision: revisionForPress(form),
+          name: form.name.trim(),
+          share: form.shareText,
+          covers: form.covers,
+          product: form.product,
+          reserve: form.first ? form.reserveText : null,
+        };
+  const addKey = controlIdentityKey("add-budget-submit", addKeyPayload);
+
+  const submitBtn = reuseNode(
+    addKey,
+    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": addKey, "data-action": "add-budget-submit" }),
+    (el) => {
+      el.disabled = !addCanSend;
+      el._payload = addCanSend ? addPayload : null;
+      syncButtonContent(doc, el, {
+        iconName: addBusy ? "loader-circle" : null,
+        iconCls: addBusy ? "spin" : "",
+        text: addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
+      });
+    },
+  );
+
+  const cancelBtn = reuseNode(
+    `add-cancel:${fk}`,
+    () => {
+      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = addBusy;
+      el._onPress = closeAddForm;
+    },
+  );
+
+  const footer = reuseNode(`add-footer:${fk}`, () => h("footer", { class: "b-acts" }));
+  patchChildren(footer, [submitBtn, cancelBtn]);
+
+  const formEl = reuseNode(
+    `add-form:${fk}`,
+    () => {
+      const el = h("form", { class: "b-place", "aria-label": "Add a budget", novalidate: true });
+      el.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          closeAddForm();
+          el._onEscape?.();
         }
-      },
-      onsubmit: (e) => {
+      });
+      el.addEventListener("submit", (e) => {
         e.preventDefault();
-        void submitAddForm();
-      },
+        el._onSubmit?.(e);
+      });
+      return el;
     },
-    h(
-      "div",
-      { class: "b-place-grid" },
-      h(
-        "div",
-        { class: "b-fields" },
-        h(
-          "div",
-          { class: "b-f" },
-          h("label", { for: "af-name" }, "Name"),
-          h("input", {
-            id: "af-name",
-            "data-focus": "af-name",
-            class: "b-input",
-            value: form.name,
-            maxlength: "100",
-            "aria-invalid": form.tried && !form.name.trim() ? "true" : null,
-            oninput: (e) => {
-              form.name = e.currentTarget.value;
-              scheduleAddPreview(false);
-            },
-          }),
-          form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
-        ),
-        !form.first && !form.owner
-          ? h(
-              "div",
-              { class: "b-f" },
-              h("label", { for: "af-in" }, "Part of"),
-              h(
-                "select",
-                {
-                  id: "af-in",
-                  "data-focus": "af-in",
-                  class: "b-input",
-                  value: form.product ?? "",
-                  onchange: (e) => {
-                    form.product = e.currentTarget.value || null;
-                    scheduleAddPreview(true);
-                  },
-                },
-                h("option", { value: "" }, "None"),
-                products.map((prod) => h("option", { value: prod.id }, prod.name)),
-              ),
-            )
-          : null,
-        h(
-          "div",
-          { class: "b-f" },
-          h("label", { for: "af-share" }, "Share"),
-          h(
-            "div",
-            { class: "b-share-line" },
-            h(
-              "span",
-              { class: "b-field" },
-              h("input", {
-                id: "af-share",
-                "data-focus": "af-share",
-                type: "text",
-                inputmode: "decimal",
-                autocomplete: "off",
-                value: form.shareText,
-                "aria-describedby": "af-says",
-                "aria-invalid": shareInvalid ? "true" : null,
-                oninput: (e) => {
-                  form.shareText = e.currentTarget.value;
-                  scheduleAddPreview(false);
-                },
-              }),
-              h("span", null, "%"),
-            ),
-            h("span", { class: "b-dim" }, "of every provider’s week"),
-          ),
-          renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }),
-          h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }, saysNodes),
-        ),
-        form.first
-          ? h(
-              "div",
-              { class: "b-f" },
-              h("label", { for: "af-res" }, "Reserve"),
-              h(
-                "div",
-                { class: "b-share-line" },
-                h(
-                  "span",
-                  { class: "b-field" },
-                  h("input", {
-                    id: "af-res",
-                    "data-focus": "af-res",
-                    type: "text",
-                    inputmode: "decimal",
-                    autocomplete: "off",
-                    value: form.reserveText,
-                    oninput: (e) => {
-                      form.reserveText = e.currentTarget.value;
-                      scheduleAddPreview(false);
-                    },
-                  }),
-                  h("span", null, "%"),
-                ),
-                h("span", { class: "b-dim" }, "of every provider’s week"),
-              ),
-            )
-          : null,
-      ),
-      renderCovers({
-        doc,
-        h,
-        overview: form.rowsOverview ?? overview,
-        value: form.covers,
-        effectCovers: form.effect?.covers ?? null,
-        effectDivision: form.effect?.division ?? null,
-        selfId: form.effect?.budget ?? null,
-        onChange: (next) => {
-          form.covers = next;
-          scheduleAddPreview(true);
-        },
-        epic: isEpic,
-        wrong: coversWrong,
-        query: form.query,
-        onQueryChange: (q) => {
-          form.query = q;
-          render();
-        },
-        idPrefix: "add-cov",
-      }),
-    ),
-    h(
-      "footer",
-      { class: "b-acts" },
-      h(
-        "button",
-        { type: "submit", class: "b-btn b-primary", disabled: !canSubmitAddForm(form) },
-        addBusy ? createIcon(doc, "loader-circle", "spin") : null,
-        addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
-      ),
-      btn({ kind: "b-ghost", text: "Cancel", disabled: addBusy, onclick: closeAddForm }),
-    ),
+    (el) => {
+      el._onEscape = closeAddForm;
+      el._onSubmit = (e) => void submitAddForm(e.submitter?._payload ?? null);
+    },
   );
+  patchChildren(formEl, [grid, footer]);
+  return formEl;
 }
 
 export function renderEditBudget(ctx, budget) {
-  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
+  const { doc, h, root, reuseNode, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, buildEditSubmitPayload, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
   const overview = state.overview;
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
@@ -1233,122 +1356,183 @@ export function renderEditBudget(ctx, budget) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.error));
   }
 
-  return h(
-    "form",
-    {
-      class: "b-detail",
-      "aria-label": `Edit ${formBudget.name}`,
-      novalidate: true,
-      onkeydown: (e) => {
+  const bid = formBudget.id;
+  const nameInput = reuseNode(
+    `ef-name-${budget.id}`,
+    () => {
+      const el = h("input", { id: `ef-${budget.id}`, "data-focus": `ef-name-${budget.id}`, class: "b-input", maxlength: "100" });
+      el.addEventListener("input", (e) => el._onInput?.(e));
+      return el;
+    },
+    (el) => {
+      syncInputValue(root, el, editing.name);
+      if (editing.tried && !editing.name.trim()) el.setAttribute("aria-invalid", "true");
+      else el.removeAttribute("aria-invalid");
+      el._onInput = (e) => {
+        editing.name = e.currentTarget.value;
+        scheduleEditPreview(false);
+      };
+    },
+  );
+  const nameField = reuseNode(`edit-f-name:${bid}`, () => h("div", { class: "b-f" }, h("label", { for: `ef-${budget.id}` }, "Name")));
+  patchChildren(nameField, [
+    nameField.firstChild,
+    nameInput,
+    editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+  ]);
+
+  let saysEl = null;
+  if (saysNodes.length > 0) {
+    saysEl = reuseNode(`edit-says:${bid}`, () => h("div", { class: "b-says", role: "status", "aria-live": "polite" }));
+    patchChildren(saysEl, saysNodes);
+  }
+
+  const fieldsCol = reuseNode(`edit-fields:${bid}`, () => h("div", { class: "b-fields" }));
+  patchChildren(fieldsCol, [nameField, saysEl]);
+
+  const coversNode = renderCovers({
+    doc,
+    h,
+    root,
+    reuseNode,
+    overview: rowsOverview,
+    value: currentCovers,
+    effectCovers: editing.effect?.covers ?? null,
+    effectDivision: editing.effect?.division ?? null,
+    onChange: (_next, toggled) => {
+      toggleEditCover(toggled);
+    },
+    selfId: budget.id,
+    epic: isEpic,
+    wrong: coversWrong,
+    query: editing.query,
+    onQueryChange: (q) => {
+      editing.query = q;
+      render();
+    },
+    idPrefix: `edit-${budget.id}`,
+  });
+
+  const grid = reuseNode(`edit-grid:${bid}`, () => h("div", { class: "b-place-grid" }));
+  patchChildren(grid, [fieldsCol, coversNode]);
+
+  const editCanSend = canSubmitEditForm(editing);
+  const editPayload = buildEditSubmitPayload(editing);
+  const editKeyPayload =
+    editCanSend && editPayload
+      ? editPayload
+      : { disabled: true, revision: revisionForPress(editing), budget: bid, name: editing.name.trim(), covers: currentCovers };
+  const editKey = controlIdentityKey("edit-budget-submit", editKeyPayload);
+
+  const saveBtn = reuseNode(
+    editKey,
+    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": editKey, "data-action": "edit-budget-submit", "data-budget-id": bid }),
+    (el) => {
+      el.disabled = !editCanSend;
+      el._payload = editCanSend ? editPayload : null;
+      syncButtonContent(doc, el, {
+        iconName: editBusy ? "loader-circle" : null,
+        iconCls: editBusy ? "spin" : "",
+        text: editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
+      });
+    },
+  );
+
+  const cancelBtn = reuseNode(
+    `edit-cancel:${bid}`,
+    () => {
+      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = editBusy || removeBusy;
+      el._onPress = () => closeEditForm(budget.id);
+    },
+  );
+
+  const removePayload = { revision: revisionForPress(editing), budget: bid };
+  const removeKey = controlIdentityKey("edit-budget-remove", removePayload);
+  const removeBtn = reuseNode(
+    removeKey,
+    () => {
+      const el = h("button", {
+        type: "button",
+        class: "b-btn b-ghost b-danger b-end",
+        "data-focus": removeKey,
+        "data-action": "edit-budget-remove",
+        "data-budget-id": bid,
+      });
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = Boolean(editPress) || Boolean(removePress) || mutationsDisabled();
+      syncButtonContent(doc, el, {
+        iconName: removeBusy ? "loader-circle" : "trash-2",
+        iconCls: removeBusy ? "spin" : "",
+        text: removeBusy ? "Removing…" : "Remove budget",
+      });
+      el._onPress = () => {
+        if (!canSendChange()) return;
+        editing.conflictMessage = null;
+        editing.error = null;
+        void startPress({
+          scopeKey: `rm-budget-${bid}`,
+          action: "budget.remove",
+          payload: removePayload,
+          label: `Remove ${formBudget.name}`,
+          summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+          onOk: () => {
+            state.openedBudgetId = null;
+            state.editForm = null;
+          },
+          onRefused: (refused) => {
+            if (state.editForm === editing) {
+              editing.effect = null;
+              editing.previewedKey = null;
+              if (refused.code === "division-changed") {
+                editing.conflictMessage = refused.message;
+                editing.rebasePending = true;
+              } else {
+                editing.error = refused.message;
+              }
+            }
+          },
+          onLocalError: (message) => {
+            if (state.editForm === editing) editing.error = message;
+          },
+        });
+      };
+    },
+  );
+
+  const footer = reuseNode(`edit-footer:${bid}`, () => h("footer", { class: "b-acts" }));
+  patchChildren(footer, [saveBtn, cancelBtn, removeBtn]);
+
+  const formEl = reuseNode(
+    `edit-form:${bid}`,
+    () => {
+      const el = h("form", { class: "b-detail", novalidate: true });
+      el.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          closeEditForm(formBudget.id);
+          el._onEscape?.();
         }
-      },
-      onsubmit: (e) => {
+      });
+      el.addEventListener("submit", (e) => {
         e.preventDefault();
-        void submitEditForm();
-      },
+        el._onSubmit?.(e);
+      });
+      return el;
     },
-    h(
-      "div",
-      { class: "b-place-grid" },
-      h(
-        "div",
-        { class: "b-fields" },
-        h(
-          "div",
-          { class: "b-f" },
-          h("label", { for: `ef-${budget.id}` }, "Name"),
-          h("input", {
-            id: `ef-${budget.id}`,
-            "data-focus": `ef-name-${budget.id}`,
-            class: "b-input",
-            value: editing.name,
-            maxlength: "100",
-            "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
-            oninput: (e) => {
-              editing.name = e.currentTarget.value;
-              scheduleEditPreview(false);
-            },
-          }),
-          editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
-        ),
-        saysNodes.length > 0 ? h("div", { class: "b-says", role: "status", "aria-live": "polite" }, saysNodes) : null,
-      ),
-      renderCovers({
-        doc,
-        h,
-        overview: rowsOverview,
-        value: currentCovers,
-        effectCovers: editing.effect?.covers ?? null,
-        effectDivision: editing.effect?.division ?? null,
-        onChange: (_next, toggled) => {
-          toggleEditCover(toggled);
-        },
-        selfId: budget.id,
-        epic: isEpic,
-        wrong: coversWrong,
-        query: editing.query,
-        onQueryChange: (q) => {
-          editing.query = q;
-          render();
-        },
-        idPrefix: `edit-${budget.id}`,
-      }),
-    ),
-    h(
-      "footer",
-      { class: "b-acts" },
-      h(
-        "button",
-        { type: "submit", class: "b-btn b-primary", disabled: !canSubmitEditForm(editing) },
-        editBusy ? createIcon(doc, "loader-circle", "spin") : null,
-        editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
-      ),
-      btn({
-        kind: "b-ghost",
-        text: "Cancel",
-        disabled: editBusy || removeBusy,
-        onclick: () => closeEditForm(budget.id),
-      }),
-      btn({
-        kind: "b-ghost b-danger b-end",
-        iconName: removeBusy ? "loader-circle" : "trash-2",
-        text: removeBusy ? "Removing…" : "Remove budget",
-        disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
-        onclick: () => {
-          if (!canSendChange()) return;
-          editing.conflictMessage = null;
-          editing.error = null;
-          void startPress({
-            scopeKey: `rm-budget-${formBudget.id}`,
-            action: "budget.remove",
-            payload: { revision: revisionForPress(editing), budget: formBudget.id },
-            label: `Remove ${formBudget.name}`,
-            summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
-            onOk: () => {
-              state.openedBudgetId = null;
-              state.editForm = null;
-            },
-            onRefused: (refused) => {
-              if (state.editForm === editing) {
-                editing.effect = null;
-                editing.previewedKey = null;
-                if (refused.code === "division-changed") {
-                  editing.conflictMessage = refused.message;
-                  editing.rebasePending = true;
-                } else {
-                  editing.error = refused.message;
-                }
-              }
-            },
-            onLocalError: (message) => {
-              if (state.editForm === editing) editing.error = message;
-            },
-          });
-        },
-      }),
-    ),
+    (el) => {
+      const aria = `Edit ${formBudget.name}`;
+      if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+      el._onEscape = () => closeEditForm(bid);
+      el._onSubmit = (e) => void submitEditForm(e.submitter?._payload ?? null);
+    },
   );
+  patchChildren(formEl, [grid, footer]);
+  return formEl;
 }

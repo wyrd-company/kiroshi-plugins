@@ -3,7 +3,22 @@
 // what blocks it, when it reopens, and the ways on: continue with another provider (naming the model),
 // ask what it needs, grant an override, or withdraw an active override.
 import { broamStore, callBroam } from "./api.mjs";
-import { captureFocus, createButton, createElements, createIcon, createProviderMark, createRoot, focusByKey, restoreFocus, safeActiveElement } from "./dom.mjs";
+import {
+  captureFocus,
+  controlIdentityKey,
+  createButton,
+  createElements,
+  createIcon,
+  createNodeCache,
+  createProviderMark,
+  createRoot,
+  dismissPressIdentityKey,
+  focusByKey,
+  patchChildren,
+  restoreFocus,
+  retryPressIdentityKey,
+  syncInputValue,
+} from "./dom.mjs";
 import {
   andList,
   formatAge,
@@ -25,27 +40,6 @@ import { STYLES } from "./styles.mjs";
 const POLL_IDLE_MS = 4_000;
 const POLL_ANSWERING_MS = 2_000;
 const ELAPSED_TICK_MS = 1_000;
-
-function canonicalIdentityValue(value) {
-  if (Array.isArray(value)) return value.map(canonicalIdentityValue);
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort()) {
-      if (value[key] !== undefined) out[key] = canonicalIdentityValue(value[key]);
-    }
-    return out;
-  }
-  return value;
-}
-
-/**
- * Single control-identity builder: derives a control's key from everything its press does
- * (its exact Broam payload and the pools that press spends on) so nothing can be omitted for one control.
- */
-function controlIdentityKey(prefix, payload, poolIds = []) {
-  const pools = [...new Set((poolIds ?? []).filter(Boolean))].sort();
-  return `${prefix}:${JSON.stringify(canonicalIdentityValue({ payload, pools }))}`;
-}
 
 function threadPoolIds(drawn) {
   const ids = new Set();
@@ -117,29 +111,12 @@ const overrideContextOf = (drawn) => {
   };
 };
 
-const retryPressFocusKey = (press) =>
-  controlIdentityKey("details-retry-press", { action: press.action, payload: press.payload, changeId: press.changeId });
-const dismissPressFocusKey = (press) => controlIdentityKey("details-dismiss-press", { scopeKey: press.scopeKey, changeId: press.changeId });
+const retryPressFocusKey = (press) => retryPressIdentityKey("details-retry-press", press);
+const dismissPressFocusKey = (press) => dismissPressIdentityKey("details-dismiss-press", press);
 const labelSaveFocusKey = (drawn, form) => {
   const payload = buildLabelPayload(drawn, form);
   return controlIdentityKey("details-label-save", payload ?? { noop: true, thread: drawn?.thread ?? null, saw: form?.baseLabel ?? null });
 };
-
-function patchChildren(parent, nextNodes) {
-  const next = nextNodes.flat(Infinity).filter(Boolean);
-  const nextSet = new Set(next);
-  for (const child of [...parent.childNodes]) {
-    if (!nextSet.has(child)) parent.removeChild(child);
-  }
-  let cursor = parent.firstChild;
-  for (const node of next) {
-    if (node === cursor) {
-      cursor = cursor.nextSibling;
-    } else {
-      parent.insertBefore(node, cursor);
-    }
-  }
-}
 
 function labelConflictMessage({ owner, workType }) {
   if (owner && workType) return "The thread changed since you saw it.";
@@ -245,23 +222,9 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   let pendingSelectInput = false;
   let lastSettledBySelf = null;
   const activePressFocus = new Map();
-  const nodeCache = new Map();
-
-  function reuseNode(key, createFn, updateFn) {
-    let node = nodeCache.get(key);
-    if (!node) {
-      node = createFn();
-      nodeCache.set(key, node);
-    }
-    updateFn?.(node);
-    return node;
-  }
-
-  function pruneNodeCache() {
-    for (const [key, node] of nodeCache) {
-      if (!shell.contains(node)) nodeCache.delete(key);
-    }
-  }
+  const nodeCache = createNodeCache(shell);
+  const reuseNode = nodeCache.reuseNode;
+  const pruneNodeCache = nodeCache.prune;
 
   function maybeReorderAmounts() {
     if (state.pointerInOverrideList || state.focusInOverrideList) return;
@@ -852,7 +815,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
             btn._onPress = () => dismissDetailsPress(press);
           },
         );
-        const boxKey = `w-press-box:${press.scopeKey}:${press.changeId}`;
+        const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
         const box = reuseNode(
           boxKey,
           () => h("div", { class: "w-press-box", role: "alert" }),
@@ -1202,7 +1165,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       },
       (inp) => {
         // Never write to a text field while somebody is in it, so typing and IME composition are never disturbed.
-        if (safeActiveElement(root) !== inp && inp.value !== form.text) inp.value = form.text;
+        syncInputValue(root, inp, form.text);
         if (showInvalid) inp.setAttribute("aria-invalid", "true");
         else inp.removeAttribute("aria-invalid");
         if (hintText) inp.setAttribute("aria-describedby", hintId);
@@ -1675,7 +1638,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
                   btn._onPress = () => dismissDetailsPress(openPress);
                 },
               );
-              const boxKey = `w-press-box:${openPress.scopeKey}:${openPress.changeId}`;
+              const boxKey = `w-press-box:${openPress.scopeKey}:${openPress.id}`;
               return reuseNode(
                 boxKey,
                 () => h("div", { class: "w-press-box", role: "alert" }),

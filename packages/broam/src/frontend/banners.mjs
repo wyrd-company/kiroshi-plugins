@@ -1,6 +1,6 @@
 // Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
-import { createButton, createIcon, focusByKey } from "./dom.mjs";
+import { controlIdentityKey, createButton, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, syncButtonContent } from "./dom.mjs";
 import { andList, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
 
 export function formatAccountsLeftOut(entries) {
@@ -10,7 +10,7 @@ export function formatAccountsLeftOut(entries) {
 }
 
 export function renderBanners(ctx) {
-  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
+  const { doc, h, root, reuseNode, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
@@ -18,6 +18,40 @@ export function renderBanners(ctx) {
   const anyPressBusy = presses.some((p) => p.stage === "saving" || p.stage === "checking");
   const checkingPresses = presses.filter((p) => p.stage === "checking");
   const openPresses = presses.filter((p) => p.stage === "open");
+
+  const makePressActions = (press) => {
+    const retryKey = retryPressIdentityKey("retry-press", press);
+    const dismissKey = dismissPressIdentityKey("dismiss-press", press);
+    const retryBtn = reuseNode(
+      retryKey,
+      () => {
+        const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": retryKey, "data-action": "retry-press", "data-scope-key": press.scopeKey });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = anyPressBusy;
+        el._onPress = () => void retryPress(press.scopeKey);
+        syncButtonContent(doc, el, { text: "Try again" });
+      },
+    );
+    const dismissBtn = reuseNode(
+      dismissKey,
+      () => {
+        const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": dismissKey, "data-action": "dismiss-press", "data-scope-key": press.scopeKey });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = anyPressBusy;
+        el._onPress = () => dismissPress(press.scopeKey);
+        syncButtonContent(doc, el, { text: "Dismiss" });
+      },
+    );
+    const acts = reuseNode(`press-acts:${press.scopeKey}:${press.id}`, () => h("div", { class: "b-acts" }));
+    patchChildren(acts, [retryBtn, dismissBtn]);
+    return acts;
+  };
 
   if (state.transport?.kind === "denied") {
     const detail =
@@ -60,43 +94,27 @@ export function renderBanners(ctx) {
     const firstOpen = openPresses[0] ?? null;
     const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
     const pendingNote = firstOpen ? ` Outcome unknown: ${firstOpen.label}.` : "";
-    out.push(
-      h(
-        "div",
-        { class: "b-alert", role: "status" },
-        createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets may not be applied.", age, pendingNote),
-        firstOpen
-          ? h(
-              "div",
-              { class: "b-acts" },
-              btn({
-                kind: "b-primary",
-                focusId: `retry-press-${firstOpen.scopeKey}`,
-                text: "Try again",
-                disabled: anyPressBusy,
-                onclick: () => void retryPress(firstOpen.scopeKey),
-              }),
-              btn({
-                kind: "b-ghost",
-                focusId: `dismiss-press-${firstOpen.scopeKey}`,
-                text: "Dismiss",
-                disabled: anyPressBusy,
-                onclick: () => dismissPress(firstOpen.scopeKey),
-              }),
-            )
-          : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
-      ),
-    );
+    const box = reuseNode("banner-unreachable", () => h("div", { class: "b-alert", role: "status" }, createIcon(doc, "wifi-off"), h("p")));
+    const msgP = box.children[1];
+    const msgSig = `${age}\0${pendingNote}`;
+    if (msgP._sig !== msgSig) {
+      msgP._sig = msgSig;
+      msgP.replaceChildren(h("b", null, "Broam can’t be reached. "), doc.createTextNode(`Budgets may not be applied.${age}${pendingNote}`));
+    }
+    const actionNode = firstOpen
+      ? makePressActions(firstOpen)
+      : reuseNode("retry-overview-btn", () =>
+          btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
+        );
+    patchChildren(box, [box.firstChild, msgP, actionNode]);
+    out.push(box);
   }
 
   for (const press of checkingPresses) {
     out.push(
-      h(
-        "div",
-        { class: "b-alert b-plan", role: "status" },
-        createIcon(doc, "loader-circle", "spin"),
-        h("p", null, `Checking whether ${press.label} was saved…`),
+      reuseNode(
+        `press-check:${press.scopeKey}:${press.id}`,
+        () => h("div", { class: "b-alert b-plan", role: "status" }, createIcon(doc, "loader-circle", "spin"), h("p", null, `Checking whether ${press.label} was saved…`)),
       ),
     );
   }
@@ -104,32 +122,16 @@ export function renderBanners(ctx) {
   // Show any open press not already folded into the single unreachable box above.
   const shownOpenPresses = state.transport?.kind === "unreachable" ? openPresses.slice(1) : openPresses;
   for (const press of shownOpenPresses) {
-    out.push(
-      h(
-        "div",
-        { class: "b-alert b-alert-error", role: "alert" },
-        createIcon(doc, "circle-alert"),
-        h("p", null, h("b", null, `Outcome unknown: ${press.label}. `), press.error || "Broam did not answer."),
-        h(
-          "div",
-          { class: "b-acts" },
-          btn({
-            kind: "b-primary",
-            focusId: `retry-press-${press.scopeKey}`,
-            text: "Try again",
-            disabled: anyPressBusy,
-            onclick: () => void retryPress(press.scopeKey),
-          }),
-          btn({
-            kind: "b-ghost",
-            focusId: `dismiss-press-${press.scopeKey}`,
-            text: "Dismiss",
-            disabled: anyPressBusy,
-            onclick: () => dismissPress(press.scopeKey),
-          }),
-        ),
-      ),
-    );
+    const boxKey = `press-open:${press.scopeKey}:${press.id}`;
+    const box = reuseNode(boxKey, () => h("div", { class: "b-alert b-alert-error", role: "alert" }, createIcon(doc, "circle-alert"), h("p")));
+    const msgP = box.children[1];
+    const msgSig = `${press.label}\0${press.error || ""}`;
+    if (msgP._sig !== msgSig) {
+      msgP._sig = msgSig;
+      msgP.replaceChildren(h("b", null, `Outcome unknown: ${press.label}. `), doc.createTextNode(press.error || "Broam did not answer."));
+    }
+    patchChildren(box, [box.firstChild, msgP, makePressActions(press)]);
+    out.push(box);
   }
 
   if (!overview) return out;
@@ -177,7 +179,9 @@ export function renderBanners(ctx) {
                 [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
                 root.querySelector("#environments");
               targetEl?.scrollIntoView?.({ block: "center" });
-              focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`, `ws-hold-${ws.id}`);
+              if (!focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`)) {
+                targetEl?.querySelector('[data-action="ws-hold"]')?.focus?.();
+              }
             },
           }),
         ),
@@ -240,112 +244,127 @@ export function renderLoadingSkeleton(h) {
 }
 
 export function renderToasts(ctx) {
-  const { doc, h, state, canSendChange, getPress, getUndos, runUndo, dismissNotice, toggleUndoMore } = ctx;
+  const { doc, h, reuseNode, state, canSendChange, getPress, getUndos, runUndo, dismissNotice, toggleUndoMore } = ctx;
   const undos = getUndos();
   const notice = state.notice;
   if (undos.length === 0 && !notice) return null;
-  const btn = (opts) => createButton(doc, h, opts);
   const items = [];
 
-  if (notice) {
-    items.push(
-      h(
-        "div",
-        { class: `b-toast${notice.isError ? " b-toast-error" : ""}`, role: notice.isError ? "alert" : "status" },
-        createIcon(doc, notice.isError ? "circle-alert" : "circle-check"),
-        h("span", null, notice.text),
-        notice.isError
-          ? h(
-              "button",
-              {
-                type: "button",
-                class: "b-btn b-ghost b-square",
-                "aria-label": "Dismiss",
-                onclick: dismissNotice,
-              },
-              createIcon(doc, "x"),
-            )
-          : null,
-      ),
+  const makeUndoButton = (entry) => {
+    const entryPress = getPress(`undo:${entry.changeId}`);
+    const entryBusy = entryPress?.stage === "saving" || entryPress?.stage === "checking";
+    const payload = { undo: entry.changeId };
+    const focusId = controlIdentityKey("toast-undo", payload);
+    return reuseNode(
+      focusId,
+      () => {
+        const el = h("button", {
+          type: "button",
+          class: "b-btn b-ghost",
+          "data-focus": focusId,
+          "data-action": "toast-undo",
+          "data-change-id": entry.changeId,
+        });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = entryBusy || Boolean(entryPress) || !canSendChange();
+        const aria = `Undo ${entry.text}`;
+        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+        el._onPress = () => void runUndo(entry.changeId);
+        syncButtonContent(doc, el, {
+          iconName: entryBusy ? "loader-circle" : "undo-2",
+          iconCls: entryBusy ? "spin" : "",
+          text: entryBusy ? "Undoing…" : "Undo",
+        });
+      },
     );
+  };
+
+  if (notice) {
+    const noticeBox = reuseNode(
+      "page-toast-notice",
+      () => h("div", { class: "b-toast" }),
+      (el) => {
+        el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
+        el.setAttribute("role", notice.isError ? "alert" : "status");
+      },
+    );
+    const dismissBtn = notice.isError
+      ? reuseNode("page-toast-notice-dismiss", () => {
+          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "aria-label": "Dismiss" }, createIcon(doc, "x"));
+          el.addEventListener("click", () => el._onPress?.());
+          return el;
+        }, (el) => {
+          el._onPress = dismissNotice;
+        })
+      : null;
+    patchChildren(noticeBox, [
+      createIcon(doc, notice.isError ? "circle-alert" : "circle-check"),
+      h("span", null, notice.text),
+      dismissBtn,
+    ]);
+    items.push(noticeBox);
   }
 
   if (undos.length > 0) {
     const newest = undos[0];
     const older = undos.slice(1);
-    const newestPress = getPress(`undo:${newest.changeId}`);
-    const newestBusy = newestPress?.stage === "saving" || newestPress?.stage === "checking";
-    items.push(
-      h(
-        "div",
-        { class: "b-toast", role: "status" },
-        createIcon(doc, "circle-check"),
-        h("span", null, newest.text),
-        btn({
-          kind: "b-ghost",
-          iconName: newestBusy ? "loader-circle" : "undo-2",
-          text: newestBusy ? "Undoing…" : "Undo",
-          focusId: "toast-undo",
-          ariaLabel: `Undo ${newest.text}`,
-          disabled: newestBusy || Boolean(newestPress) || !canSendChange(),
-          onclick: () => void runUndo(newest.changeId),
-        }),
-        older.length > 0
-          ? h(
-              "button",
-              {
-                type: "button",
-                class: "b-btn b-ghost",
-                "data-focus": "toast-undo-more",
-                "aria-expanded": String(Boolean(state.undoExpanded)),
-                "aria-controls": "b-undo-more",
-                onclick: () => toggleUndoMore(),
-              },
-              state.undoExpanded ? "Hide" : `+${older.length} more`,
-            )
-          : null,
-      ),
+    const newestBtn = makeUndoButton(newest);
+    const moreBtn =
+      older.length > 0
+        ? reuseNode(
+            "toast-undo-more",
+            () => {
+              const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "toast-undo-more", "aria-controls": "b-undo-more" });
+              el.addEventListener("click", () => el._onPress?.());
+              return el;
+            },
+            (el) => {
+              el.setAttribute("aria-expanded", String(Boolean(state.undoExpanded)));
+              const label = state.undoExpanded ? "Hide" : `+${older.length} more`;
+              if (el.textContent !== label) el.textContent = label;
+              el._onPress = () => toggleUndoMore();
+            },
+          )
+        : null;
+
+    const newestBox = reuseNode(`toast-box:${newest.changeId}`, () =>
+      h("div", { class: "b-toast", role: "status" }, createIcon(doc, "circle-check"), h("span")),
     );
+    const newestText = newestBox.children[1];
+    if (newestText.textContent !== newest.text) newestText.textContent = newest.text;
+    patchChildren(newestBox, [newestBox.firstChild, newestText, newestBtn, moreBtn]);
+    items.push(newestBox);
 
     if (older.length > 0 && state.undoExpanded) {
-      items.push(
-        h(
-          "ul",
-          { id: "b-undo-more", class: "b-toast-list", "aria-label": "Earlier changes that can be undone" },
-          older.map((entry) => {
-            const entryPress = getPress(`undo:${entry.changeId}`);
-            const entryBusy = entryPress?.stage === "saving" || entryPress?.stage === "checking";
-            return h(
-              "li",
-              null,
-              h("span", null, entry.text),
-              btn({
-                kind: "b-ghost",
-                iconName: entryBusy ? "loader-circle" : "undo-2",
-                text: entryBusy ? "Undoing…" : "Undo",
-                focusId: `toast-undo-${entry.changeId}`,
-                ariaLabel: `Undo ${entry.text}`,
-                disabled: entryBusy || Boolean(entryPress) || !canSendChange(),
-                onclick: () => void runUndo(entry.changeId),
-              }),
-            );
-          }),
-        ),
-      );
+      const listEl = reuseNode("b-undo-more", () => h("ul", { id: "b-undo-more", class: "b-toast-list", "aria-label": "Earlier changes that can be undone" }));
+      const olderRows = older.map((entry) => {
+        const li = reuseNode(`toast-older:${entry.changeId}`, () => h("li", null, h("span")));
+        const span = li.firstChild;
+        if (span.textContent !== entry.text) span.textContent = entry.text;
+        patchChildren(li, [span, makeUndoButton(entry)]);
+        return li;
+      });
+      patchChildren(listEl, olderRows);
+      items.push(listEl);
     }
   }
 
-  return h(
-    "div",
-    {
-      class: "b-toasts",
-      onkeydown: (e) => {
-        if (e.key === "Escape" && state.undoExpanded) {
-          e.preventDefault();
-          toggleUndoMore(false);
-        }
-      },
-    },
-    items,
-  );
+  const wrap = reuseNode("page-toasts", () => {
+    const el = h("div", { class: "b-toasts" });
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && el._isExpanded?.()) {
+        e.preventDefault();
+        el._onCloseMore?.();
+      }
+    });
+    return el;
+  }, (el) => {
+    el._isExpanded = () => Boolean(state.undoExpanded);
+    el._onCloseMore = () => toggleUndoMore(false);
+  });
+  patchChildren(wrap, items);
+  return wrap;
 }

@@ -2,7 +2,7 @@
 // Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
 // (`routes`: `{ from, to, used }[]`) and effective ownership from the same preview division,
 // falling back to overview ownership only when no preview is present.
-import { createIcon } from "./dom.mjs";
+import { createIcon, patchChildren, syncInputValue } from "./dom.mjs";
 import { andList, pct, poolNameById, round1, sameSource, sourceKey } from "./format.mjs";
 
 function formatUsedList(used, division) {
@@ -41,6 +41,8 @@ function summarizeMovedUse(effectCovers, division) {
 export function renderCovers({
   doc,
   h,
+  root,
+  reuseNode,
   overview,
   value,
   effectCovers = null,
@@ -120,24 +122,42 @@ export function renderCovers({
 
   const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
     const key = sourceKey(source);
-    const input = h("input", {
-      type: "checkbox",
-      checked: has(source) || inherited,
-      disabled: inherited,
-      "data-focus": `${idPrefix}-chk-${key}`,
-      onchange: () => flip(source),
-    });
-    return h(
-      "li",
-      { class: sub ? "v-sub" : null },
-      h(
-        "label",
-        null,
-        input,
-        iconName ? createIcon(doc, iconName, "b-dim") : null,
-        h("span", { class: "v-name" }, text),
-        note ? h("span", { class: `v-note${moves ? " b-warning" : ""}` }, note) : null,
-      ),
+    const input = reuseNode(
+      `${idPrefix}-chk-${key}`,
+      () => {
+        const inp = h("input", { type: "checkbox", "data-focus": `${idPrefix}-chk-${key}` });
+        inp.addEventListener("change", () => inp._onChange?.());
+        return inp;
+      },
+      (inp) => {
+        inp.checked = has(source) || inherited;
+        inp.disabled = Boolean(inherited);
+        inp._onChange = () => flip(source);
+      },
+    );
+    return reuseNode(
+      `${idPrefix}-row-${key}`,
+      () => {
+        const icon = iconName ? createIcon(doc, iconName, "b-dim") : null;
+        const nameSpan = h("span", { class: "v-name" });
+        const noteSpan = h("span", { class: "v-note" });
+        const label = h("label", null, input, icon, nameSpan);
+        const li = h("li", null, label);
+        li._els = { icon, nameSpan, noteSpan, label };
+        return li;
+      },
+      (li) => {
+        li.className = sub ? "v-sub" : "";
+        const { nameSpan, noteSpan, label } = li._els;
+        if (nameSpan.textContent !== text) nameSpan.textContent = text;
+        if (note) {
+          noteSpan.className = `v-note${moves ? " b-warning" : ""}`;
+          if (noteSpan.textContent !== note) noteSpan.textContent = note;
+          if (noteSpan.parentNode !== label) label.append(noteSpan);
+        } else if (noteSpan.parentNode === label) {
+          label.removeChild(noteSpan);
+        }
+      },
     );
   };
 
@@ -169,7 +189,7 @@ export function renderCovers({
   }
 
   if (groups.length > 0) {
-    items.push(h("li", { class: "v-head" }, "Thread groups"));
+    items.push(reuseNode(`${idPrefix}-groups-head`, () => h("li", { class: "v-head" }, "Thread groups")));
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
@@ -180,38 +200,79 @@ export function renderCovers({
   }
 
   if (items.length === 0) {
-    items.push(h("li", { class: "v-none" }, "No match"));
+    items.push(reuseNode(`${idPrefix}-none`, () => h("li", { class: "v-none" }, "No match")));
   }
 
-  const searchInput = h("input", {
-    type: "search",
-    "aria-label": "Search environments, projects and thread groups",
-    placeholder: "Search",
-    value: query,
-    "data-focus": `${idPrefix}-search`,
-    oninput: (event) => onQueryChange(event.currentTarget.value),
-    onkeydown: (event) => {
-      if (event.key === "Enter") event.preventDefault();
-      if (event.key === "Escape" && query) {
-        event.stopPropagation();
-        onQueryChange("");
+  const searchInput = reuseNode(
+    `${idPrefix}-search`,
+    () => {
+      const inp = h("input", {
+        type: "search",
+        "aria-label": "Search environments, projects and thread groups",
+        placeholder: "Search",
+        "data-focus": `${idPrefix}-search`,
+      });
+      inp.value = query;
+      inp.addEventListener("input", (event) => inp._onInput?.(event.currentTarget.value));
+      inp.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") event.preventDefault();
+        if (event.key === "Escape" && inp._query) {
+          event.stopPropagation();
+          inp._onInput?.("");
+        }
+      });
+      return inp;
+    },
+    (inp) => {
+      inp._query = query;
+      inp._onInput = onQueryChange;
+      syncInputValue(root, inp, query);
+    },
+  );
+
+  const findRow = reuseNode(`${idPrefix}-find`, () => h("div", { class: "v-find" }, createIcon(doc, "search", "b-dim"), searchInput));
+  patchChildren(findRow, [findRow.firstChild, searchInput]);
+
+  const listEl = reuseNode(`${idPrefix}-list`, () => h("ul", { class: "v-list", tabindex: "-1" }));
+  patchChildren(listEl, items);
+
+  const boxEl = reuseNode(
+    `${idPrefix}-box`,
+    () => h("div", { class: "v-box" }, findRow, listEl),
+    (el) => {
+      el.className = `v-box${wrong ? " v-wrong" : ""}`;
+    },
+  );
+  patchChildren(boxEl, [findRow, listEl]);
+
+  const legendEl = reuseNode(
+    `${idPrefix}-legend`,
+    () => h("legend", null, "Covers"),
+    (el) => {
+      const wantEpic = Boolean(epic);
+      if (el._epic !== wantEpic) {
+        el._epic = wantEpic;
+        patchChildren(el, [doc.createTextNode("Covers"), wantEpic ? h("span", { class: "b-dim" }, " (optional)") : null]);
       }
     },
-  });
+  );
 
   const moveConsequence = summarizeMovedUse(effectCovers, division);
+  const moveHintEl = moveConsequence
+    ? reuseNode(
+        `${idPrefix}-hint`,
+        () => h("span", { class: "b-hint", role: "status", "aria-live": "polite" }),
+        (el) => {
+          if (el.textContent !== moveConsequence) el.textContent = moveConsequence;
+        },
+      )
+    : null;
 
-  return h(
-    "fieldset",
-    { class: "b-f v-wrap" },
-    h("legend", null, "Covers", epic ? h("span", { class: "b-dim" }, " (optional)") : null),
-    h(
-      "div",
-      { class: `v-box${wrong ? " v-wrong" : ""}` },
-      h("div", { class: "v-find" }, createIcon(doc, "search", "b-dim"), searchInput),
-      h("ul", { class: "v-list", tabindex: "-1" }, items),
-    ),
-    moveConsequence ? h("span", { class: "b-hint", role: "status", "aria-live": "polite" }, moveConsequence) : null,
-    wrong ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Nothing covered") : null,
-  );
+  const wrongEl = wrong
+    ? reuseNode(`${idPrefix}-wrong`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Nothing covered"))
+    : null;
+
+  const fieldsetEl = reuseNode(`${idPrefix}-fieldset`, () => h("fieldset", { class: "b-f v-wrap" }));
+  patchChildren(fieldsetEl, [legendEl, boxEl, moveHintEl, wrongEl]);
+  return fieldsetEl;
 }

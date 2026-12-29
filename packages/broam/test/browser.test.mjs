@@ -294,12 +294,12 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
   assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeDrag + 1);
 
   // Save the dragged share and verify toast + Undo.
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="save-shares-btn"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="save-shares"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(appliedIds.size, 1);
 
   // Undo it back to 40% and wait for the follow-up overview to land before opening the next draft.
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="toast-undo"]').click()`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="toast-undo"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Undone.")');
   await waitFor(
     page,
@@ -323,8 +323,8 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
   // 3. Lost answer on Save: first answer times out, plugin retries with exact same change-id!
   dropFirstSave = true;
   const saveCountBefore = recorded.filter((r) => r.action === "shares.save").length;
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="save-shares-btn"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="save-shares"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
 
   const newSaves = recorded.filter((r) => r.action === "shares.save").slice(saveCountBefore);
   assert.equal(newSaves.length, 2, "must retry once after lost answer");
@@ -433,7 +433,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
     el.focus();
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]") !== null');
   assert.equal(recorded.filter((r) => r.action === "shares.preview").at(-1).payload.changes[0].share, 55.6);
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="cancel-shares-btn"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"cancel-shares-btn\\"]") === null');
@@ -455,9 +455,9 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
     inp.value = "18";
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === false');
   await page.evaluate(`window.__broamTest.getRoot().activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
-  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.focus === "toast-undo"');
+  await waitFor(page, 'window.__broamTest.getRoot().activeElement?.dataset?.action === "toast-undo"');
   await page.evaluate(`window.__broamTest.getRoot().activeElement.click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Undone.")');
   const activeAfterUndo = await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus ?? null');
@@ -472,19 +472,19 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
     inp.value = "19";
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === false');
   const savesBeforeA = recorded.filter((r) => r.action === "shares.save").length;
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="save-shares-btn"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"retry-press-shares\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="save-shares"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"retry-press\\"][data-scope-key=\\"shares\\"]") !== null');
   const firstTwo = recorded.filter((r) => r.action === "shares.save").slice(savesBeforeA);
   assert.equal(firstTwo.length, 2);
   assert.equal(firstTwo[0].payload["change-id"], firstTwo[1].payload["change-id"]);
 
   // Remount page (leaving and returning) -> open press still shown and retries exact same change-id!
   await page.evaluate(`window.__broamTest.remount()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"retry-press-shares\\"]") !== null');
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-shares"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"retry-press\\"][data-scope-key=\\"shares\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="shares"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   const afterRetry = recorded.filter((r) => r.action === "shares.save").slice(savesBeforeA);
   assert.equal(afterRetry.length, 3);
   assert.equal(afterRetry[2].payload["change-id"], firstTwo[0].payload["change-id"]);
@@ -582,8 +582,8 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
 
   // 1. Rule 1 in real Chromium: settings snapshot replacement keeps open press and same change-id.
   holdFails = 2;
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-hold-${ws1}"]').click()`);
-  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]') !== null`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-hold"][data-workspace-id="${ws1}"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${ws1}"]') !== null`);
   const holdCalls1 = recorded.filter((r) => r.action === "workspace.hold");
   assert.equal(holdCalls1.length, 2);
   const firstHoldId = holdCalls1[0].payload["change-id"];
@@ -593,29 +593,29 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
     document.dispatchEvent(new Event("visibilitychange"));
   })()`);
   await new Promise((r) => setTimeout(r, 120));
-  const retryStillThere = await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]') !== null`);
+  const retryStillThere = await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${ws1}"]') !== null`);
   assert.equal(retryStillThere, true, "open press retry must survive settings snapshot replacement in Chromium");
 
   holdFails = 0;
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${ws1}"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   const holdCalls2 = recorded.filter((r) => r.action === "workspace.hold");
   assert.equal(holdCalls2.length, 3);
   assert.equal(holdCalls2[2].payload["change-id"], firstHoldId);
   assert.equal(holdChangeId, firstHoldId);
 
   // 2. Rule 4 in real Chromium: refusal of another action keeps workspace hold Undo, and a second Undo stacks with +1 more.
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-rm-${ws2}"]').click()`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-rm"][data-workspace-id="${ws2}"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Workspace has active threads.")');
-  const firstUndoSurvived = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  const firstUndoSurvived = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(firstUndoSurvived, true, "first Undo survives refusal of a second action");
 
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-billing"]').click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"lends-billing\\"]") !== null');
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="lends-billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"lends\\"][data-budget-id=\\"billing\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="lends"][data-budget-id="billing"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo-more\\"]") !== null');
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]').click()`);
-  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-${holdChangeId}"]') !== null`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action="toast-undo"][data-change-id="${holdChangeId}"]') !== null`);
   const stackOverflow = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth");
   assert.equal(stackOverflow, false, "expanded Undo stack causes no horizontal overflow");
 
@@ -627,14 +627,14 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
     inp.value = "18";
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === false');
   releaseDelayedSave = "hold";
   await page.evaluate(`(() => {
     const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
     inp.focus();
     inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === true');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === true');
   await page.evaluate(`document.getElementById("outside-host-input").focus()`);
   assert.equal(await page.evaluate("document.activeElement?.id"), "outside-host-input");
   assert.equal(typeof releaseDelayedSave, "function");
@@ -651,7 +651,7 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
     inp.value = "17";
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === false');
 
   overviewDown = true;
   await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
@@ -735,7 +735,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
     inp.value = "18";
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]")?.disabled === false');
 
   holdNextOverview = true;
   await page.evaluate(`(() => {
@@ -745,17 +745,17 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   })()`);
 
   // Draft retires and Undo appears immediately while follow-up overview is STILL held!
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   for (let i = 0; i < 80 && !releaseOverview; i += 1) {
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(Boolean(releaseOverview), true, "follow-up overview must still be pending");
-  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") === null'), true, "Save button must already be gone");
-  assert.equal(await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus'), "toast-undo");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector("[data-action=\\"save-shares\\"]") === null'), true, "Save button must already be gone");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.action'), "toast-undo");
 
   // Leave and reopen the page while the follow-up overview is still held -> Undo and figures must survive Kiroshi's guarded disposal!
   await page.evaluate(`window.__broamTest.remount()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   const figuresIntact = await page.evaluate('window.__broamTest.getRoot().textContent.includes("Storefront")');
   assert.equal(figuresIntact, true, "figures must survive leaving during cancelled overview");
   releaseOverview?.();
@@ -789,7 +789,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   });
   await page2.goto(harness2.url);
   await waitFor(page2, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
-  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-hold-${wsId}"]').click()`);
+  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-hold"][data-workspace-id="${wsId}"]').click()`);
   await new Promise((r) => setTimeout(r, 80));
   const wsCallsBeforeLeave = recorded.filter((r) => r.action === "workspace.hold");
   assert.equal(wsCallsBeforeLeave.length, 1);
@@ -798,7 +798,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   // Leave mid-save (Kiroshi guarded disposal cancels call and returns null settings) -> coming back sends NOTHING automatically; Try again sends the exact same change-id once; Dismiss drops without sending.
   await page2.evaluate(`window.__broamTest.remount()`);
   releaseWsSave?.();
-  await waitFor(page2, `window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${wsId}"]') !== null`);
+  await waitFor(page2, `window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]') !== null`);
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(
     recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId).length,
@@ -806,14 +806,14 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
     "returning after leaving mid-save must NOT auto-send without a press in Chromium",
   );
   assert.equal(
-    await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="dismiss-press-ws-hold-${wsId}"]') !== null`),
+    await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="dismiss-press"][data-scope-key="ws-hold-${wsId}"]') !== null`),
     true,
     "Dismiss button is shown next to Try again",
   );
 
   // Pressing Try again sends the exact same change-id once and settles Undo.
-  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${wsId}"]').click()`);
-  await waitFor(page2, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]').click()`);
+  await waitFor(page2, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   const wsCallsAfterRetry = recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId);
   assert.equal(wsCallsAfterRetry.length, 2, "Try again must send the exact same change-id once in Chromium");
 });
@@ -904,7 +904,7 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
 
   // Second explicit press saves with revision 5 and produces Undo.
   await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]").click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 2);
   assert.equal(recorded.filter((r) => r.action === "budget.edit")[1].payload.revision, 5);
 
@@ -928,5 +928,5 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
   // Caller switches to Bob without Kiroshi sign-out signal -> Undo from Alice disappears!
   activeCaller = "caller-bob-chromium-2";
   await page.evaluate(`window.__broamTest.remount()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") === null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") === null');
 });

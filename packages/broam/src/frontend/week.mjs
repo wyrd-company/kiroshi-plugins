@@ -1,6 +1,6 @@
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { isFeatureHidden } from "./constants.mjs";
-import { createButton, createIcon, createProviderMark, renderCopyCommand, renderSection } from "./dom.mjs";
+import { controlIdentityKey, createButton, createIcon, createProviderMark, patchChildren, renderCopyCommand, renderSection, syncButtonContent, syncInputValue } from "./dom.mjs";
 import { formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1 } from "./format.mjs";
 
 function defaultPromotionUntilIso() {
@@ -72,22 +72,25 @@ export function renderWeekBar(ctx, pool, division) {
 }
 
 export function renderPromotion(ctx, pool) {
-  const { doc, h, state, features, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
+  const { doc, h, root, reuseNode, state, features, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   if (isFeatureHidden("promotions", features)) return null;
-  const btn = (opts) => createButton(doc, h, opts);
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
   const promoScope = `promo:${pool.id}`;
   const promoPress = getPress(promoScope);
   const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
   if (!promo) {
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "b-link",
-        disabled: mutationsDisabled(),
-        "data-focus": `promo-btn-${pool.id}`,
-        onclick: () => {
+    return reuseNode(
+      `promo-btn-${pool.id}`,
+      () => {
+        const el = h("button", { type: "button", class: "b-link", "data-focus": `promo-btn-${pool.id}` });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = mutationsDisabled();
+        const label = pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion";
+        if (el.textContent !== label) el.textContent = label;
+        el._onPress = () => {
           state.promoForm = {
             poolId: pool.id,
             factor: String(pool.promotion?.factor ?? 2),
@@ -96,28 +99,32 @@ export function renderPromotion(ctx, pool) {
           };
           setPendingFocus(`promo-factor-${pool.id}`);
           render();
-        },
+        };
       },
-      pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
     );
   }
+
+  const factorNum = Number(promo.factor);
+  const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
+  const promoValid = Number.isFinite(factorNum) && factorNum > 1 && !Number.isNaN(Date.parse(untilIso));
+  const savePayload = promoValid && canSendChange() && !promoPress ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : { disabled: true, pool: pool.id, factor: promo.factor, until: promo.untilDate };
+  const saveKey = controlIdentityKey("promo-save", savePayload);
 
   const savePromo = async (event) => {
     event.preventDefault();
     if (!canSendChange() || hasOpenPress(promoScope)) return;
-    const factor = Number(promo.factor);
-    const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
-    if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
+    const submitPayload = event.submitter?._payload ?? (promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null);
+    if (!submitPayload) {
       promo.error = "Enter a multiplier above 1 and an end date.";
       render();
       return;
     }
     promo.error = null;
-    const label = `${pool.name}: ${factor}× until ${formatDate(untilIso)}`;
+    const label = `${pool.name}: ${submitPayload.promotion.factor}× until ${formatDate(submitPayload.promotion.until)}`;
     await startPress({
       scopeKey: promoScope,
       action: "promotion.save",
-      payload: { pool: pool.id, promotion: { factor, until: untilIso } },
+      payload: submitPayload,
       label,
       summary: label,
       okFocus: () => [`promo-btn-${pool.id}`],
@@ -130,89 +137,130 @@ export function renderPromotion(ctx, pool) {
     });
   };
 
-  return h(
-    "form",
-    {
-      class: "b-promo",
-      onsubmit: (e) => void savePromo(e),
-      onkeydown: (e) => {
-        if (e.key === "Escape") {
-          state.promoForm = null;
-          setPendingFocus(`promo-btn-${pool.id}`);
-          render();
-        }
-      },
-    },
-    h(
-      "div",
-      { class: "b-inline" },
-      h(
+  const factorSelect = reuseNode(
+    `promo-factor-${pool.id}`,
+    () => {
+      const el = h(
         "select",
-        {
-          class: "b-input",
-          "data-focus": `promo-factor-${pool.id}`,
-          "aria-label": `${pool.name}’s limit multiplier`,
-          value: promo.factor,
-          onchange: (e) => {
-            promo.factor = e.currentTarget.value;
-            render();
-          },
-        },
+        { class: "b-input", "data-focus": `promo-factor-${pool.id}`, "aria-label": `${pool.name}’s limit multiplier` },
         h("option", { value: "1.5" }, "1.5× limit"),
         h("option", { value: "2" }, "2× limit"),
         h("option", { value: "3" }, "3× limit"),
-      ),
-      h("span", null, "until"),
-      h("input", {
-        type: "date",
-        class: "b-input",
-        "data-focus": `promo-until-${pool.id}`,
-        "aria-label": "Until date",
-        value: promo.untilDate,
-        oninput: (e) => {
-          promo.untilDate = e.currentTarget.value;
-        },
-      }),
-    ),
-    promo.error ? h("span", { class: "b-error", role: "alert" }, promo.error) : null,
-    h(
-      "div",
-      { class: "b-acts" },
-      h(
-        "button",
-        { type: "submit", class: "b-btn b-primary", disabled: !canSendChange() || Boolean(promoPress) },
-        promoBusy ? createIcon(doc, "loader-circle", "spin") : null,
-        promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
-      ),
-      btn({
-        kind: "b-ghost",
-        text: "Cancel",
-        disabled: promoBusy,
-        onclick: () => {
-          state.promoForm = null;
-          setPendingFocus(`promo-btn-${pool.id}`);
-          render();
-        },
-      }),
-      pool.promotion
-        ? btn({
-            kind: "b-ghost b-danger",
-            text: "Remove",
-            disabled: !canSendChange() || Boolean(promoPress),
-            onclick: () => {
-              if (!canSendChange()) return;
-              state.promoForm = null;
-              void runAction({
-                key: `promo-rm-${pool.id}`,
-                action: "promotion.remove",
-                payload: { pool: pool.id },
-                summary: `${pool.name}: promotion removed`,
-              });
-            },
-          })
-        : null,
-    ),
+      );
+      el.addEventListener("change", (e) => el._onChange?.(e));
+      return el;
+    },
+    (el) => {
+      if (el.value !== promo.factor) el.value = promo.factor;
+      el._onChange = (e) => {
+        promo.factor = e.currentTarget.value;
+        render();
+      };
+    },
   );
+
+  const untilInput = reuseNode(
+    `promo-until-${pool.id}`,
+    () => {
+      const el = h("input", { type: "date", class: "b-input", "data-focus": `promo-until-${pool.id}`, "aria-label": "Until date" });
+      el.addEventListener("input", (e) => el._onInput?.(e));
+      return el;
+    },
+    (el) => {
+      syncInputValue(root, el, promo.untilDate);
+      el._onInput = (e) => {
+        promo.untilDate = e.currentTarget.value;
+        render();
+      };
+    },
+  );
+
+  const inlineRow = reuseNode(`promo-inline:${pool.id}`, () => h("div", { class: "b-inline" }, factorSelect, h("span", null, "until"), untilInput));
+  patchChildren(inlineRow, [factorSelect, inlineRow.children[1], untilInput]);
+
+  const saveBtn = reuseNode(
+    saveKey,
+    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "promo-save" }),
+    (el) => {
+      el.disabled = !canSendChange() || Boolean(promoPress);
+      el._payload = promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null;
+      syncButtonContent(doc, el, {
+        iconName: promoBusy ? "loader-circle" : null,
+        iconCls: promoBusy ? "spin" : "",
+        text: promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
+      });
+    },
+  );
+
+  const cancelBtn = reuseNode(
+    `promo-cancel:${pool.id}`,
+    () => {
+      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = promoBusy;
+      el._onPress = () => {
+        state.promoForm = null;
+        setPendingFocus(`promo-btn-${pool.id}`);
+        render();
+      };
+    },
+  );
+
+  let removeBtn = null;
+  if (pool.promotion) {
+    const rmPayload = { pool: pool.id };
+    const rmKey = controlIdentityKey("promo-remove", rmPayload);
+    removeBtn = reuseNode(
+      rmKey,
+      () => {
+        const el = h("button", { type: "button", class: "b-btn b-ghost b-danger", "data-focus": rmKey, "data-action": "promo-remove" });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = !canSendChange() || Boolean(promoPress);
+        syncButtonContent(doc, el, { text: "Remove" });
+        el._onPress = () => {
+          if (!canSendChange()) return;
+          state.promoForm = null;
+          void runAction({
+            key: `promo-rm-${pool.id}`,
+            action: "promotion.remove",
+            payload: rmPayload,
+            summary: `${pool.name}: promotion removed`,
+          });
+        };
+      },
+    );
+  }
+
+  const acts = reuseNode(`promo-acts:${pool.id}`, () => h("div", { class: "b-acts" }));
+  patchChildren(acts, [saveBtn, cancelBtn, removeBtn]);
+
+  const form = reuseNode(
+    `promo-form:${pool.id}`,
+    () => {
+      const el = h("form", { class: "b-promo" });
+      el.addEventListener("submit", (e) => el._onSubmit?.(e));
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") el._onEscape?.();
+      });
+      return el;
+    },
+    (el) => {
+      el._onSubmit = (e) => void savePromo(e);
+      el._onEscape = () => {
+        state.promoForm = null;
+        setPendingFocus(`promo-btn-${pool.id}`);
+        render();
+      };
+    },
+  );
+  patchChildren(form, [inlineRow, promo.error ? h("span", { class: "b-error", role: "alert" }, promo.error) : null, acts]);
+  return form;
 }
 
 export function renderPoolHead(ctx, pool, division, firstRun) {
@@ -243,12 +291,13 @@ export function renderPoolHead(ctx, pool, division, firstRun) {
   );
 }
 
-export function renderOtherWindows(h, division) {
+export function renderOtherWindows(h, division, reuseNode = null) {
   const windows = division["other-windows"] ?? [];
   if (windows.length === 0) return null;
   return renderSection(h, {
     id: "other-windows",
     title: "Other limits",
+    reuseNode,
     children: h(
       "ul",
       { class: "b-list" },
@@ -265,7 +314,7 @@ export function renderOtherWindows(h, division) {
 }
 
 export function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }) {
-  const { doc, h, state, mutationsDisabled, openAddForm, copyCommand } = ctx;
+  const { doc, h, reuseNode, state, mutationsDisabled, openAddForm, copyCommand } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const division = overview.division;
@@ -313,12 +362,13 @@ export function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProj
     pools.length > 0
       ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(ctx, p, division, true)))
       : null,
-    renderOtherWindows(h, division),
+    renderOtherWindows(h, division, reuseNode),
     joined
       ? [
           renderSection(h, {
             id: "sofar",
             title: "This week so far",
+            reuseNode,
             action: btn({
               kind: "b-primary",
               iconName: "plus",
@@ -351,6 +401,7 @@ export function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProj
       : renderSection(h, {
           id: "join",
           title: "No environment has joined",
+          reuseNode,
           children: h(
             "div",
             { class: "b-join" },

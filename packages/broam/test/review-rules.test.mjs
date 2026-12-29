@@ -159,7 +159,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   t.after(() => env2.cleanup());
   await waitTick(40);
   assert.match(env2.root.textContent, /Name A/, "reopened page must still show open press for Name A");
-  const retryBtn = env2.root.querySelector('[data-focus^="retry-press-"], [data-focus="retry-overview-btn"]');
+  const retryBtn = env2.root.querySelector('[data-action="retry-press"], [data-focus="retry-overview-btn"]');
   assert.ok(retryBtn, "reopened page must offer Try again for the open press");
 
   // Retry succeeds -> must resend Name A's exact payload and ID, and report Name A (never Name B).
@@ -173,7 +173,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   assert.match(env2.root.textContent, /Name A saved/);
 
   // 2. Press Undo -> 2 timeouts -> Undo press stays open with its ID across remount, and retry sends same Undo ID!
-  env2.root.querySelector('[data-focus="toast-undo"]').click();
+  env2.root.querySelector('[data-action="toast-undo"]').click();
   await waitTick(60);
   const undoCalls1 = seen.filter((c) => c.action === "change.undo");
   assert.equal(undoCalls1.length, 2);
@@ -506,7 +506,7 @@ test("Rule F: focus returns to usable control on Escape cancel and Enter save (t
   inp2.focus();
   inp2.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await waitTick(60);
-  assert.equal(env.root.activeElement?.dataset?.focus, "toast-undo", "Enter save must move focus to Undo");
+  assert.equal(env.root.activeElement?.dataset?.action, "toast-undo", "Enter save must move focus to Undo");
 });
 
 test("Rule G: Undo expires exactly at Broam's undo-until (short 120ms deadline disappears on time, 10m deadline is not capped at 60s)", async (t) => {
@@ -527,12 +527,12 @@ test("Rule G: Undo expires exactly at Broam's undo-until (short 120ms deadline d
 
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
-  env.root.querySelector('[data-focus="lends-billing"]').click();
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(40);
-  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "Undo must appear immediately while before undo-until");
+  assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "Undo must appear immediately while before undo-until");
 
   await waitTick(160);
-  assert.equal(Boolean(env.root.querySelector('[data-focus="toast-undo"]')), false, "Undo must disappear at undo-until (120ms), not stay 8 seconds");
+  assert.equal(Boolean(env.root.querySelector('[data-action="toast-undo"]')), false, "Undo must disappear at undo-until (120ms), not stay 8 seconds");
 });
 
 test("Rule H: Covers never guesses before preview and displays Broam's resolved destinations (including environment fallback) and moved usage", async (t) => {
@@ -623,7 +623,7 @@ test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only
   await waitTick(40);
 
   const wsId = overview.workspaces[0].id;
-  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(60);
 
   const holdCalls1 = seen.filter((c) => c.action === "workspace.hold");
@@ -642,10 +642,10 @@ test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only
   await waitTick(20);
 
   // Open press must still be present, pressing the same action must NOT send a new ID, and Try again must resend firstId.
-  const retryBtn = env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`);
+  const retryBtn = env.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`);
   assert.ok(retryBtn, "open press retry must survive settings snapshot replacement");
 
-  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(40);
   assert.equal(seen.filter((c) => c.action === "workspace.hold").length, 2, "must not send a new ID while press is open");
 
@@ -658,15 +658,15 @@ test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only
 
   // Trigger another open press, then verify unauthenticated ends the session and clears it.
   holdFailCount = 2;
-  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(60);
-  assert.ok(env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`));
+  assert.ok(env.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`));
 
   unauth = true;
   env.setVisibility("hidden");
   env.setVisibility("visible");
   await waitTick(40);
-  assert.equal(Boolean(env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "unauthenticated must clear prior session presses");
+  assert.equal(Boolean(env.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`)), false, "unauthenticated must clear prior session presses");
 });
 
 test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable; preview never clears or sets enforcement state", async (t) => {
@@ -729,7 +729,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   openInp.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await waitTick(40);
   assert.equal(shareSaves, 0, "Enter in open share editor must not send shares.save while unreachable");
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, true, "Save button must be disabled while unreachable");
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, true, "Save button must be disabled while unreachable");
 
   // 2. While overview is still unreachable, let a preview finish -> must NOT clear unreachable banner or promote cached holds!
   openInp.value = "19";
@@ -920,34 +920,34 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
   const ws2 = overview.workspaces[1].id;
 
   // 1. Save a workspace hold with 10 minutes to undo it.
-  env.root.querySelector(`[data-focus="ws-hold-${ws1}"]`).click();
+  env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${ws1}"]`).click();
   await waitTick(50);
   assert.ok(holdChangeId);
-  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "first Undo must appear");
+  assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "first Undo must appear");
 
   // 2. Try removing another workspace -> refused! First Undo MUST remain available!
-  env.root.querySelector(`[data-focus="ws-rm-${ws2}"]`).click();
+  env.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${ws2}"]`).click();
   await waitTick(50);
   assert.match(env.root.textContent, /Workspace has active threads\./, "refusal notice must show");
-  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "refusal of another action must NOT remove the first Undo");
+  assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "refusal of another action must NOT remove the first Undo");
 
   // 3. Save a second action (lending) with a short 180ms undo-until -> newest shown, earlier still in reach!
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(15);
-  env.root.querySelector('[data-focus="lends-billing"]').click();
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(50);
   assert.match(env.root.textContent, /Billing:/, "newest Undo must be shown");
   const moreBtn = env.root.querySelector('[data-focus="toast-undo-more"]');
   assert.ok(moreBtn, "earlier still-valid Undo must be reachable via compact toggle");
   moreBtn.click();
   await waitTick(15);
-  const olderUndoBtn = env.root.querySelector(`[data-focus="toast-undo-${holdChangeId}"]`);
+  const olderUndoBtn = env.root.querySelector(`[data-action="toast-undo"][data-change-id="${holdChangeId}"]`);
   assert.ok(olderUndoBtn, "expanding must expose the earlier workspace hold Undo");
 
   // 4. Wait for only the short lending Undo to expire -> workspace hold Undo stays and still works!
   await waitTick(200);
   assert.equal(Boolean(env.root.querySelector('[data-focus="toast-undo-more"]')), false, "toggle disappears once only one Undo remains");
-  const survivingUndo = env.root.querySelector('[data-focus="toast-undo"]');
+  const survivingUndo = env.root.querySelector('[data-action="toast-undo"]');
   assert.ok(survivingUndo, "first Undo with 10m deadline must still be visible after shorter Undo expires");
   survivingUndo.click();
   await waitTick(50);
@@ -1007,9 +1007,9 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
   await waitTick(50);
 
   assert.equal(Boolean(releaseOverview), true, "follow-up overview should still be in flight");
-  assert.equal(Boolean(env1.root.querySelector('[data-focus="save-shares-btn"]')), false, "saved draft and Save button must be retired immediately before overview returns");
-  assert.equal(Boolean(env1.root.querySelector('[data-focus="toast-undo"]')), true, "Undo must appear immediately before overview returns");
-  assert.equal(env1.root.activeElement?.dataset?.focus, "toast-undo", "focus must move to Undo immediately before overview returns");
+  assert.equal(Boolean(env1.root.querySelector('[data-action="save-shares"]')), false, "saved draft and Save button must be retired immediately before overview returns");
+  assert.equal(Boolean(env1.root.querySelector('[data-action="toast-undo"]')), true, "Undo must appear immediately before overview returns");
+  assert.equal(env1.root.activeElement?.dataset?.action, "toast-undo", "focus must move to Undo immediately before overview returns");
 
   releaseOverview();
   releaseOverview = null;
@@ -1050,7 +1050,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
     env2b.cleanup();
   });
   await waitTick(40);
-  assert.equal(Boolean(env2b.root.querySelector('[data-focus="toast-undo"]')), true, "confirmed save Undo must survive leaving the page while follow-up overview is slow");
+  assert.equal(Boolean(env2b.root.querySelector('[data-action="toast-undo"]')), true, "confirmed save Undo must survive leaving the page while follow-up overview is slow");
 
   // Case 3: Follow-up overview returns unauthenticated -> clears old session Undo and never leaks it into next sign-in.
   env2b.signOut();
@@ -1078,7 +1078,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
   releaseOverview = null;
   await waitTick(40);
 
-  assert.equal(Boolean(env3.root.querySelector('[data-focus="toast-undo"]')), false, "unauthenticated follow-up overview must leave no Undo behind");
+  assert.equal(Boolean(env3.root.querySelector('[data-action="toast-undo"]')), false, "unauthenticated follow-up overview must leave no Undo behind");
 
   // Next person signs in -> must see ZERO Undos from prior session.
   env3.cleanup();
@@ -1089,7 +1089,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
     envNext.cleanup();
   });
   await waitTick(40);
-  assert.equal(Boolean(envNext.root.querySelector('[data-focus="toast-undo"]')), false, "new session must never receive old session Undo");
+  assert.equal(Boolean(envNext.root.querySelector('[data-action="toast-undo"]')), false, "new session must never receive old session Undo");
 });
 
 test("Round 3: late read answer (overview or preview) arriving after session end is dropped and never overwrites the next session", async (t) => {
@@ -1385,9 +1385,9 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   const p1 = kiroshi.mountPage();
   await waitTick(40);
   holdOverview = true;
-  p1.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  p1.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(40);
-  assert.equal(Boolean(p1.root.querySelector('[data-focus="toast-undo"]')), true, "Undo registered immediately on confirmed save");
+  assert.equal(Boolean(p1.root.querySelector('[data-action="toast-undo"]')), true, "Undo registered immediately on confirmed save");
   assert.equal(Boolean(releaseOverview), true, "follow-up overview still in flight");
 
   p1.dispose();
@@ -1398,15 +1398,15 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   const p2 = kiroshi.mountPage();
   // Until the first overview after opening confirms the caller, show loading state with no cached figures or Undo.
   assert.doesNotMatch(p2.root.textContent, /Storefront/, "cached figures stay hidden until first overview confirms caller");
-  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), false, "Undo stays hidden until first overview confirms caller");
+  assert.equal(Boolean(p2.root.querySelector('[data-action="toast-undo"]')), false, "Undo stays hidden until first overview confirms caller");
   await waitTick(40);
   assert.match(p2.root.textContent, /Storefront/, "figures render once overview confirms the same caller");
-  assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), true, "10-minute Undo reappears once overview confirms the same caller");
+  assert.equal(Boolean(p2.root.querySelector('[data-action="toast-undo"]')), true, "10-minute Undo reappears once overview confirms the same caller");
 
   // 2. Leaving DURING an unanswered save -> nothing auto-sends on page OR thread-field mount; Try again sends the exact same record once!
   const holdCallsBefore = seen.filter((c) => c.action === "workspace.hold").length;
   holdSave = true;
-  p2.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  p2.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(30);
   assert.equal(Boolean(releaseSave), true, "workspace.hold should be in flight");
   const sentId = seen.filter((c) => c.action === "workspace.hold").at(-1).payload["change-id"];
@@ -1426,8 +1426,8 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
     "mounting thread field and page with an open press must send ZERO automatic mutations",
   );
   assert.match(p3.root.textContent, /Outcome unknown: build-box: measured only\./, "page shows what the open press was");
-  const retryBtn = p3.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`);
-  const dismissBtn = p3.root.querySelector(`[data-focus="dismiss-press-ws-hold-${wsId}"]`);
+  const retryBtn = p3.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`);
+  const dismissBtn = p3.root.querySelector(`[data-action="dismiss-press"][data-scope-key="ws-hold-${wsId}"]`);
   assert.ok(retryBtn && dismissBtn, "open press shows both Try again and Dismiss");
 
   // Pressing Try again sends that exact same record once and settles it.
@@ -1441,7 +1441,7 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
 
   // 3. Another person signs in after an unmounted sign-out -> mounting their thread field and page sends ZERO mutations; Dismiss drops the record without sending any mutation and reads overview again!
   holdSave = true;
-  p3.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  p3.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(30);
   const holdCallsBeforeOther = seen.filter((c) => c.action === "workspace.hold").length;
 
@@ -1464,12 +1464,12 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
 
   // Dismiss gives the record up without sending any mutation and reads overview again.
   const overviewsBeforeDismiss = seen.filter((c) => c.action === "overview").length;
-  const dismissOther = pOther.root.querySelector(`[data-focus="dismiss-press-ws-hold-${wsId}"]`);
+  const dismissOther = pOther.root.querySelector(`[data-action="dismiss-press"][data-scope-key="ws-hold-${wsId}"]`);
   assert.ok(dismissOther, "Dismiss is available to drop the open press explicitly");
   dismissOther.click();
   await waitTick(50);
   assert.equal(seen.filter((c) => c.action === "workspace.hold").length, holdCallsBeforeOther, "Dismiss must send ZERO mutations");
-  assert.equal(Boolean(pOther.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "Dismiss removes the open press");
+  assert.equal(Boolean(pOther.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`)), false, "Dismiss removes the open press");
   assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeDismiss, "Dismiss reads overview again");
   fieldOther.dispose();
 
@@ -1479,7 +1479,7 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   holdOverview = true;
   const pNext = kiroshi.mountPage();
   assert.doesNotMatch(pNext.root.textContent, /Storefront/, "real sign-out must clear previous person's cached figures");
-  assert.equal(Boolean(pNext.root.querySelector('[data-focus="toast-undo"]')), false, "real sign-out must clear previous person's Undos");
+  assert.equal(Boolean(pNext.root.querySelector('[data-action="toast-undo"]')), false, "real sign-out must clear previous person's Undos");
   pNext.dispose();
   releaseOverview?.();
   releaseOverview = null;
@@ -1595,7 +1595,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   inp.value = "18";
   inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false);
 
   serverOverview.division.revision = 5;
   serverOverview.division.budgets.find((b) => b.id === "storefront").share = 52;
@@ -1603,7 +1603,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   await waitTick(40);
 
   // Pressing Save MUST send revision 4 (from the preview), NOT revision 5 (from the newer background overview)!
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(80);
   const shareSaves1 = seen.filter((c) => c.action === "shares.save");
   assert.equal(shareSaves1.length, 1, "page must NOT auto-resend shares.save after division-changed refusal");
@@ -1612,10 +1612,10 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   // Refusal sentence appears right in .d-says where Save was pressed, draft is re-previewed on rev 5, and Save waits for a press.
   const saysText = env.root.querySelector(".d-says")?.textContent ?? "";
   assert.match(saysText, /The division of the week changed since you saw it\./);
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "Save re-enables once draft is previewed on rev 5");
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false, "Save re-enables once draft is previewed on rev 5");
 
   // Pressing Save again sends revision 5 with a new change-id and succeeds.
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(60);
   const shareSaves2 = seen.filter((c) => c.action === "shares.save");
   assert.equal(shareSaves2.length, 2);
@@ -1665,7 +1665,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
 
   // 3. Lending toggle sends current revision and shows refusal sentence inline in detail when stale.
   serverOverview.division.revision = 9;
-  env.root.querySelector('[data-focus="lends-storefront"]').click();
+  env.root.querySelector('[data-action="lends"][data-budget-id="storefront"]').click();
   await waitTick(60);
   const lendsCalls = seen.filter((c) => c.action === "lending.save");
   assert.equal(lendsCalls.length, 1);
@@ -1729,7 +1729,7 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
   await waitTick(180);
 
   // First press times out twice (both attempts use rev 4 and same change-id); server already advanced to rev 6 via another person.
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(80);
   serverOverview.division.revision = 6;
   const firstTwo = seen.filter((c) => c.action === "shares.save");
@@ -1739,7 +1739,7 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
   assert.equal(firstTwo[0].payload["change-id"], firstTwo[1].payload["change-id"]);
 
   // Pressing Try again resends exact same change-id and original revision 4, getting the first answer rather than a refusal!
-  const retryBtn = env.root.querySelector('[data-focus="retry-press-shares"]');
+  const retryBtn = env.root.querySelector('[data-action="retry-press"][data-scope-key="shares"]');
   assert.ok(retryBtn);
   retryBtn.click();
   await waitTick(60);
@@ -1747,7 +1747,7 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
   assert.equal(allSaves.length, 3);
   assert.equal(allSaves[2].payload.revision, 4);
   assert.equal(allSaves[2].payload["change-id"], firstTwo[0].payload["change-id"]);
-  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "lost-answer retry settled with original Undo");
+  assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "lost-answer retry settled with original Undo");
 
   // Undo between preview and save: preview at rev 6, then undo raises server rev to 7 -> save at rev 6 is refused and draft rebases onto rev 7.
   env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
@@ -1757,13 +1757,13 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
   inp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
   serverOverview.division.revision = 7; // another person undid a prior change
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(80);
   const afterUndo = seen.filter((c) => c.action === "shares.save");
   assert.equal(afterUndo.length, 4, "must not auto-resend after undo-induced refusal");
   assert.equal(afterUndo[3].payload.revision, 6);
   assert.match(env.root.querySelector(".d-says")?.textContent ?? "", /The division of the week changed since you saw it\./);
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "draft rebased on rev 7 waits for press");
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false, "draft rebased on rev 7 waits for press");
 });
 
 test("Caller switch: opaque caller key change drops prior person's open press, Undo, drafts, and figures without any Kiroshi sign-out signal", async (t) => {
@@ -1798,14 +1798,14 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
 
   envAna.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
-  envAna.root.querySelector('[data-focus="lends-billing"]').click();
+  envAna.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(40);
-  assert.ok(envAna.root.querySelector('[data-focus="toast-undo"]'), "Alice has an active Undo");
+  assert.ok(envAna.root.querySelector('[data-action="toast-undo"]'), "Alice has an active Undo");
 
   const wsId = anaOverview.workspaces[0].id;
-  envAna.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  envAna.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(60);
-  assert.ok(envAna.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`), "Alice has an open unanswered press");
+  assert.ok(envAna.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`), "Alice has an open unanswered press");
 
   // 2. Alice closes the page. Kiroshi emits NO sign-out signal (`onSettingsChange(null)` never fires!).
   envAna.cleanup();
@@ -1817,8 +1817,8 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
   await waitTick(60);
 
   // Alice's open press, Alice's Undo, and Alice's cached figures are all gone, and Bob's own overview is displayed!
-  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "Alice's open press must be dropped on caller change");
-  assert.equal(Boolean(envBob.root.querySelector('[data-focus="toast-undo"]')), false, "Alice's Undo must be dropped on caller change");
+  assert.equal(Boolean(envBob.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`)), false, "Alice's open press must be dropped on caller change");
+  assert.equal(Boolean(envBob.root.querySelector('[data-action="toast-undo"]')), false, "Alice's Undo must be dropped on caller change");
   assert.match(envBob.root.textContent, /Bob Workspace Budget/, "Bob's overview must render cleanly after caller switch");
   assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "overview").length, 0, "no mutation sent for Bob on mount");
 });
@@ -1912,13 +1912,13 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   await waitTick(40);
   envAna.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
-  envAna.root.querySelector('[data-focus="lends-billing"]').click();
+  envAna.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(40);
-  envAna.root.querySelector(`[data-focus="ws-hold-${WS}"]`).click();
+  envAna.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS}"]`).click();
   await waitTick(60);
   const holdSent = seen.filter((c) => c.action === "workspace.hold");
   assert.equal(holdSent[0].payload.revision, 4, "workspace.hold must send division revision");
-  assert.ok(envAna.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`));
+  assert.ok(envAna.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${WS}"]`));
   envAna.cleanup();
 
   // 2. Reproduction (Ruling 5): Bob opens the page with the first overview held open -> NO cached figures, NO Try again, NO Undo!
@@ -1929,21 +1929,21 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   await waitTick(30);
   assert.equal(Boolean(releaseOverview), true, "first overview should still be held open");
   assert.doesNotMatch(envBob.root.textContent, /Storefront/, "must show no cached figures before caller is verified");
-  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`)), false, "must show no Try again before caller is verified");
-  assert.equal(Boolean(envBob.root.querySelector('[data-focus="toast-undo"]')), false, "must show no Undo before caller is verified");
+  assert.equal(Boolean(envBob.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${WS}"]`)), false, "must show no Try again before caller is verified");
+  assert.equal(Boolean(envBob.root.querySelector('[data-action="toast-undo"]')), false, "must show no Undo before caller is verified");
 
   // Release Bob's overview -> Alice's state is dropped and Bob's page renders cleanly.
   releaseOverview();
   releaseOverview = null;
   await waitTick(50);
   assert.match(envBob.root.textContent, /Bob Storefront/);
-  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${WS}"]`)), false);
+  assert.equal(Boolean(envBob.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${WS}"]`)), false);
 
   // 3. Reproduction (Ruling 6): hold a press in Bob's session, switch caller to Alice via overview refresh, then reject Bob's old press with unauthenticated -> Alice's page stays enabled!
   envBob.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
   holdNextPress = true;
-  envBob.root.querySelector('[data-focus="lends-billing"]').click();
+  envBob.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(30);
   assert.equal(Boolean(rejectHeldPress), true, "old press must be in flight");
 
@@ -1978,7 +1978,7 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves from Billing · 3% of Claude, Unassigned · 2% of Claude/);
 
   // 5. Environment Remove sends revision and displays refusal inline where pressed.
-  envBob.root.querySelector(`[data-focus="ws-rm-${WS}"]`).click();
+  envBob.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS}"]`).click();
   await waitTick(50);
   const rmCall = seen.find((c) => c.action === "workspace.remove");
   assert.equal(rmCall?.payload.revision, 4, "workspace.remove must send division revision");
@@ -2240,8 +2240,8 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeShare, "newer shares.preview revision must reload overview first");
   assert.ok(seen.filter((c) => c.action === "shares.preview").length >= previewsBeforeShare + 2, "shares.preview must re-run after reloading overview");
   assert.match(env.root.textContent, /Docs team/, "overview synced so newly added budget is visible");
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false);
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(60);
   const shareSave = seen.filter((c) => c.action === "shares.save").at(-1);
   assert.equal(shareSave.payload.revision, revWithNewBudget);
@@ -2266,8 +2266,8 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   sfInp2.value = "48";
   sfInp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(260);
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "draft recovers cleanly after Billing disappears");
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false, "draft recovers cleanly after Billing disappears");
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(60);
   const shareSave2 = seen.filter((c) => c.action === "shares.save").at(-1);
   assert.equal(shareSave2.payload.revision, revAfterBudgetRemoved);
@@ -2496,12 +2496,12 @@ test("Changes are detected by comparing against starting values: reverted name, 
   billInp.value = "20";
   billInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  assert.ok(env.root.querySelector('[data-focus="save-shares-btn"]'), "Save offered when share differs");
+  assert.ok(env.root.querySelector('[data-action="save-shares"]'), "Save offered when share differs");
 
   billInp.value = "15";
   billInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  assert.equal(Boolean(env.root.querySelector('[data-focus="save-shares-btn"]')), false, "reverting share back to starting value removes Save");
+  assert.equal(Boolean(env.root.querySelector('[data-action="save-shares"]')), false, "reverting share back to starting value removes Save");
   billInp.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await waitTick(40);
   assert.equal(seen.filter((c) => c.action === "shares.save").length, 0, "Enter on reverted share must send nothing");
@@ -2526,11 +2526,11 @@ test("Changes are detected by comparing against starting values: reverted name, 
 
   serverOverview.division.budgets.find((b) => b.id === "billing").share = 18;
   serverOverview.division.revision = 7;
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(100);
   // Refused on rev 6, rebased on rev 7 -> click Save again and verify only Storefront is sent!
-  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false);
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(60);
   const shareSave = seen.filter((c) => c.action === "shares.save").at(-1);
   assert.equal(shareSave.payload.revision, 7);
@@ -2627,7 +2627,7 @@ test("Every revision-sending press names the revision drawn at that place when a
   sfInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
   await advanceAndRefreshOverview(6);
-  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  env.root.querySelector('[data-action="save-shares"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "shares.save").at(-1).payload.revision, 4, "share draft Save names form revision (4), not overview (6)");
 
@@ -2635,7 +2635,7 @@ test("Every revision-sending press names the revision drawn at that place when a
   await advanceAndRefreshOverview(8);
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
-  env.root.querySelector('[data-focus="lends-billing"]').click();
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "lending.save").at(-1).payload.revision, 6, "lending switch names drawn division revision (6), not overview (8)");
   env.root.querySelector('[data-focus="cancel-shares-btn"]').click();
@@ -2710,19 +2710,19 @@ test("Every revision-sending press names the revision drawn at that place when a
   serverOverview.division.revision = 18;
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(10);
-  env.root.querySelector('[data-focus="lends-billing"]').click();
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "lending.save").at(-1).payload.revision, 16, "lending switch outside form names drawn overview revision (16)");
 
   // 7. Environment Hold/Measure only (workspace.hold): drawn overview is now rev 18, server advances to rev 20 -> sends rev 18.
   serverOverview.division.revision = 20;
-  env.root.querySelector(`[data-focus="ws-hold-${WS}"]`).click();
+  env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS}"]`).click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "workspace.hold").at(-1).payload.revision, 18, "workspace.hold names drawn overview revision (18)");
 
   // 8. Environment Remove (workspace.remove): drawn overview is now rev 20, server advances to rev 22 -> sends rev 20.
   serverOverview.division.revision = 22;
-  env.root.querySelector(`[data-focus="ws-rm-${WS}"]`).click();
+  env.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS}"]`).click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "workspace.remove").at(-1).payload.revision, 20, "workspace.remove names drawn overview revision (20)");
 });
@@ -2962,7 +2962,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
       triggerRebuild: async ({ env }) => {
         env.setVisibility("visible");
         await waitTick(40);
-        const save = env.root.querySelector('[data-focus="save-shares-btn"]');
+        const save = env.root.querySelector('[data-action="save-shares"]');
         if (save && !save.disabled) {
           save.click();
           await waitTick(100);
@@ -2974,9 +2974,9 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
       },
       readDisplay: ({ env }) => env.root.querySelector('[data-focus="bar-share-budget:billing-input"]').value,
       readConflict: ({ env }) => env.root.querySelector(".d-says")?.textContent ?? "",
-      canSave: ({ env }) => Boolean(env.root.querySelector('[data-focus="save-shares-btn"]') && !env.root.querySelector('[data-focus="save-shares-btn"]').disabled),
+      canSave: ({ env }) => Boolean(env.root.querySelector('[data-action="save-shares"]') && !env.root.querySelector('[data-action="save-shares"]').disabled),
       saveAndReadSaved: async ({ env, seen }) => {
-        env.root.querySelector('[data-focus="save-shares-btn"]').click();
+        env.root.querySelector('[data-action="save-shares"]').click();
         await waitTick(60);
         return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
       },
@@ -3056,7 +3056,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
       triggerRebuild: async ({ env }) => {
         env.setVisibility("visible");
         await waitTick(40);
-        const save = env.root.querySelector('[data-focus="save-shares-btn"]');
+        const save = env.root.querySelector('[data-action="save-shares"]');
         if (save && !save.disabled) {
           save.click();
           await waitTick(100);
@@ -3068,9 +3068,9 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
       },
       readDisplay: ({ env }) => env.root.querySelector('[data-focus="bar-share-reserve-input"]').value,
       readConflict: ({ env }) => env.root.querySelector(".d-says")?.textContent ?? "",
-      canSave: ({ env }) => Boolean(env.root.querySelector('[data-focus="save-shares-btn"]') && !env.root.querySelector('[data-focus="save-shares-btn"]').disabled),
+      canSave: ({ env }) => Boolean(env.root.querySelector('[data-action="save-shares"]') && !env.root.querySelector('[data-action="save-shares"]').disabled),
       saveAndReadSaved: async ({ env, seen }) => {
-        env.root.querySelector('[data-focus="save-shares-btn"]').click();
+        env.root.querySelector('[data-action="save-shares"]').click();
         await waitTick(60);
         return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
       },

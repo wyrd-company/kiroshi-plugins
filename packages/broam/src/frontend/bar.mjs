@@ -1,7 +1,7 @@
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
 import { pct, poolNameById, targetKey } from "./format.mjs";
-import { createProviderMark } from "./dom.mjs";
+import { createProviderMark, patchChildren, syncInputValue } from "./dom.mjs";
 
 export function readShareInfo(division, target, poolId) {
   if (target.kind === "reserve") {
@@ -37,47 +37,68 @@ export function readShareInfo(division, target, poolId) {
 }
 
 /** A share number that turns into a numeric input when `typing` is true. */
-export function renderShareControl({ h, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
+export function renderShareControl({ h, root, reuseNode, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
   if (!typing) {
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "d-num",
-        disabled,
-        "data-focus": focusId,
-        "aria-label": `${label ?? `${name}’s share`}: ${pct(value)}. Change`,
-        onclick: (event) => {
+    return reuseNode(
+      focusId,
+      () => {
+        const btn = h("button", { type: "button", class: "d-num", "data-focus": focusId });
+        btn.addEventListener("click", (event) => {
           event.stopPropagation();
-          onType();
-        },
+          btn._onType?.();
+        });
+        return btn;
       },
-      pct(value),
+      (btn) => {
+        btn.disabled = Boolean(disabled);
+        const aria = `${label ?? `${name}’s share`}: ${pct(value)}. Change`;
+        if (btn.getAttribute("aria-label") !== aria) btn.setAttribute("aria-label", aria);
+        const valText = pct(value);
+        if (btn.textContent !== valText) btn.textContent = valText;
+        btn._onType = onType;
+      },
     );
   }
-  const input = h("input", {
-    type: "text",
-    inputmode: "decimal",
-    autocomplete: "off",
-    "data-focus": `${focusId}-input`,
-    "aria-label": label ?? `${name}’s share, in percent`,
-    value: text ?? String(value),
-    "aria-invalid": bad ? "true" : null,
-    onclick: (event) => event.stopPropagation(),
-    oninput: (event) => onText(event.currentTarget.value),
-    onkeydown: (event) => {
-      if (event.isComposing) return;
-      if (event.key === "Enter") {
-        event.preventDefault();
-        onSave();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }
+  const inputKey = `${focusId}-input`;
+  const input = reuseNode(
+    inputKey,
+    () => {
+      const inp = h("input", {
+        type: "text",
+        inputmode: "decimal",
+        autocomplete: "off",
+        "data-focus": inputKey,
+      });
+      inp.value = String(text ?? value);
+      inp.addEventListener("click", (event) => event.stopPropagation());
+      inp.addEventListener("input", (event) => inp._onText?.(event.currentTarget.value));
+      inp.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          inp._onSave?.();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          inp._onCancel?.();
+        }
+      });
+      return inp;
     },
-  });
-  return h("span", { class: "b-field d-field" }, input, h("span", null, "%"));
+    (inp) => {
+      const aria = label ?? `${name}’s share, in percent`;
+      if (inp.getAttribute("aria-label") !== aria) inp.setAttribute("aria-label", aria);
+      if (bad) inp.setAttribute("aria-invalid", "true");
+      else inp.removeAttribute("aria-invalid");
+      syncInputValue(root, inp, text ?? String(value));
+      inp._onText = onText;
+      inp._onSave = onSave;
+      inp._onCancel = onCancel;
+    },
+  );
+  const wrap = reuseNode(`share-field:${focusId}`, () => h("span", { class: "b-field d-field" }, input, h("span", null, "%")));
+  patchChildren(wrap, [input, wrap.lastChild]);
+  return wrap;
 }
 
 /** Thin visual division strip shown inside AddBudget on narrow screens. */
@@ -104,7 +125,9 @@ export function renderStrip({ h, division, freshBudgetId }) {
 /** Interactive week division bar with draggable/keyboard edges and inline typing. */
 export function renderBar({
   h,
+  root,
   shell,
+  reuseNode,
   signal,
   division,
   poolId,
@@ -125,7 +148,7 @@ export function renderBar({
   onCancel,
 }) {
   const poolName = poolId ? poolNameById(division, poolId) : null;
-  let barEl = null;
+  const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
   const displayedShare = (target) => {
     const info = readShareInfo(division, target, poolId);
@@ -285,64 +308,96 @@ export function renderBar({
     };
 
     const keyStep = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 5, PageDown: -5 };
-    return h("button", {
-      type: "button",
-      class: `d-edge${back ? " d-back" : ""}`,
-      role: "slider",
-      disabled,
-      "data-focus": `edge-${key}`,
-      "aria-orientation": vertical ? "vertical" : "horizontal",
-      "aria-label": `${name}’s share${poolName ? ` of ${poolName}` : ""}`,
-      "aria-valuemin": String(min),
-      "aria-valuemax": String(max),
-      "aria-valuenow": String(now),
-      "aria-valuetext": pct(now),
-      onpointerdown: onPointerDown,
-      onkeydown: (event) => {
-        if (disabled) return;
-        let next = null;
-        if (event.key in keyStep) next = clamp(now + keyStep[event.key]);
-        else if (event.key === "Home") next = min;
-        else if (event.key === "End") next = max;
-        if (next !== null) {
-          event.preventDefault();
-          if (next !== now) onDragCommit(target, next, poolId);
-        }
+    const edgeKey = `edge-${key}`;
+    return reuseNode(
+      edgeKey,
+      () => {
+        const el = h("button", { type: "button", role: "slider", "data-focus": edgeKey });
+        el.addEventListener("pointerdown", (ev) => el._onPointerDown?.(ev));
+        el.addEventListener("keydown", (ev) => el._onKeyDown?.(ev));
+        return el;
       },
-    });
+      (el) => {
+        el.className = `d-edge${back ? " d-back" : ""}`;
+        el.disabled = Boolean(disabled);
+        el.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+        el.setAttribute("aria-label", `${name}’s share${poolName ? ` of ${poolName}` : ""}`);
+        el.setAttribute("aria-valuemin", String(min));
+        el.setAttribute("aria-valuemax", String(max));
+        el.setAttribute("aria-valuenow", String(now));
+        el.setAttribute("aria-valuetext", pct(now));
+        el._onPointerDown = onPointerDown;
+        el._onKeyDown = (event) => {
+          if (disabled) return;
+          let next = null;
+          if (event.key in keyStep) next = clamp(now + keyStep[event.key]);
+          else if (event.key === "Home") next = min;
+          else if (event.key === "End") next = max;
+          if (next !== null) {
+            event.preventDefault();
+            if (next !== now) onDragCommit(target, next, poolId);
+          }
+        };
+      },
+    );
   };
 
-  const makeLeaf = ({ target, name, value, cls = "", editable = true, differs = false, used }) => {
-    const key = target ? targetKey(target) : name;
+  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, used }) => {
+    const key = target ? targetKey(target) : leafKey ?? name;
     const isTyping = Boolean(target && typing?.at === "bar" && typing.key === key);
     const tiny = isTyping ? "" : value < 3 ? " d-none" : value < 6 ? " d-tiny" : "";
     const fillPct = poolId && used !== undefined && value > 0 ? Math.min(100, (100 * used) / value) : null;
 
-    return h(
-      "div",
-      { class: `d-leaf ${cls}${tiny}${poolId && editable && differs ? " d-own" : ""}`.trim() },
-      fillPct !== null ? h("i", { class: "d-fill", style: `${vertical ? "block" : "inline"}-size:${fillPct}%` }) : null,
-      h(
-        "span",
-        { class: "d-text" },
-        h("span", { class: "d-name", title: name }, name),
-        editable && target
-          ? renderShareControl({
-              h,
-              focusId: `bar-share-${key}`,
-              name,
-              value,
-              text: texts[key],
-              typing: isTyping,
-              disabled,
-              bad: badKeys.includes(key),
-              onType: () => onType(target, "bar", poolId),
-              onText: (t) => onText(target, t, poolId),
-              onSave,
-              onCancel,
-            })
-          : h("span", { class: "d-num d-still" }, pct(value)),
-      ),
+    const controlNode =
+      editable && target
+        ? renderShareControl({
+            h,
+            root,
+            reuseNode,
+            focusId: `bar-share-${key}`,
+            name,
+            value,
+            text: texts[key],
+            typing: isTyping,
+            disabled,
+            bad: badKeys.includes(key),
+            onType: () => onType(target, "bar", poolId),
+            onText: (t) => onText(target, t, poolId),
+            onSave,
+            onCancel,
+          })
+        : reuseNode(
+            `bar-still:${key}`,
+            () => h("span", { class: "d-num d-still" }),
+            (el) => {
+              const t = pct(value);
+              if (el.textContent !== t) el.textContent = t;
+            },
+          );
+
+    return reuseNode(
+      `bar-leaf:${key}`,
+      () => {
+        const fillEl = h("i", { class: "d-fill" });
+        const nameEl = h("span", { class: "d-name" });
+        const textWrap = h("span", { class: "d-text" }, nameEl);
+        const leaf = h("div", null, textWrap);
+        leaf._els = { fillEl, nameEl, textWrap };
+        return leaf;
+      },
+      (leaf) => {
+        leaf.className = `d-leaf ${cls}${tiny}${poolId && editable && differs ? " d-own" : ""}`.trim();
+        const { fillEl, nameEl, textWrap } = leaf._els;
+        if (nameEl.textContent !== name) nameEl.textContent = name;
+        if (nameEl.getAttribute("title") !== name) nameEl.setAttribute("title", name);
+        patchChildren(textWrap, [nameEl, controlNode]);
+        if (fillPct !== null) {
+          fillEl.setAttribute("style", `${vertical ? "block" : "inline"}-size:${fillPct}%`);
+          patchChildren(leaf, [fillEl, textWrap]);
+        } else {
+          patchChildren(leaf, [textWrap]);
+        }
+      },
     );
   };
 
@@ -362,76 +417,93 @@ export function renderBar({
         const eTarget = { kind: "budget", budget: e.id };
         const eInfo = displayedShare(eTarget);
         const eFresh = e.id === freshBudgetId;
-        return h(
-          "div",
-          { class: `d-part${eFresh ? " d-new" : ""}`, style: grow(eInfo.share) },
+        const ePart = reuseNode(
+          `bar-part:${e.id}`,
+          () => h("div", { class: "d-part" }),
+          (el) => {
+            el.className = `d-part${eFresh ? " d-new" : ""}`;
+            el.setAttribute("style", grow(eInfo.share));
+          },
+        );
+        patchChildren(ePart, [
           makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, used: eInfo.used }),
           !disabled && !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
-        );
+        ]);
+        return ePart;
       });
       const restVal = ownShareOf(b);
-      innerNodes.push(
-        h(
-          "div",
-          { class: "d-part", style: grow(restVal) },
-          makeLeaf({ target: null, name: "Everything else", value: restVal, editable: false, used: bInfo.ownUsed }),
-        ),
+      const restPart = reuseNode(
+        `bar-part:${b.id}:rest`,
+        () => h("div", { class: "d-part" }),
+        (el) => el.setAttribute("style", grow(restVal)),
       );
-      parts.push(
-        h(
-          "div",
-          { class: `d-part d-has${isFresh ? " d-new" : ""}`, style: grow(bInfo.share) },
-          makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
-          h("div", { class: "d-inner" }, innerNodes),
-          canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
-        ),
+      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, used: bInfo.ownUsed })]);
+      innerNodes.push(restPart);
+
+      const innerWrap = reuseNode(`bar-inner:${b.id}`, () => h("div", { class: "d-inner" }));
+      patchChildren(innerWrap, innerNodes);
+
+      const bPart = reuseNode(
+        `bar-part:${b.id}`,
+        () => h("div", { class: "d-part d-has" }),
+        (el) => {
+          el.className = `d-part d-has${isFresh ? " d-new" : ""}`;
+          el.setAttribute("style", grow(bInfo.share));
+        },
       );
+      patchChildren(bPart, [
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
+        innerWrap,
+        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+      ]);
+      parts.push(bPart);
     } else {
-      parts.push(
-        h(
-          "div",
-          { class: `d-part${isFresh ? " d-new" : ""}`, style: grow(bInfo.share) },
-          makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, used: bInfo.used }),
-          canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
-        ),
+      const bPart = reuseNode(
+        `bar-part:${b.id}`,
+        () => h("div", { class: "d-part" }),
+        (el) => {
+          el.className = `d-part${isFresh ? " d-new" : ""}`;
+          el.setAttribute("style", grow(bInfo.share));
+        },
       );
+      patchChildren(bPart, [
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, used: bInfo.used }),
+        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+      ]);
+      parts.push(bPart);
     }
   }
 
-  parts.push(
-    h(
-      "div",
-      { class: "d-part", style: grow(unassignedShare) },
-      makeLeaf({ target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, used: unassignedInfo.used }),
-    ),
+  const unPart = reuseNode(
+    "bar-part:unassigned",
+    () => h("div", { class: "d-part" }),
+    (el) => el.setAttribute("style", grow(unassignedShare)),
   );
+  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, used: unassignedInfo.used })]);
+  parts.push(unPart);
 
   const reserveTarget = { kind: "reserve" };
   const reserveInfo = displayedShare(reserveTarget);
   const canDragReserve = !disabled && (topBudgets.length > 0 || reserveInfo.share > 0);
-  parts.push(
-    h(
-      "div",
-      { class: "d-part", style: grow(reserveInfo.share) },
-      canDragReserve ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
-      makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
-    ),
+  const resPart = reuseNode(
+    "bar-part:reserve",
+    () => h("div", { class: "d-part" }),
+    (el) => el.setAttribute("style", grow(reserveInfo.share)),
   );
+  patchChildren(resPart, [
+    canDragReserve ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
+    makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
+  ]);
+  parts.push(resPart);
 
-  barEl = h(
-    "div",
-    {
-      class: `d-bar${vertical ? " d-tall" : ""}${unassignedShare < 3 ? " d-shut" : ""}`,
-      role: "group",
-      "aria-label": poolName ? `${poolName}’s week, divided` : "The week, divided",
-    },
-    parts,
-  );
+  barEl.className = `d-bar${vertical ? " d-tall" : ""}${unassignedShare < 3 ? " d-shut" : ""}`;
+  barEl.setAttribute("aria-label", poolName ? `${poolName}’s week, divided` : "The week, divided");
+  patchChildren(barEl, parts);
   return barEl;
 }
 
 /** Provider switcher tabs over the division bar. */
-export function renderProviderTabs({ doc, h, division, selectedPoolId, onSelect }) {
+export function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId, onSelect }) {
   const pools = division.pools ?? [];
   const countsByProvider = new Map();
   for (const pool of pools) countsByProvider.set(pool.provider, (countsByProvider.get(pool.provider) ?? 0) + 1);
@@ -441,36 +513,47 @@ export function renderProviderTabs({ doc, h, division, selectedPoolId, onSelect 
     return division.budgets.some((b) => b.pools.some((bp) => bp.pool === poolId && bp.differs));
   };
 
-  const buttons = [
-    h(
-      "button",
-      {
-        type: "button",
-        "data-focus": "pool-tab-all",
-        "aria-pressed": String(selectedPoolId === null),
-        onclick: () => onSelect(null),
+  const allTab = reuseNode(
+    "pool-tab-all",
+    () => {
+      const btn = h("button", { type: "button", "data-focus": "pool-tab-all" }, "Every provider");
+      btn.addEventListener("click", () => btn._onSelect?.());
+      return btn;
+    },
+    (btn) => {
+      btn.setAttribute("aria-pressed", String(selectedPoolId === null));
+      btn._onSelect = () => onSelect(null);
+    },
+  );
+
+  const poolTabs = pools.map((pool) => {
+    const differs = hasDiffers(pool.id);
+    const multi = (countsByProvider.get(pool.provider) ?? 0) > 1;
+    const label = `${pool.name} only${differs ? ", differs" : ""}`;
+    return reuseNode(
+      `pool-tab-${pool.id}`,
+      () => {
+        const mark = createProviderMark(doc, pool.provider, 15);
+        const nameSpan = h("span");
+        const dotEl = h("i", { class: "d-dot", "aria-hidden": "true" });
+        const btn = h("button", { type: "button", "data-focus": `pool-tab-${pool.id}` }, mark);
+        btn._els = { mark, nameSpan, dotEl };
+        btn.addEventListener("click", () => btn._onSelect?.());
+        return btn;
       },
-      "Every provider",
-    ),
-    ...pools.map((pool) => {
-      const differs = hasDiffers(pool.id);
-      const multi = (countsByProvider.get(pool.provider) ?? 0) > 1;
-      const label = `${pool.name} only${differs ? ", differs" : ""}`;
-      return h(
-        "button",
-        {
-          type: "button",
-          "data-focus": `pool-tab-${pool.id}`,
-          "aria-pressed": String(selectedPoolId === pool.id),
-          title: label,
-          "aria-label": label,
-          onclick: () => onSelect(pool.id),
-        },
-        createProviderMark(doc, pool.provider, 15),
-        multi ? h("span", null, pool.name) : null,
-        differs ? h("i", { class: "d-dot", "aria-hidden": "true" }) : null,
-      );
-    }),
-  ];
-  return h("div", { class: "d-where", role: "group", "aria-label": "Divide" }, buttons);
+      (btn) => {
+        btn.setAttribute("aria-pressed", String(selectedPoolId === pool.id));
+        if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
+        if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
+        btn._onSelect = () => onSelect(pool.id);
+        const { mark, nameSpan, dotEl } = btn._els;
+        if (multi && nameSpan.textContent !== pool.name) nameSpan.textContent = pool.name;
+        patchChildren(btn, [mark, multi ? nameSpan : null, differs ? dotEl : null]);
+      },
+    );
+  });
+
+  const wrap = reuseNode("bar-provider-tabs", () => h("div", { class: "d-where", role: "group", "aria-label": "Divide" }));
+  patchChildren(wrap, [allTab, ...poolTabs]);
+  return wrap;
 }

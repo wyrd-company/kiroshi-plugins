@@ -1,7 +1,7 @@
 // Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
 import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
-import { createButton, createIcon, createProviderMark } from "./dom.mjs";
+import { controlIdentityKey, createButton, createIcon, createProviderMark, patchChildren, safeActiveElement, syncButtonContent, syncInputValue } from "./dom.mjs";
 import { MAX_REVISION_SYNC } from "./forms.mjs";
 import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
@@ -202,7 +202,14 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     scheduleCapPreview(true);
   }
 
-  async function submitCapChange() {
+  function buildCapSavePayload(cap = state.capEdit) {
+    if (!cap) return null;
+    const built = buildCapChanges(cap);
+    if (!built.ok) return null;
+    return { revision: revisionForPress(cap), changes: built.changes };
+  }
+
+  async function submitCapChange(expectedPayload = null) {
     const cap = state.capEdit;
     if (!canSaveCap(cap)) return;
     const built = buildCapChanges(cap);
@@ -220,7 +227,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     await startPress({
       scopeKey,
       action: "shares.save",
-      payload: { revision: revisionForPress(cap), changes },
+      payload: expectedPayload ?? { revision: revisionForPress(cap), changes },
       label,
       summary: label,
       onRefused: (refused) => {
@@ -248,11 +255,11 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     clearCapTimer();
   }
 
-  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
+  return { openCapEdit, closeCapEdit, resolvedCapWorkType, buildCapSavePayload, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
 }
 
 export function renderLimits(ctx, division) {
-  const { doc, h, state, getPress, getEnforcementMode, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
+  const { doc, h, root, reuseNode, state, getPress, getEnforcementMode, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, buildCapSavePayload, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, revisionForPress } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
@@ -263,24 +270,31 @@ export function renderLimits(ctx, division) {
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
   const heldByType = (slug) => (mode === "not-applied" ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
 
-  const makeCapInput = (label, focusId) =>
-    h(
-      "span",
-      { class: "b-field d-field" },
-      h("input", {
-        type: "text",
-        inputmode: "decimal",
-        autocomplete: "off",
-        "data-focus": focusId,
-        "aria-label": label,
-        value: capEdit.text,
-        "aria-invalid": capEdit.parseError || capEdit.refusal ? "true" : null,
-        oninput: (e) => {
+  const makeCapInput = (label, focusId) => {
+    const inp = reuseNode(
+      focusId,
+      () => {
+        const el = h("input", {
+          type: "text",
+          inputmode: "decimal",
+          autocomplete: "off",
+          "data-focus": focusId,
+        });
+        el.addEventListener("input", (e) => el._onInput?.(e));
+        el.addEventListener("keydown", (e) => el._onKeyDown?.(e));
+        return el;
+      },
+      (el) => {
+        if (el.getAttribute("aria-label") !== label) el.setAttribute("aria-label", label);
+        syncInputValue(root, el, capEdit.text);
+        if (capEdit.parseError || capEdit.refusal) el.setAttribute("aria-invalid", "true");
+        else el.removeAttribute("aria-invalid");
+        el._onInput = (e) => {
           capEdit.clear = false;
           capEdit.text = e.currentTarget.value;
           scheduleCapPreview(false);
-        },
-        onkeydown: (e) => {
+        };
+        el._onKeyDown = (e) => {
           if (e.isComposing) return;
           if (e.key === "Enter") {
             e.preventDefault();
@@ -289,10 +303,13 @@ export function renderLimits(ctx, division) {
             e.preventDefault();
             closeCapEdit();
           }
-        },
-      }),
-      h("span", null, "%"),
+        };
+      },
     );
+    const wrap = reuseNode(`cap-field:${focusId}`, () => h("span", { class: "b-field d-field" }, inp, h("span", null, "%")));
+    patchChildren(wrap, [inp, wrap.lastChild]);
+    return wrap;
+  };
 
   const renderCapSays = (existingCap) => {
     if (!capEdit) return null;
@@ -342,6 +359,21 @@ export function renderLimits(ctx, division) {
 
     const capPool = existingCap && capEdit.poolId ? existingCap.pools.find((p) => p.pool === capEdit.poolId) : null;
     const limit = capEdit.refusal?.limit;
+    const capCanSend = canSaveCap(capEdit);
+    const capPayload = buildCapSavePayload(capEdit);
+    const capKeyPayload =
+      capCanSend && capPayload
+        ? capPayload
+        : {
+            disabled: true,
+            revision: revisionForPress(capEdit),
+            workType: workType ?? "",
+            poolId: capEdit.poolId,
+            text: capEdit.text,
+            clear: Boolean(capEdit.clear),
+          };
+    const capSaveKey = controlIdentityKey("cap-save", capKeyPayload);
+
     const primary = limit
       ? btn({
           kind: "b-primary",
@@ -353,45 +385,82 @@ export function renderLimits(ctx, division) {
           },
         })
       : capEdit.previewError
-        ? btn({
-            kind: "b-primary",
-            focusId: "retry-cap-preview-btn",
-            iconName: "refresh-cw",
-            text: "Retry preview",
-            disabled: Boolean(capPress) || capEdit.previewing,
-            onclick: () => scheduleCapPreview(true),
-          })
-        : btn({
-            kind: "b-primary",
-            text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
-            disabled: !canSaveCap(capEdit),
-            onclick: () => void submitCapChange(),
-          });
+        ? reuseNode(
+            "retry-cap-preview-btn",
+            () => {
+              const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "retry-cap-preview-btn" });
+              el.addEventListener("click", () => el._onPress?.());
+              return el;
+            },
+            (el) => {
+              el.disabled = Boolean(capPress) || capEdit.previewing;
+              el._onPress = () => scheduleCapPreview(true);
+              syncButtonContent(doc, el, { iconName: "refresh-cw", text: "Retry preview" });
+            },
+          )
+        : reuseNode(
+            capSaveKey,
+            () => {
+              const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": capSaveKey, "data-action": "cap-save" });
+              el.addEventListener("click", () => el._onPress?.());
+              return el;
+            },
+            (el) => {
+              el.disabled = !capCanSend;
+              el._onPress = () => void submitCapChange(capPayload);
+              syncButtonContent(doc, el, {
+                iconName: capBusy ? "loader-circle" : null,
+                iconCls: capBusy ? "spin" : "",
+                text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+              });
+            },
+          );
 
-    return h(
-      "div",
-      { class: "d-says" },
-      h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
-      h(
-        "div",
-        { class: "b-acts" },
-        primary,
-        capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear }) : null,
-        btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
-        existingCap && !capEdit.poolId && !capEdit.clear
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear })
-          : null,
-      ),
+    const saysKey = existingCap ? existingCap["work-type"] : "new";
+    const linesEl = reuseNode(`cap-says-lines:${saysKey}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" }));
+    patchChildren(linesEl, lines);
+
+    const cancelBtn = reuseNode(
+      `cap-cancel:${saysKey}`,
+      () => {
+        const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
+      },
+      (el) => {
+        el.disabled = capBusy;
+        el._onPress = closeCapEdit;
+      },
     );
+
+    const actsEl = reuseNode(`cap-says-acts:${saysKey}`, () => h("div", { class: "b-acts" }));
+    patchChildren(actsEl, [
+      primary,
+      capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear }) : null,
+      cancelBtn,
+      existingCap && !capEdit.poolId && !capEdit.clear
+        ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear })
+        : null,
+    ]);
+
+    const saysEl = reuseNode(`cap-says:${saysKey}`, () => h("div", { class: "d-says" }));
+    patchChildren(saysEl, [linesEl, actsEl]);
+    return saysEl;
   };
 
-  const addButton = btn({
-    iconName: "plus",
-    text: "Add limit",
-    focusId: "add-limit-btn",
-    disabled: mutationsDisabled(),
-    onclick: () => openCapEdit({ workType: null }),
-  });
+  const addButton = reuseNode(
+    "add-limit-btn",
+    () => {
+      const el = h("button", { type: "button", class: "b-btn", "data-focus": "add-limit-btn" });
+      el.addEventListener("click", () => el._onPress?.());
+      return el;
+    },
+    (el) => {
+      el.disabled = mutationsDisabled();
+      syncButtonContent(doc, el, { iconName: "plus", text: "Add limit" });
+      el._onPress = () => openCapEdit({ workType: null });
+    },
+  );
 
   const newLimitForm = (() => {
     if (!capEdit || capEdit.workType !== null) return null;
@@ -399,45 +468,63 @@ export function renderLimits(ctx, division) {
     const seen = (overview["work-types"] ?? []).map((w) => w["work-type"]).filter((s) => !capped.has(s));
     const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((s) => !capped.has(s));
     const options = [...new Set([...seen, ...defaults])];
-    return h(
-      "div",
-      { class: "b-place b-new-limit" },
-      h(
-        "div",
-        { class: "b-inline" },
-        h(
-          "select",
-          {
-            class: "b-input",
-            "data-focus": "cap-type-select",
-            "aria-label": "Type of work",
-            value: capEdit.selectedType,
-            onchange: (e) => {
-              capEdit.selectedType = e.currentTarget.value;
-              scheduleCapPreview(true);
+
+    const typeSel = reuseNode(
+      "cap-type-select",
+      () => {
+        const el = h("select", { class: "b-input", "data-focus": "cap-type-select", "aria-label": "Type of work" });
+        el.addEventListener("change", (e) => el._onChange?.(e));
+        return el;
+      },
+      (el) => {
+        const sig = JSON.stringify(options);
+        if (el._sig !== sig) {
+          el._sig = sig;
+          el.replaceChildren(...options.map((slug) => h("option", { value: slug }, workTypeLabel(slug))), h("option", { value: "__custom__" }, "Other…"));
+        }
+        if (safeActiveElement(root) !== el && el.value !== capEdit.selectedType) el.value = capEdit.selectedType;
+        el._onChange = (e) => {
+          capEdit.selectedType = e.currentTarget.value;
+          scheduleCapPreview(true);
+        };
+      },
+    );
+
+    const customInput =
+      capEdit.selectedType === "__custom__"
+        ? reuseNode(
+            "cap-custom-type",
+            () => {
+              const el = h("input", {
+                type: "text",
+                class: "b-input",
+                "data-focus": "cap-custom-type",
+                "aria-label": "Type of work name",
+                placeholder: "e.g. testing",
+              });
+              el.addEventListener("input", (e) => el._onInput?.(e));
+              return el;
             },
-          },
-          options.map((slug) => h("option", { value: slug }, workTypeLabel(slug))),
-          h("option", { value: "__custom__" }, "Other…"),
-        ),
-        capEdit.selectedType === "__custom__"
-          ? h("input", {
-              type: "text",
-              class: "b-input",
-              "data-focus": "cap-custom-type",
-              "aria-label": "Type of work name",
-              placeholder: "e.g. testing",
-              value: capEdit.customType,
-              oninput: (e) => {
+            (el) => {
+              syncInputValue(root, el, capEdit.customType);
+              el._onInput = (e) => {
                 capEdit.customType = e.currentTarget.value;
                 scheduleCapPreview(false);
-              },
-            })
-          : null,
-        makeCapInput(`Limit for ${workTypeLabel(resolvedCapWorkType(capEdit)) || "type of work"}, in percent`, "cap-input-new"),
-      ),
-      renderCapSays(null),
-    );
+              };
+            },
+          )
+        : null;
+
+    const inlineRow = reuseNode("cap-new-inline", () => h("div", { class: "b-inline" }));
+    patchChildren(inlineRow, [
+      typeSel,
+      customInput,
+      makeCapInput(`Limit for ${workTypeLabel(resolvedCapWorkType(capEdit)) || "type of work"}, in percent`, "cap-input-new"),
+    ]);
+
+    const box = reuseNode("cap-new-form", () => h("div", { class: "b-place b-new-limit" }));
+    patchChildren(box, [inlineRow, renderCapSays(null)]);
+    return box;
   })();
 
   const capShareControl = (cap) => {
@@ -445,17 +532,22 @@ export function renderLimits(ctx, division) {
     if (capEdit?.workType === cap["work-type"] && capEdit.poolId === null) {
       return makeCapInput(`Limit for ${label}, in percent`, `cap-input-${cap["work-type"]}-all`);
     }
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "d-num",
-        disabled: mutationsDisabled(),
-        "data-focus": `cap-share-${cap["work-type"]}`,
-        "aria-label": `Limit for ${label}: ${pct(cap.share)}. Change`,
-        onclick: () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) }),
+    const shareKey = `cap-share-${cap["work-type"]}`;
+    return reuseNode(
+      shareKey,
+      () => {
+        const el = h("button", { type: "button", class: "d-num", "data-focus": shareKey });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
       },
-      pct(cap.share),
+      (el) => {
+        el.disabled = mutationsDisabled();
+        const aria = `Limit for ${label}: ${pct(cap.share)}. Change`;
+        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+        const text = pct(cap.share);
+        if (el.textContent !== text) el.textContent = text;
+        el._onPress = () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) });
+      },
     );
   };
 
@@ -471,84 +563,141 @@ export function renderLimits(ctx, division) {
       : null;
     const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
     if (typingHere) {
-      return h("div", { class: "b-cell b-still" }, makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag);
+      const cellEl = reuseNode(`cap-cell-typing:${cap["work-type"]}:${pool.id}`, () => h("div", { class: "b-cell b-still" }));
+      patchChildren(cellEl, [makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag]);
+      return cellEl;
     }
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "b-cell",
-        disabled: mutationsDisabled(),
-        "data-focus": `cap-cell-${cap["work-type"]}-${pool.id}`,
-        "aria-label": `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`,
-        onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
+    const cellKey = `cap-cell-${cap["work-type"]}-${pool.id}`;
+    return reuseNode(
+      cellKey,
+      () => {
+        const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
+        el.addEventListener("click", () => el._onPress?.());
+        return el;
       },
-      h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
-      mini,
-      status,
-      differsTag,
-      createIcon(doc, "pencil", "b-pen"),
+      (el) => {
+        el.disabled = mutationsDisabled();
+        const aria = `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`;
+        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+        el._onPress = () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) });
+        patchChildren(el, [
+          h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
+          mini,
+          status,
+          differsTag,
+          createIcon(doc, "pencil", "b-pen"),
+        ]);
+      },
     );
   };
 
   if (state.narrow) {
-    return h(
-      "section",
-      { class: "b-section", id: "limits", "aria-labelledby": "limits-t" },
-      h("header", null, h("h2", { id: "limits-t" }, "Limits by type of work"), addButton),
-      newLimitForm,
-      caps.length > 0
-        ? h(
-            "ul",
-            { class: "c-rows" },
-            caps.map((cap) => {
-              const count = heldByType(cap["work-type"]);
-              return h(
-                "li",
-                { class: "c-row" },
-                h(
-                  "div",
-                  { class: "c-top" },
-                  h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])),
-                  count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-                  h("span", { class: "b-end" }, capShareControl(cap)),
-                ),
-                capEdit?.workType === cap["work-type"] && capEdit.poolId === null ? renderCapSays(cap) : null,
-                h(
-                  "div",
-                  { class: "c-uses" },
-                  pools.map((pool) => [
-                    h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14), capCell(cap, pool)),
-                    capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id ? renderCapSays(cap) : null,
-                  ]),
-                ),
-              );
-            }),
-          )
-        : newLimitForm
-          ? null
-          : h("p", { class: "b-empty" }, "None"),
-    );
+    const head = reuseNode("section-head:limits", () => h("h2", { id: "limits-t", tabindex: "-1", "data-focus": "section-limits-head" }, "Limits by type of work"));
+    const header = reuseNode("section-header:limits", () => h("header"));
+    patchChildren(header, [head, addButton]);
+
+    let bodyNode = null;
+    if (caps.length > 0) {
+      const list = reuseNode("limits-narrow-list", () => h("ul", { class: "c-rows" }));
+      const items = caps.map((cap) => {
+        const wt = cap["work-type"];
+        const count = heldByType(wt);
+        const endSpan = reuseNode(`cap-c-end:${wt}`, () => h("span", { class: "b-end" }));
+        patchChildren(endSpan, [capShareControl(cap)]);
+        const topDiv = reuseNode(`cap-c-top:${wt}`, () => h("div", { class: "c-top" }));
+        patchChildren(topDiv, [
+          h("span", { class: "b-plain" }, workTypeLabel(wt)),
+          count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
+          endSpan,
+        ]);
+        const usesDiv = reuseNode(`cap-c-uses:${wt}`, () => h("div", { class: "c-uses" }));
+        const useChildren = [];
+        for (const pool of pools) {
+          const useRow = reuseNode(`cap-c-use:${wt}:${pool.id}`, () => h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14)));
+          patchChildren(useRow, [useRow.firstChild, capCell(cap, pool)]);
+          useChildren.push(useRow);
+          if (capEdit?.workType === wt && capEdit.poolId === pool.id) useChildren.push(renderCapSays(cap));
+        }
+        patchChildren(usesDiv, useChildren);
+        const li = reuseNode(`cap-narrow-row:${wt}`, () => h("li", { class: "c-row" }));
+        patchChildren(li, [topDiv, capEdit?.workType === wt && capEdit.poolId === null ? renderCapSays(cap) : null, usesDiv]);
+        return li;
+      });
+      patchChildren(list, items);
+      bodyNode = list;
+    } else if (!newLimitForm) {
+      bodyNode = reuseNode("limits-narrow-empty", () => h("p", { class: "b-empty" }, "None"));
+    }
+
+    const section = reuseNode("limits-section-narrow", () => h("section", { class: "b-section", id: "limits", "aria-labelledby": "limits-t" }));
+    patchChildren(section, [header, newLimitForm, bodyNode]);
+    return section;
   }
 
-  return h(
-    "tbody",
-    { id: "limits" },
-    h("tr", { class: "b-divider" }, h("th", { colspan: String(cols), scope: "colgroup" }, h("span", null, "Limits by type of work"), addButton)),
-    newLimitForm ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, newLimitForm)) : null,
-    caps.map((cap) => {
-      const count = heldByType(cap["work-type"]);
-      return [
-        h(
-          "tr",
-          null,
-          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: countCls }, `${count} held`) : null),
-          h("td", { class: "b-share-cell" }, capShareControl(cap)),
-          pools.map((pool) => h("td", null, capCell(cap, pool))),
-        ),
-        capEdit?.workType === cap["work-type"] ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, renderCapSays(cap))) : null,
-      ];
-    }),
-    caps.length === 0 && !newLimitForm ? h("tr", null, h("td", { colspan: String(cols), class: "b-empty" }, "None")) : null,
+  const headSpan = reuseNode("section-head:limits-desktop", () => h("span", { tabindex: "-1", "data-focus": "section-limits-head" }, "Limits by type of work"));
+  const divTh = reuseNode(
+    "limits-divider-th",
+    () => h("th", { scope: "colgroup" }),
+    (el) => el.setAttribute("colspan", String(cols)),
   );
+  patchChildren(divTh, [headSpan, addButton]);
+  const divTr = reuseNode("limits-divider-tr", () => h("tr", { class: "b-divider" }));
+  patchChildren(divTr, [divTh]);
+
+  const rows = [divTr];
+  if (newLimitForm) {
+    const newTd = reuseNode(
+      "limits-new-td",
+      () => h("td"),
+      (el) => el.setAttribute("colspan", String(cols)),
+    );
+    patchChildren(newTd, [newLimitForm]);
+    const newTr = reuseNode("limits-new-tr", () => h("tr", { class: "b-under" }));
+    patchChildren(newTr, [newTd]);
+    rows.push(newTr);
+  }
+
+  for (const cap of caps) {
+    const wt = cap["work-type"];
+    const count = heldByType(wt);
+    const rowTh = reuseNode(`cap-th:${wt}`, () => h("th", { scope: "row" }));
+    patchChildren(rowTh, [h("span", { class: "b-plain" }, workTypeLabel(wt)), count > 0 ? h("span", { class: countCls }, `${count} held`) : null]);
+    const shareTd = reuseNode(`cap-share-td:${wt}`, () => h("td", { class: "b-share-cell" }));
+    patchChildren(shareTd, [capShareControl(cap)]);
+    const poolTds = pools.map((pool) => {
+      const td = reuseNode(`cap-pool-td:${wt}:${pool.id}`, () => h("td"));
+      patchChildren(td, [capCell(cap, pool)]);
+      return td;
+    });
+    const tr = reuseNode(`cap-row:${wt}`, () => h("tr"));
+    patchChildren(tr, [rowTh, shareTd, ...poolTds]);
+    rows.push(tr);
+
+    if (capEdit?.workType === wt) {
+      const underTd = reuseNode(
+        `cap-under-td:${wt}`,
+        () => h("td"),
+        (el) => el.setAttribute("colspan", String(cols)),
+      );
+      patchChildren(underTd, [renderCapSays(cap)]);
+      const underTr = reuseNode(`cap-under-tr:${wt}`, () => h("tr", { class: "b-under" }));
+      patchChildren(underTr, [underTd]);
+      rows.push(underTr);
+    }
+  }
+
+  if (caps.length === 0 && !newLimitForm) {
+    const emptyTd = reuseNode(
+      "limits-empty-td",
+      () => h("td", { class: "b-empty" }, "None"),
+      (el) => el.setAttribute("colspan", String(cols)),
+    );
+    const emptyTr = reuseNode("limits-empty-tr", () => h("tr"));
+    patchChildren(emptyTr, [emptyTd]);
+    rows.push(emptyTr);
+  }
+
+  const tbody = reuseNode("limits-tbody-desktop", () => h("tbody", { id: "limits" }));
+  patchChildren(tbody, rows);
+  return tbody;
 }

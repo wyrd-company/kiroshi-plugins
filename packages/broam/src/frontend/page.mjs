@@ -4,7 +4,7 @@
 import { broamStore, callBroam } from "./api.mjs";
 import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mjs";
 import { renderProjectRow, renderRows } from "./budgets.mjs";
-import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
+import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, syncButtonContent } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
 import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
@@ -25,6 +25,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
+  const nodeCache = createNodeCache(shell);
 
   const unsubSettings = broamStore.subscribeHost(host, signal);
 
@@ -436,6 +437,13 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   }
 
+  function buildShareSavePayload(draft = state.draft) {
+    if (!draft) return null;
+    const { changes, parseErrors } = buildShareChanges(draft);
+    if (changes.length === 0 || parseErrors.size > 0) return null;
+    return { revision: revisionForPress(draft), changes };
+  }
+
   function canSaveDraft(draft = state.draft) {
     if (!canSendChange() || !draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
     if (draft.rowsRevision === null || draft.effect.division.revision !== draft.rowsRevision) return false;
@@ -577,7 +585,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (focusStillHere) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
         if (answer.addedUndo) {
-          setAsyncFocus("toast-undo", ...extraTargets, lastActionReturnFocus, "add-budget-btn");
+          const undoKey = controlIdentityKey("toast-undo", { undo: answer.changeId });
+          setAsyncFocus(undoKey, ...extraTargets, lastActionReturnFocus, "add-budget-btn");
         } else {
           setAsyncFocus(...extraTargets, lastActionReturnFocus, "add-budget-btn");
         }
@@ -721,7 +730,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     void loadOverview({ silent: true });
   }
 
-  async function saveDraft() {
+  async function saveDraft(expectedPayload = null) {
     const draft = state.draft;
     if (!canSaveDraft(draft)) return;
 
@@ -737,7 +746,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     await startPress({
       scopeKey: "shares",
       action: "shares.save",
-      payload: { revision: revisionForPress(draft), changes },
+      payload: expectedPayload ?? { revision: revisionForPress(draft), changes },
       label,
       summary: label,
       onOk: () => {
@@ -811,6 +820,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     doc,
     win,
     root,
+    reuseNode: nodeCache.reuseNode,
     shell,
     h,
     host,
@@ -836,12 +846,16 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     toggleUndoMore: (force) => {
       const next = typeof force === "boolean" ? force : !state.undoExpanded;
       state.undoExpanded = next;
-      if (!next) setPendingFocus("toast-undo-more", "toast-undo");
+      if (!next) {
+        const newestUndo = getUndos()[0];
+        setPendingFocus("toast-undo-more", newestUndo ? controlIdentityKey("toast-undo", { undo: newestUndo.changeId }) : null);
+      }
       render();
     },
     copyCommand,
     setDraftEntry,
     startTypingShare,
+    buildShareSavePayload,
     canSaveDraft,
     retryDraftPreview: () => scheduleDraftPreview(true),
     previewShareResets,
@@ -889,14 +903,19 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (firstRun) {
         children.push(renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }));
       } else {
-        const addBtn = createButton(doc, h, {
-          kind: "b-primary b-end",
-          iconName: "plus",
-          text: "Add budget",
-          focusId: "add-budget-btn",
-          disabled: mutationsDisabled() || state.addForm?.key === "new",
-          onclick: () => forms.openAddForm({ key: "new", first: false }),
-        });
+        const addBtn = nodeCache.reuseNode(
+          "add-budget-btn",
+          () => {
+            const el = h("button", { type: "button", class: "b-btn b-primary b-end", "data-focus": "add-budget-btn" });
+            el.addEventListener("click", () => el._onPress?.());
+            return el;
+          },
+          (el) => {
+            el.disabled = mutationsDisabled() || state.addForm?.key === "new";
+            syncButtonContent(doc, el, { iconName: "plus", text: "Add budget" });
+            el._onPress = () => forms.openAddForm({ key: "new", first: false });
+          },
+        );
 
         children.push(
           renderDivided(ctx, {
@@ -913,59 +932,83 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         const timeLabel = formatLongTime(overview.at);
 
         if (state.narrow) {
-          children.push(
+          const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
+          patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision }));
+          const narrowPools =
             pools.length > 0
-              ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(ctx, p, displayDivision, false)))
-              : null,
+              ? nodeCache.reuseNode(
+                  "page-narrow-pools",
+                  () => h("div", { class: "b-pools" }),
+                  (el) => {
+                    el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
+                    patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
+                  },
+                )
+              : null;
+          children.push(
+            narrowPools,
             renderSection(h, {
               id: "budgets-list",
               title: "Budgets",
+              reuseNode: nodeCache.reuseNode,
               action: h("span", { class: "b-dim" }, timeLabel),
-              children: h("ul", { class: "c-rows" }, renderRows(ctx, { baseDivision, displayDivision })),
+              children: narrowRows,
             }),
             renderLimits(ctx, displayDivision),
           );
         } else {
-          children.push(
-            h(
-              "table",
-              { class: "b-table" },
-              h("colgroup", null, h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), pools.map(() => h("col"))),
-              h(
-                "thead",
-                null,
-                h(
-                  "tr",
-                  null,
-                  h("td", { class: "b-corner" }, h("span", null, timeLabel)),
-                  h("th", { scope: "col", class: "b-share-head" }, "Share"),
-                  pools.map((p) => h("th", { scope: "col" }, renderPoolHead(ctx, p, displayDivision, false))),
-                ),
-              ),
-              h("tbody", null, renderRows(ctx, { baseDivision, displayDivision })),
-              renderLimits(ctx, displayDivision),
-            ),
+          const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
+          const colSig = String(pools.length);
+          if (colgroup._sig !== colSig) {
+            colgroup._sig = colSig;
+            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...pools.map(() => h("col"))]);
+          }
+          const cornerSpan = nodeCache.reuseNode(
+            "section-head:budgets-desktop",
+            () => h("span", { tabindex: "-1", "data-focus": "section-budgets-head" }),
+            (el) => {
+              if (el.textContent !== timeLabel) el.textContent = timeLabel;
+            },
           );
+          const cornerTd = nodeCache.reuseNode("page-corner-td", () => h("td", { class: "b-corner" }));
+          patchChildren(cornerTd, [cornerSpan]);
+          const shareHeadTh = nodeCache.reuseNode("page-share-head", () => h("th", { scope: "col", class: "b-share-head" }, "Share"));
+          const poolHeadThs = pools.map((p) => {
+            const th = nodeCache.reuseNode(`page-pool-head:${p.id}`, () => h("th", { scope: "col" }));
+            patchChildren(th, [renderPoolHead(ctx, p, displayDivision, false)]);
+            return th;
+          });
+          const headTr = nodeCache.reuseNode("page-head-tr", () => h("tr"));
+          patchChildren(headTr, [cornerTd, shareHeadTh, ...poolHeadThs]);
+          const thead = nodeCache.reuseNode("page-thead", () => h("thead"));
+          patchChildren(thead, [headTr]);
+
+          const tbody = nodeCache.reuseNode("page-tbody", () => h("tbody"));
+          patchChildren(tbody, renderRows(ctx, { baseDivision, displayDivision }));
+
+          const table = nodeCache.reuseNode("page-table", () => h("table", { class: "b-table" }));
+          patchChildren(table, [colgroup, thead, tbody, renderLimits(ctx, displayDivision)]);
+          children.push(table);
         }
 
-        children.push(renderOtherWindows(h, displayDivision));
+        children.push(renderOtherWindows(h, displayDivision, nodeCache.reuseNode));
         const leftCol = [renderHeldNow(ctx), renderReady(ctx)].filter(Boolean);
         const rightCol = [renderResets(ctx), renderOverrides(ctx), renderPeople(ctx), renderEnvironments(ctx, false), renderModels(ctx)].filter(Boolean);
-        children.push(
-          h(
-            "div",
-            { class: "b-more" },
-            leftCol.length > 0 ? h("div", null, leftCol) : null,
-            rightCol.length > 0 ? h("div", null, rightCol) : null,
-          ),
-        );
+        const leftDiv = leftCol.length > 0 ? nodeCache.reuseNode("page-more-left", () => h("div")) : null;
+        if (leftDiv) patchChildren(leftDiv, leftCol);
+        const rightDiv = rightCol.length > 0 ? nodeCache.reuseNode("page-more-right", () => h("div")) : null;
+        if (rightDiv) patchChildren(rightDiv, rightCol);
+        const moreDiv = nodeCache.reuseNode("page-more", () => h("div", { class: "b-more" }));
+        patchChildren(moreDiv, [leftDiv, rightDiv]);
+        children.push(moreDiv);
       }
     }
 
     const toastsNode = renderToasts(ctx);
     if (toastsNode) children.push(toastsNode);
 
-    shell.replaceChildren(...children.flat().filter(Boolean));
+    patchChildren(shell, children);
+    nodeCache.prune();
     const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
     if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
       // If an in-flight press's originating control disabled/vanished during the saving render,
@@ -1009,6 +1052,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "session") {
+      nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
       forms.dispose();

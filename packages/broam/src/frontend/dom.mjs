@@ -127,13 +127,129 @@ export function createButton(doc, h, { kind = "", iconName = null, text, disable
   );
 }
 
-export function renderSection(h, { id, title, action = null, children }) {
-  return h(
-    "section",
-    { class: "b-section", id, "aria-labelledby": `${id}-t` },
-    h("header", null, h("h2", { id: `${id}-t` }, title), action),
-    children,
+export function canonicalIdentityValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalIdentityValue);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) out[key] = canonicalIdentityValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Single control-identity builder shared by the Budget page and thread details:
+ * derives a control's key from everything its press does (its exact outgoing Broam payload
+ * and any pools it spends on) so nothing can be omitted for one control.
+ */
+export function controlIdentityKey(prefix, payload, poolIds = []) {
+  const pools = [...new Set((poolIds ?? []).filter(Boolean))].sort();
+  return `${prefix}:${JSON.stringify(canonicalIdentityValue({ payload, pools }))}`;
+}
+
+export function retryPressIdentityKey(prefix, press) {
+  return controlIdentityKey(prefix, { action: press.action, payload: press.payload, "change-id": press.id });
+}
+
+export function dismissPressIdentityKey(prefix, press) {
+  return controlIdentityKey(prefix, { scopeKey: press.scopeKey, "change-id": press.id });
+}
+
+export function patchChildren(parent, nextNodes) {
+  const next = nextNodes.flat(Infinity).filter(Boolean);
+  const nextSet = new Set(next);
+  for (const child of [...parent.childNodes]) {
+    if (!nextSet.has(child)) parent.removeChild(child);
+  }
+  let cursor = parent.firstChild;
+  for (const node of next) {
+    if (node === cursor) {
+      cursor = cursor.nextSibling;
+    } else {
+      parent.insertBefore(node, cursor);
+    }
+  }
+}
+
+export function createNodeCache(shell) {
+  const map = new Map();
+  return {
+    get(key) {
+      return map.get(key);
+    },
+    reuseNode(key, createFn, updateFn) {
+      let node = map.get(key);
+      if (!node) {
+        node = createFn();
+        map.set(key, node);
+      }
+      updateFn?.(node);
+      return node;
+    },
+    prune() {
+      for (const [key, node] of map) {
+        if (!shell.contains(node)) map.delete(key);
+      }
+    },
+    clear() {
+      map.clear();
+    },
+  };
+}
+
+export function syncInputValue(root, input, value) {
+  const next = String(value ?? "");
+  if (input.value === next) {
+    input._syncedValue = next;
+    return;
+  }
+  if (safeActiveElement(root) === input && input._syncedValue === next) {
+    return;
+  }
+  input.value = next;
+  input._syncedValue = next;
+}
+
+/** Updates a reused button's icon and text node in place without detaching inner children during a click. */
+export function syncButtonContent(doc, btn, { iconName = null, iconCls = "", text = "" } = {}) {
+  const iconSig = iconName ? `${iconName}:${iconCls}` : "";
+  if (btn._iconSig !== iconSig) {
+    btn._iconSig = iconSig;
+    if (btn._iconEl && btn._iconEl.parentNode === btn) btn.removeChild(btn._iconEl);
+    btn._iconEl = iconName ? createIcon(doc, iconName, iconCls) : null;
+    if (btn._iconEl) btn.insertBefore(btn._iconEl, btn.firstChild);
+  }
+  if (!btn._textNode || btn._textNode.parentNode !== btn) {
+    btn._textNode = doc.createTextNode(text);
+    btn.append(btn._textNode);
+  } else if (btn._textNode.nodeValue !== text) {
+    btn._textNode.nodeValue = text;
+  }
+}
+
+export function renderSection(h, { id, title, action = null, children, reuseNode = null }) {
+  if (!reuseNode) {
+    return h(
+      "section",
+      { class: "b-section", id, "aria-labelledby": `${id}-t` },
+      h("header", null, h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title), action),
+      children,
+    );
+  }
+  const heading = reuseNode(
+    `section-head:${id}`,
+    () => h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title),
+    (el) => {
+      if (el.textContent !== title) el.textContent = title;
+    },
   );
+  const header = reuseNode(`section-header:${id}`, () => h("header"));
+  patchChildren(header, [heading, action]);
+  const section = reuseNode(`section:${id}`, () => h("section", { class: "b-section", id, "aria-labelledby": `${id}-t` }));
+  patchChildren(section, [header, children]);
+  return section;
 }
 
 export function renderCopyCommand(doc, h, { text, copyId, copied, onCopy }) {
@@ -195,11 +311,19 @@ function replacementFocusKeys(key) {
     const rest = key.slice("cell-share-".length, -"-input".length);
     return [`cell-${rest}`];
   }
-  if (key === "save-shares-btn") return ["toast-undo", "use-limit-btn", "retry-shares-preview-btn", "cancel-shares-btn"];
-  if (key === "use-limit-btn") return ["save-shares-btn", "cancel-shares-btn"];
-  if (key === "retry-shares-preview-btn") return ["save-shares-btn", "use-limit-btn", "cancel-shares-btn"];
+  if (key === "save-shares-btn" || key.startsWith("save-shares:")) return ["use-limit-btn", "retry-shares-preview-btn", "section-shares-head", "cancel-shares-btn"];
+  if (key === "use-limit-btn") return ["section-shares-head", "cancel-shares-btn"];
+  if (key === "retry-shares-preview-btn") return ["section-shares-head", "use-limit-btn", "cancel-shares-btn"];
   if (key === "retry-add-preview-btn") return ["af-share", "add-budget-btn"];
   if (key === "retry-cap-preview-btn") return ["add-limit-btn"];
+  if (key.startsWith("add-budget-submit:")) return ["section-shares-head", "af-name", "add-budget-btn"];
+  if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:")) return ["section-budgets-head", "section-shares-head"];
+  if (key.startsWith("cap-save:")) return ["section-limits-head", "add-limit-btn"];
+  if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
+  if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
+  if (key.startsWith("withdraw-override:")) return ["section-overrides-head", "section-shares-head"];
+  if (key.startsWith("ready-add:") || key.startsWith("ready-order:") || key.startsWith("ready-remove:")) return ["section-ready-head", "section-shares-head"];
+  if (key.startsWith("promo-save:") || key.startsWith("promo-remove:")) return ["section-shares-head"];
   if (key.startsWith("cap-input-")) {
     const rest = key.slice("cap-input-".length);
     if (rest === "new") return ["add-limit-btn"];
@@ -208,9 +332,9 @@ function replacementFocusKeys(key) {
     const pool = dash > 0 ? rest.slice(dash + 1) : "all";
     return pool === "all" ? [`cap-share-${wt}`, "add-limit-btn"] : [`cap-cell-${wt}-${pool}`, `cap-share-${wt}`, "add-limit-btn"];
   }
-  if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
-  if (key.startsWith("dismiss-press-")) return ["retry-overview-btn", "add-budget-btn"];
-  if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
+  if (key.startsWith("retry-press:") || key.startsWith("retry-press-")) return ["section-shares-head", "retry-overview-btn", "add-budget-btn"];
+  if (key.startsWith("dismiss-press:") || key.startsWith("dismiss-press-")) return ["section-shares-head", "retry-overview-btn", "add-budget-btn"];
+  if (key === "toast-undo" || key.startsWith("toast-undo:") || key.startsWith("toast-undo-")) return ["toast-undo-more", "section-shares-head", "add-budget-btn"];
   if (
     key.startsWith("details-override:") ||
     key.startsWith("details-another-btn:") ||
@@ -351,12 +475,12 @@ export function restoreFocus(root, saved, explicitKeys = [], { allowFocusEntry =
   }
 
   // Last resort when focus was inside the plugin and its row/section vanished or became disabled.
-  const retryPress = root.querySelector('[data-focus^="retry-press-"]');
+  const retryPress = root.querySelector('[data-focus^="retry-press:"], [data-focus^="retry-press-"]');
   if (isUsableFocusable(retryPress)) {
     retryPress.focus();
     return nodeFocusKey(retryPress);
   }
-  for (const key of ["retry-overview-btn", "open-settings-btn", "toast-undo", "add-budget-btn"]) {
+  for (const key of ["section-shares-head", "retry-overview-btn", "open-settings-btn", "add-budget-btn"]) {
     const fallback = findFocusNode(root, key, false);
     if (isUsableFocusable(fallback)) {
       fallback.focus();
