@@ -154,6 +154,35 @@ export function chunkThreads(threads) {
 
 const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too_large"]);
 
+function mergeThreadParts(left, right) {
+  const leftCaller = left.result?.caller ?? null;
+  const rightCaller = right.result?.caller ?? null;
+  const sessionMismatch = left.sessionId !== right.sessionId || right.sessionId !== broamStore.sessionId;
+  const callerMismatch = leftCaller !== rightCaller;
+  if (sessionMismatch || callerMismatch) {
+    if (rightCaller && right.sessionId === broamStore.sessionId) {
+      broamStore.syncCaller(rightCaller, right.sessionId);
+    }
+    return {
+      ok: false,
+      kind: "session_changed",
+      code: "session_changed",
+      message: "Session ended.",
+      sessionId: broamStore.sessionId,
+    };
+  }
+  return {
+    ok: true,
+    sessionId: right.sessionId,
+    result: {
+      caller: rightCaller,
+      threads: [...(left.result.threads ?? []), ...(right.result.threads ?? [])],
+      budgets: right.result.budgets ?? left.result.budgets ?? [],
+      "work-types": right.result["work-types"] ?? left.result["work-types"] ?? [],
+    },
+  };
+}
+
 async function fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft = 2 } = {}) {
   const answer = await callBroam(host, "threads", { threads: chunk }, { signal, viewSignal });
   if (answer.ok || answer.kind === "cancelled" || answer.kind === "session_changed") return answer;
@@ -163,15 +192,7 @@ async function fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft =
     if (!left.ok) return left;
     const right = await fetchThreadsChunk(host, chunk.slice(mid), { signal, viewSignal, splitsLeft: splitsLeft - 1 });
     if (!right.ok) return right;
-    return {
-      ok: true,
-      result: {
-        caller: right.result.caller ?? left.result.caller ?? null,
-        threads: [...(left.result.threads ?? []), ...(right.result.threads ?? [])],
-        budgets: right.result.budgets ?? left.result.budgets ?? [],
-        "work-types": right.result["work-types"] ?? left.result["work-types"] ?? [],
-      },
-    };
+    return mergeThreadParts(left, right);
   }
   return answer;
 }
@@ -179,31 +200,21 @@ async function fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft =
 /**
  * Reads the Broam budget & work type for all listed threads across chunks.
  * On a reply-too-large failure (`backend_failed`/`invalid_reply`), splits a chunk in half at most twice.
- * Takes `budgets` and `work-types` whole from the last chunk's answer.
+ * Merges parts only when caller and session match; otherwise discards the whole batch so the caller reads again.
  */
 export async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
   const chunks = chunkThreads(threads);
-  const entries = [];
-  let budgets = [];
-  let workTypes = [];
-  let caller = null;
-  let lastSessionId = null;
+  let combined = null;
   for (const chunk of chunks) {
     const answer = await fetchThreadsChunk(host, chunk, { signal, viewSignal, splitsLeft: 2 });
     if (!answer.ok) return answer;
-    if (answer.result.caller) {
-      if (caller !== null && caller !== answer.result.caller) {
-        broamStore.syncCaller(answer.result.caller, answer.sessionId);
-        return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: answer.sessionId };
-      }
-      caller = answer.result.caller;
+    if (answer.sessionId !== broamStore.sessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: broamStore.sessionId };
     }
-    lastSessionId = answer.sessionId;
-    entries.push(...(answer.result.threads ?? []));
-    budgets = answer.result.budgets ?? [];
-    workTypes = answer.result["work-types"] ?? [];
+    combined = combined ? mergeThreadParts(combined, answer) : answer;
+    if (!combined.ok) return combined;
   }
-  return { ok: true, sessionId: lastSessionId, result: { caller, threads: entries, budgets, "work-types": workTypes } };
+  return combined ?? { ok: true, sessionId: broamStore.sessionId, result: { caller: null, threads: [], budgets: [], "work-types": [] } };
 }
 
 /**
@@ -229,24 +240,24 @@ export const broamStore = {
     this.undos = [];
   },
 
-  endSession() {
+  endSession({ callerChanged = false, nextCallerKey = null } = {}) {
     this.sessionId += 1;
-    this.hasSeenSettings = false;
-    this.callerKey = null;
+    if (!callerChanged) this.hasSeenSettings = false;
+    this.callerKey = nextCallerKey;
     this.overview = null;
     this.presses.clear();
     this._clearAllUndos();
-    this.notify("session");
+    this.notify("session", { callerChanged });
   },
 
-  // Syncs the opaque caller key from Broam's overview. When it changes, clears everything
-  // belonging to the prior person (open presses, undos, cached figures) and returns the new sessionId.
+  // Syncs the opaque caller key from any Broam read. When it changes, clears everything
+  // belonging to the prior person (open presses, undos, cached figures) and notifies every
+  // mounted contribution to clear and start a fresh read.
   syncCaller(callerKey, expectedSessionId = this.sessionId) {
     if (typeof callerKey !== "string" || !callerKey) return { changed: false, sessionId: this.sessionId };
     if (expectedSessionId !== this.sessionId) return { changed: false, sessionId: this.sessionId };
     if (this.callerKey !== null && this.callerKey !== callerKey) {
-      this.endSession();
-      this.callerKey = callerKey;
+      this.endSession({ callerChanged: true, nextCallerKey: callerKey });
       return { changed: true, sessionId: this.sessionId };
     }
     this.callerKey = callerKey;

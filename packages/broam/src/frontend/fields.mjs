@@ -105,7 +105,8 @@ const fieldCoordinator = {
     }
 
     if (answer.result.caller) {
-      broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      if (callerSync.changed || callerSync.sessionId !== broamStore.sessionId) return;
     }
 
     const { threads: entries, budgets, "work-types": workTypes } = answer.result;
@@ -158,11 +159,15 @@ const fieldCoordinator = {
     };
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
-    const unsubStore = broamStore.subscribe(context.signal, (reason) => {
+    const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
         obs.lastChoices = null;
+        if (!obs.signal.aborted) {
+          obs.sink.set(obs.threads.map((thread) => ({ thread, value: null })));
+        }
+        if (detail?.callerChanged) this.scheduleRefresh();
       } else if (reason === "change") {
         this.scheduleRefresh();
       }

@@ -68,6 +68,14 @@ input, select, textarea { font: inherit; color: inherit; }
   outline: 2px solid var(--ring, #2563eb);
   outline-offset: 1px;
 }
+:is([data-focus="details-head"], [data-focus="details-override-head"], [data-focus="details-active-override-head"]):focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+:is([data-focus="details-head"], [data-focus="details-override-head"], [data-focus="details-active-override-head"]):focus:not(:focus-visible) {
+  outline: none;
+}
 .b-acts { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 
 .b-alert {

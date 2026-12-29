@@ -211,18 +211,20 @@ function replacementFocusKeys(key) {
   if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
   if (key.startsWith("dismiss-press-")) return ["retry-overview-btn", "add-budget-btn"];
   if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
-  if (key.startsWith("details-override-") || key === "details-another-input" || key === "details-another-submit" || key === "details-another-btn") {
-    return ["details-withdraw-0", "details-retry-press", "details-label-btn"];
+  if (key.startsWith("details-override:") || key === "details-another-input" || key === "details-another-submit" || key === "details-another-btn") {
+    return ["details-override-head", "details-head"];
   }
-  if (key === "details-move-btn" || key === "details-ask-btn") {
-    return ["details-override-0", "details-retry-press", "details-label-btn"];
+  if (key.startsWith("details-move:") || key.startsWith("details-ask:")) {
+    return ["details-head"];
   }
-  if (key.startsWith("details-withdraw-")) return ["details-withdraw-0", "details-override-0", "details-retry-press", "details-label-btn"];
+  if (key.startsWith("details-withdraw:")) {
+    return ["details-active-override-head", "details-head"];
+  }
   if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-save" || key === "details-label-cancel") {
-    return ["details-label-btn"];
+    return ["details-label-btn", "details-head"];
   }
-  if (key === "details-retry-press" || key === "details-dismiss-press") {
-    return ["details-withdraw-0", "details-override-0", "details-label-btn", "details-retry-btn"];
+  if (key.startsWith("details-retry-press:") || key.startsWith("details-dismiss-press:")) {
+    return ["details-override-head", "details-active-override-head", "details-head"];
   }
   return [];
 }
@@ -292,7 +294,7 @@ export function restoreFocus(root, saved, explicitKeys = [], { allowFocusEntry =
   if (saved.key) {
     const exact = findFocusNode(root, saved.key, saved.byId);
     if (isUsableFocusable(exact)) {
-      exact.focus();
+      if (safeActiveElement(root) !== exact) exact.focus();
       if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
         try {
           exact.setSelectionRange(saved.start, saved.end);

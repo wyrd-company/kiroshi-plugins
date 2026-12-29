@@ -167,6 +167,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     state.loading = false;
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      if (callerSync.changed) return;
       if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
       state.callerVerified = true;
       state.overview = answer.result;
@@ -1028,6 +1029,12 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.promoForm = null;
       state.readyForm = null;
       state.undoExpanded = false;
+      if (detail?.callerChanged) {
+        state.loading = true;
+        render();
+        void loadOverview();
+        return;
+      }
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
       if (state.callerVerified && broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
