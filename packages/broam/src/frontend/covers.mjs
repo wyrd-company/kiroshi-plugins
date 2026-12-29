@@ -1,16 +1,42 @@
 // Approved Covers checklist: environments with nested projects, and thread groups.
-// Never guesses where an unticked item goes (Broam decides); shows "Moves from …" only when
-// ticking an item that the overview establishes belongs to another budget, plus moved usage
-// from Broam's preview when available.
+// Never guesses where any ticked or unticked item goes: shows Broam's previewed cover changes
+// (`from`, `to`, and moved `used`) directly, and falls back only to static overview ownership.
 import { createIcon } from "./dom.mjs";
-import { sameSource, sourceKey } from "./format.mjs";
+import { andList, pct, poolNameById, round1, sameSource, sourceKey } from "./format.mjs";
+
+function formatUsedList(used, division) {
+  if (!used?.length || !division) return null;
+  const parts = used
+    .filter((entry) => entry.used > 0)
+    .map((entry) => `${pct(entry.used)} of ${poolNameById(division, entry.pool)}`);
+  return parts.length > 0 ? andList(parts) : null;
+}
+
+function summarizeMovedUse(effectCovers, division) {
+  if (!effectCovers?.length || !division) return null;
+  const totals = new Map();
+  for (const entry of effectCovers) {
+    for (const item of entry.used ?? []) {
+      if (item.used > 0) totals.set(item.pool, (totals.get(item.pool) ?? 0) + item.used);
+    }
+  }
+  if (totals.size === 0) return null;
+  const orderedPools = (division.pools ?? []).map((p) => p.id);
+  const poolIds = [...new Set([...orderedPools.filter((id) => totals.has(id)), ...totals.keys()])];
+  const parts = poolIds
+    .map((poolId) => ({ poolId, total: round1(totals.get(poolId)) }))
+    .filter(({ total }) => total > 0)
+    .map(({ poolId, total }) => `${pct(total)} of ${poolNameById(division, poolId)}`);
+  return parts.length > 0 ? `Moves ${andList(parts)} this week.` : null;
+}
 
 export function renderCovers({
   doc,
   h,
   overview,
   value,
-  movedUseText = null,
+  effectCovers = null,
+  effectDivision = null,
   onChange,
   selfId = null,
   epic = false,
@@ -19,6 +45,7 @@ export function renderCovers({
   onQueryChange,
   idPrefix = "cov",
 }) {
+  const division = effectDivision ?? overview?.division;
   const budgets = overview?.division?.budgets ?? [];
   const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? id;
   const needle = query.trim().toLowerCase();
@@ -29,7 +56,40 @@ export function renderCovers({
     onChange(next);
   };
 
-  let movesAny = false;
+  const changesByKey = Array.isArray(effectCovers)
+    ? new Map(effectCovers.map((entry) => [sourceKey(entry.source), entry]))
+    : null;
+
+  const describeRow = ({ source, ticked, inherited = false, staticOther = null, wsTicked = false, sub = false, isWorkspace = false }) => {
+    const change = changesByKey?.get(sourceKey(source)) ?? null;
+    if (change) {
+      const usedText = formatUsedList(change.used, division);
+      if (ticked || inherited) {
+        if (change.from && change.from.id !== "unassigned") {
+          return {
+            moves: true,
+            note: usedText ? `Moves from ${change.from.name} · ${usedText}` : `Moves from ${change.from.name}`,
+          };
+        }
+        if (isWorkspace && ticked) {
+          return { moves: false, note: usedText ? `Incl. new projects · ${usedText}` : "Incl. new projects" };
+        }
+        return { moves: false, note: usedText ? `Moves ${usedText}` : null };
+      }
+      const dest = change.to ? change.to.name : "project or environment";
+      return {
+        moves: true,
+        note: usedText ? `Moves to ${dest} · ${usedText}` : `Moves to ${dest}`,
+      };
+    }
+
+    if (staticOther) {
+      if (!ticked) return { moves: false, note: sub && wsTicked ? `Stays in ${staticOther}` : `In ${staticOther}` };
+      return { moves: false, note: `In ${staticOther}` };
+    }
+    if (isWorkspace && ticked) return { moves: false, note: "Incl. new projects" };
+    return { moves: false, note: null };
+  };
 
   const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
     const key = sourceKey(source);
@@ -68,20 +128,16 @@ export function renderCovers({
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
     const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
-    const wsMovesIn = Boolean(wsOther && wsTicked);
-    if (wsMovesIn) movesAny = true;
-    const wsNote = wsOther ? (wsTicked ? `Moves from ${wsOther}` : `In ${wsOther}`) : wsTicked ? "Incl. new projects" : null;
-    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn }));
+    const wsDesc = describeRow({ source: wsSource, ticked: wsTicked, staticOther: wsOther, isWorkspace: true });
+    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsDesc.note, moves: wsDesc.moves }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
       const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
       const inherited = wsTicked && !projTicked && !projOther;
-      const projMovesIn = Boolean(projOther && projTicked);
-      if (projMovesIn) movesAny = true;
-      const projNote = projOther ? (projTicked ? `Moves from ${projOther}` : wsTicked ? `Stays in ${projOther}` : `In ${projOther}`) : null;
-      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn }));
+      const projDesc = describeRow({ source: projSource, ticked: projTicked, inherited, staticOther: projOther, wsTicked, sub: true });
+      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projDesc.note, moves: projDesc.moves }));
     }
   }
 
@@ -91,10 +147,8 @@ export function renderCovers({
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
       const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
-      const tgMovesIn = Boolean(tgOther && tgTicked);
-      if (tgMovesIn) movesAny = true;
-      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : null;
-      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn }));
+      const tgDesc = describeRow({ source: tgSource, ticked: tgTicked, staticOther: tgOther });
+      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgDesc.note, moves: tgDesc.moves }));
     }
   }
 
@@ -118,12 +172,7 @@ export function renderCovers({
     },
   });
 
-  // Only show a consequence line once a tick or untick actually moves coverage/use.
-  const moveConsequence = movedUseText
-    ? `Moves ${movedUseText} this week.`
-    : movesAny
-      ? "This week’s use moves with it."
-      : null;
+  const moveConsequence = summarizeMovedUse(effectCovers, division);
 
   return h(
     "fieldset",

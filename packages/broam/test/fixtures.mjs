@@ -8,10 +8,12 @@ export const WS_DOCS = "2f9d1c52-0b1f-4a37-9f1d-8b7a6c5d4e3f";
 export function makeOverview(overrides = {}) {
   const base = {
     at: "2027-03-07T10:00:00Z",
+    caller: "caller-ana-opaque-key-0001",
     "limits-set": true,
     "xolotl-silent-since": null,
     "join-command": "npx @wyrd-company/broam-hook setup https://broam.example.com",
     division: {
+      revision: 4,
       pools: [
         {
           id: "claude/7d",

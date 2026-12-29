@@ -234,13 +234,18 @@ export const broamStore = {
     this.notify("session");
   },
 
-  // Reserved hook for a future opaque caller key on Broam's overview; no-op while absent.
-  syncCaller(callerKey) {
-    if (typeof callerKey !== "string" || !callerKey) return;
+  // Syncs the opaque caller key from Broam's overview. When it changes, clears everything
+  // belonging to the prior person (open presses, undos, cached figures) and returns the new sessionId.
+  syncCaller(callerKey, expectedSessionId = this.sessionId) {
+    if (typeof callerKey !== "string" || !callerKey) return { changed: false, sessionId: this.sessionId };
+    if (expectedSessionId !== this.sessionId) return { changed: false, sessionId: this.sessionId };
     if (this.callerKey !== null && this.callerKey !== callerKey) {
       this.endSession();
+      this.callerKey = callerKey;
+      return { changed: true, sessionId: this.sessionId };
     }
     this.callerKey = callerKey;
+    return { changed: false, sessionId: this.sessionId };
   },
 
   observeSettings(snapshot) {

@@ -34,6 +34,8 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       previewedKey: null,
       previewError: null,
       refusal: null,
+      conflictMessage: null,
+      rebasePending: false,
       parseError: null,
       error: null,
     };
@@ -75,7 +77,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     };
   }
 
-  function scheduleCapPreview(immediate = false) {
+  function scheduleCapPreview(immediate = false, { keepConflict = false } = {}) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
@@ -83,6 +85,8 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     cap.error = null;
     cap.previewError = null;
     cap.previewedKey = null;
+    cap.rebasePending = false;
+    if (!keepConflict) cap.conflictMessage = null;
     cap.effect = null;
 
     const built = buildCapChanges(cap);
@@ -158,18 +162,26 @@ export function createLimitsController({ host, signal, state, canSendChange, has
           ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
           : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
     cap.error = null;
+    cap.conflictMessage = null;
 
     await startPress({
       scopeKey,
       action: "shares.save",
-      payload: { changes },
+      payload: { revision: cap.effect.division.revision, changes },
       label,
       summary: label,
       onRefused: (refused) => {
         if (state.capEdit === cap) {
-          cap.refusal = refused;
           cap.effect = null;
           cap.previewedKey = null;
+          if (refused.code === "division-changed") {
+            cap.conflictMessage = refused.message;
+            cap.refusal = null;
+            cap.rebasePending = true;
+          } else {
+            cap.conflictMessage = null;
+            cap.refusal = refused;
+          }
         }
       },
       onLocalError: (message) => {
@@ -234,6 +246,9 @@ export function renderLimits(ctx, division) {
     const workType = resolvedCapWorkType(capEdit);
     const wtInfo = (overview["work-types"] ?? []).find((w) => w["work-type"] === workType);
     const lines = [];
+    if (capEdit.conflictMessage) {
+      lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.conflictMessage));
+    }
     if (capEdit.parseError) {
       lines.push(h("p", { class: "b-error" }, capEdit.parseError));
     } else if (capEdit.refusal) {

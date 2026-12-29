@@ -85,6 +85,22 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   const handler = async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
     if (action === "overview") return { result: { result: overview } };
+    if (action === "budget.preview") {
+      return {
+        result: {
+          result: {
+            division: overview.division,
+            budget: typeof payload.budget === "string" ? payload.budget : "new",
+            changes: [],
+            notes: [],
+            opens: [],
+            closes: [],
+            covers: [],
+            offers: [],
+          },
+        },
+      };
+    }
     if (action === "budget.edit") {
       if (editFailCount > 0) {
         editFailCount -= 1;
@@ -115,6 +131,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   const nameInput = env1.root.querySelector('[data-focus="ef-name-billing"]');
   nameInput.value = "Name A";
   nameInput.dispatchEvent(new env1.win.Event("input", { bubbles: true }));
+  await waitTick(180);
   env1.root.querySelector("form.b-detail").dispatchEvent(new env1.win.Event("submit", { bubbles: true, cancelable: true }));
   await waitTick(60);
 
@@ -518,12 +535,40 @@ test("Rule G: Undo expires exactly at Broam's undo-until (short 120ms deadline d
   assert.equal(Boolean(env.root.querySelector('[data-focus="toast-undo"]')), false, "Undo must disappear at undo-until (120ms), not stay 8 seconds");
 });
 
-test("Rule H: Covers shows nothing on unticked row (does not guess 'Moves to Unassigned'), keeps 'Moves from …' on ticked row from another budget", async (t) => {
+test("Rule H: Covers never guesses before preview and displays Broam's resolved destinations (including environment fallback) and moved usage", async (t) => {
   const overview = makeOverview();
   // Billing owns build-box workspace; Storefront owns project-store inside build-box.
   overview.workspaces[0]["covered-by"] = "billing";
-  const env = createPageEnv(async ({ action }) => {
+  let allowPreview = false;
+  const env = createPageEnv(async ({ action, payload }) => {
     if (action === "overview") return { result: { result: overview } };
+    if (action === "budget.preview") {
+      if (!allowPreview) return { error: { code: "backend_failed", message: "Preview unavailable." } };
+      const covers = [];
+      const hasStore = payload.covers.some((s) => s.kind === "project" && s.project === "project-store");
+      const hasBilling = payload.covers.some((s) => s.kind === "project" && s.project === "project-billing");
+      if (!hasStore) {
+        covers.push({
+          source: { kind: "project", workspace: "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11", project: "project-store" },
+          from: { id: "storefront", name: "Storefront" },
+          to: { id: "billing", name: "Billing" },
+          used: [{ pool: "claude/7d", used: 8.4 }],
+        });
+      }
+      if (hasBilling) {
+        covers.push({
+          source: { kind: "project", workspace: "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11", project: "project-billing" },
+          from: { id: "billing", name: "Billing" },
+          to: { id: "storefront", name: "Storefront" },
+          used: [{ pool: "claude/7d", used: 10.5 }],
+        });
+      }
+      return {
+        result: {
+          result: { division: overview.division, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+        },
+      };
+    }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
   t.after(() => env.cleanup());
@@ -532,20 +577,25 @@ test("Rule H: Covers shows nothing on unticked row (does not guess 'Moves to Una
   env.root.querySelector('[data-focus="twist-storefront"]').click();
   await waitTick(10);
   env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
-  await waitTick(10);
+  await waitTick(30);
 
-  // Untick project-store (which belonged to Storefront): must NOT guess "Moves to Unassigned"!
+  // Without a preview, unticking project-store must NOT guess "Moves to Unassigned" or any destination!
   const storeChk = env.root.querySelector('[data-focus="edit-storefront-chk-pr:3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11/project-store"]');
   storeChk.click();
-  await waitTick(15);
-  assert.doesNotMatch(env.root.textContent, /Moves to Unassigned/i, "unticking must not guess a destination");
-  assert.doesNotMatch(env.root.textContent, /Moves to /i, "unticking must show nothing at the unticked row");
+  await waitTick(30);
+  assert.doesNotMatch(env.root.textContent, /Moves to Unassigned/i, "unticking must not guess Unassigned");
+  assert.doesNotMatch(env.root.textContent, /Moves to /i, "unticking must guess nothing without a preview");
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Save stays disabled without preview");
+  assert.ok(env.root.querySelector('[data-focus="retry-edit-preview-btn-storefront"]'), "Retry preview offered when edit preview fails");
 
-  // Tick project-billing (owned by Billing in overview): keeps "Moves from Billing".
-  const billingChk = env.root.querySelector('[data-focus="edit-storefront-chk-pr:3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11/project-billing"]');
-  billingChk.click();
-  await waitTick(15);
-  assert.match(env.root.textContent, /Moves from Billing/);
+  // Once Broam previews, unticking project-store shows Broam's resolved fallback ("Moves to Billing · 8.4% of Claude") and ticking project-billing shows "Moves from Billing · 10.5% of Claude".
+  allowPreview = true;
+  env.root.querySelector('[data-focus="edit-storefront-chk-pr:3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11/project-billing"]').click();
+  await waitTick(40);
+  assert.match(env.root.textContent, /Moves to Billing · 8\.4% of Claude/);
+  assert.match(env.root.textContent, /Moves from Billing · 10\.5% of Claude/);
+  assert.match(env.root.textContent, /Moves 18\.9% of Claude this week\./);
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false, "Save enables once exact draft is previewed");
 });
 
 test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only null settings or unauthenticated ends session", async (t) => {
@@ -1434,4 +1484,327 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   pNext.dispose();
   releaseOverview?.();
   releaseOverview = null;
+});
+
+test("Division revision: saves send the preview's revision (never a newer overview revision), show one-sentence refusal where pressed, show draft on new division, and wait for a press", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  let serverOverview = makeOverview();
+  serverOverview.division.revision = 4;
+  const seen = [];
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "shares.preview") {
+      const next = structuredClone(serverOverview.division);
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "budget") {
+          const b = next.budgets.find((x) => x.id === ch.target.budget);
+          if (b) b.share = ch.share;
+        }
+      }
+      return {
+        result: {
+          result: {
+            division: next,
+            budget: null,
+            changes: payload.changes.map((ch) => ({ target: ch.target, pool: ch.pool, from: 15, to: ch.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 17 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            covers: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "budget") {
+          const b = serverOverview.division.budgets.find((x) => x.id === ch.target.budget);
+          if (b) b.share = ch.share;
+        }
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "budget.preview") {
+      const next = structuredClone(serverOverview.division);
+      const b = next.budgets.find((x) => x.id === payload.budget);
+      const covers = [];
+      if (b) {
+        const beforeKeys = new Set(b.covers.map((c) => JSON.stringify(c)));
+        const afterKeys = new Set(payload.covers.map((c) => JSON.stringify(c)));
+        for (const prev of b.covers) {
+          if (!afterKeys.has(JSON.stringify(prev))) {
+            covers.push({ source: prev, from: { id: b.id, name: b.name }, to: { id: "unassigned", name: "Unassigned" }, used: [{ pool: "claude/7d", used: 2.1 }] });
+          }
+        }
+        for (const added of payload.covers) {
+          if (!beforeKeys.has(JSON.stringify(added))) {
+            covers.push({ source: added, from: { id: "unassigned", name: "Unassigned" }, to: { id: b.id, name: payload.name }, used: [] });
+          }
+        }
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return {
+        result: {
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+        },
+      };
+    }
+    if (action === "budget.edit") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) {
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "lending.save") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) b.lends = payload.lends;
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => env.cleanup());
+  await waitTick(40);
+
+  // 1. Share draft previewed at revision 4; meanwhile another person changes the division to revision 5 and a background overview refresh loads revision 5.
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(10);
+  const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp.value = "18";
+  inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
+
+  serverOverview.division.revision = 5;
+  serverOverview.division.budgets.find((b) => b.id === "storefront").share = 52;
+  env.setVisibility("visible");
+  await waitTick(40);
+
+  // Pressing Save MUST send revision 4 (from the preview), NOT revision 5 (from the newer background overview)!
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(80);
+  const shareSaves1 = seen.filter((c) => c.action === "shares.save");
+  assert.equal(shareSaves1.length, 1, "page must NOT auto-resend shares.save after division-changed refusal");
+  assert.equal(shareSaves1[0].payload.revision, 4, "Save must send the preview's revision (4), never the newer overview revision (5)");
+
+  // Refusal sentence appears right in .d-says where Save was pressed, draft is re-previewed on rev 5, and Save waits for a press.
+  const saysText = env.root.querySelector(".d-says")?.textContent ?? "";
+  assert.match(saysText, /The division of the week changed since you saw it\./);
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "Save re-enables once draft is previewed on rev 5");
+
+  // Pressing Save again sends revision 5 with a new change-id and succeeds.
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(60);
+  const shareSaves2 = seen.filter((c) => c.action === "shares.save");
+  assert.equal(shareSaves2.length, 2);
+  assert.equal(shareSaves2[1].payload.revision, 5);
+  assert.notEqual(shareSaves2[1].payload["change-id"], shareSaves2[0].payload["change-id"]);
+
+  // 2. Two people editing Storefront: Person A opens Edit at rev 6 and renames to "Shop"; Person B adds project-deps to Storefront (rev 7).
+  env.root.querySelector('[data-focus="twist-storefront"]').click();
+  await waitTick(10);
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  const nameInput = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInput.value = "Shop";
+  nameInput.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  // Person B adds project-deps to Storefront's covers on the server -> revision becomes 7.
+  serverOverview.division.revision = 7;
+  serverOverview.division.budgets.find((b) => b.id === "storefront").covers.push({ kind: "project", workspace: WS, project: "project-deps" });
+  serverOverview.workspaces[0].projects.find((p) => p.id === "project-deps")["covered-by"] = "storefront";
+
+  // Person A presses Save -> sends rev 6 -> refused -> sees refusal in Edit form and sees Dependencies would move to Unassigned on rev 7!
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(80);
+  const editSaves1 = seen.filter((c) => c.action === "budget.edit");
+  assert.equal(editSaves1.length, 1, "page must NOT auto-resend budget.edit after refusal");
+  assert.equal(editSaves1[0].payload.revision, 6);
+  const editText = env.root.querySelector("form.b-detail")?.textContent ?? "";
+  assert.match(editText, /The division of the week changed since you saw it\./);
+  assert.match(editText, /Moves to Unassigned · 2\.1% of Claude/);
+
+  // Person A presses Save again -> sends rev 7 and succeeds.
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(60);
+  const editSaves2 = seen.filter((c) => c.action === "budget.edit");
+  assert.equal(editSaves2.length, 2);
+  assert.equal(editSaves2[1].payload.revision, 7);
+
+  // 3. Lending toggle sends current revision and shows refusal sentence inline in detail when stale.
+  serverOverview.division.revision = 9;
+  env.root.querySelector('[data-focus="lends-storefront"]').click();
+  await waitTick(60);
+  const lendsCalls = seen.filter((c) => c.action === "lending.save");
+  assert.equal(lendsCalls.length, 1);
+  assert.equal(lendsCalls[0].payload.revision, 8);
+  assert.match(env.root.querySelector(".b-detail")?.textContent ?? "", /The division of the week changed since you saw it\./);
+});
+
+test("Division revision: lost answer retry keeps exact change-id and old revision; undo between preview and save causes refusal and rebase", async (t) => {
+  let serverOverview = makeOverview();
+  serverOverview.division.revision = 4;
+  const seen = [];
+  let failSaveCount = 2;
+  const applied = new Map();
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "shares.preview") {
+      return {
+        result: {
+          result: { division: structuredClone(serverOverview.division), budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      if (failSaveCount > 0) {
+        failSaveCount -= 1;
+        // First attempt actually landed on the server and raised revision to 5, while both replies timed out!
+        if (failSaveCount === 1) {
+          serverOverview.division.revision = 5;
+          applied.set(payload["change-id"], { "undo-until": new Date(Date.now() + 600_000).toISOString() });
+        }
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      if (applied.has(payload["change-id"])) {
+        // Known change-id wins before revision check!
+        return { result: { result: applied.get(payload["change-id"]) } };
+      }
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const ans = { "undo-until": new Date(Date.now() + 600_000).toISOString() };
+      applied.set(payload["change-id"], ans);
+      return { result: { result: ans } };
+    }
+    if (action === "change.undo") {
+      serverOverview.division.revision += 1;
+      return { result: { result: { "undo-until": null } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => env.cleanup());
+  await waitTick(40);
+
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(10);
+  const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp.value = "17";
+  inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  // First press times out twice (both attempts use rev 4 and same change-id); server already advanced to rev 6 via another person.
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(80);
+  serverOverview.division.revision = 6;
+  const firstTwo = seen.filter((c) => c.action === "shares.save");
+  assert.equal(firstTwo.length, 2);
+  assert.equal(firstTwo[0].payload.revision, 4);
+  assert.equal(firstTwo[1].payload.revision, 4);
+  assert.equal(firstTwo[0].payload["change-id"], firstTwo[1].payload["change-id"]);
+
+  // Pressing Try again resends exact same change-id and original revision 4, getting the first answer rather than a refusal!
+  const retryBtn = env.root.querySelector('[data-focus="retry-press-shares"]');
+  assert.ok(retryBtn);
+  retryBtn.click();
+  await waitTick(60);
+  const allSaves = seen.filter((c) => c.action === "shares.save");
+  assert.equal(allSaves.length, 3);
+  assert.equal(allSaves[2].payload.revision, 4);
+  assert.equal(allSaves[2].payload["change-id"], firstTwo[0].payload["change-id"]);
+  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "lost-answer retry settled with original Undo");
+
+  // Undo between preview and save: preview at rev 6, then undo raises server rev to 7 -> save at rev 6 is refused and draft rebases onto rev 7.
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(10);
+  const inp2 = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp2.value = "19";
+  inp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  serverOverview.division.revision = 7; // another person undid a prior change
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(80);
+  const afterUndo = seen.filter((c) => c.action === "shares.save");
+  assert.equal(afterUndo.length, 4, "must not auto-resend after undo-induced refusal");
+  assert.equal(afterUndo[3].payload.revision, 6);
+  assert.match(env.root.querySelector(".d-says")?.textContent ?? "", /The division of the week changed since you saw it\./);
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "draft rebased on rev 7 waits for press");
+});
+
+test("Caller switch: opaque caller key change drops prior person's open press, Undo, drafts, and figures without any Kiroshi sign-out signal", async (t) => {
+  const anaOverview = makeOverview({ caller: "caller-ana-opaque-key-1111" });
+  const bobOverview = makeOverview({ caller: "caller-bob-opaque-key-2222" });
+  bobOverview.division.budgets.find((b) => b.id === "storefront").name = "Bob Workspace Budget";
+
+  let activeCaller = "ana";
+  let failHoldCount = 2;
+  const seen = [];
+
+  const handler = async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload), caller: activeCaller });
+    if (action === "overview") return { result: { result: structuredClone(activeCaller === "ana" ? anaOverview : bobOverview) } };
+    if (action === "lending.save") return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    if (action === "workspace.hold") {
+      if (failHoldCount > 0) {
+        failHoldCount -= 1;
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  };
+
+  const sharedSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+
+  // 1. Alice makes a confirmed change (creating a 10m Undo) AND starts a workspace hold that times out (leaving an open press).
+  const envAna = createPageEnv(handler, { settings: sharedSettings });
+  t.after(() => envAna.cleanup());
+  await waitTick(40);
+
+  envAna.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(10);
+  envAna.root.querySelector('[data-focus="lends-billing"]').click();
+  await waitTick(40);
+  assert.ok(envAna.root.querySelector('[data-focus="toast-undo"]'), "Alice has an active Undo");
+
+  const wsId = anaOverview.workspaces[0].id;
+  envAna.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(60);
+  assert.ok(envAna.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`), "Alice has an open unanswered press");
+
+  // 2. Alice closes the page. Kiroshi emits NO sign-out signal (`onSettingsChange(null)` never fires!).
+  envAna.cleanup();
+
+  // 3. Bob signs in and opens the Budget page. Broam's overview returns Bob's opaque caller key.
+  activeCaller = "bob";
+  const envBob = createPageEnv(handler, { settings: sharedSettings });
+  t.after(() => envBob.cleanup());
+  await waitTick(60);
+
+  // Alice's open press, Alice's Undo, and Alice's cached figures are all gone, and Bob's own overview is displayed!
+  assert.equal(Boolean(envBob.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "Alice's open press must be dropped on caller change");
+  assert.equal(Boolean(envBob.root.querySelector('[data-focus="toast-undo"]')), false, "Alice's Undo must be dropped on caller change");
+  assert.match(envBob.root.textContent, /Bob Workspace Budget/, "Bob's overview must render cleanly after caller switch");
+  assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "overview").length, 0, "no mutation sent for Bob on mount");
 });

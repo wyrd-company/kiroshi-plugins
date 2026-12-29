@@ -167,7 +167,7 @@ function renderCourse(ctx, budget, division) {
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, hasOpenPress, mutationsDisabled, runAction } = ctx;
+  const { h, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
   const busy = hasOpenPress(`lends-${budget.id}`);
   return h(
     "button",
@@ -180,11 +180,19 @@ function renderLendsSwitch(ctx, budget) {
       disabled: mutationsDisabled() || busy,
       onclick: () => {
         const next = !budget.lends;
-        void runAction({
-          key: `lends-${budget.id}`,
+        state.detailError = null;
+        void startPress({
+          scopeKey: `lends-${budget.id}`,
           action: "lending.save",
-          payload: { budget: budget.id, lends: next },
+          payload: { revision: state.overview.division.revision, budget: budget.id, lends: next },
+          label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
           summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+          onRefused: (refused) => {
+            state.detailError = { budgetId: budget.id, message: refused.message };
+          },
+          onLocalError: (message) => {
+            state.detailError = { budgetId: budget.id, message };
+          },
         });
       },
     },
@@ -234,6 +242,7 @@ function renderDetail(ctx, budget, division) {
     narrowedPools.length > 0
       ? h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span", null, `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`))
       : null,
+    state.detailError?.budgetId === budget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
     !hasEpics ? renderCourse(ctx, budget, division) : null,
     held.length > 0 ? h("div", null, h("h3", null, "Held"), renderHeldList(ctx, held)) : null,
   );
@@ -284,7 +293,12 @@ function renderLoose(ctx, unassignedBudget) {
     }
   }
   return [
-    h("div", { class: "b-detail b-loose" }, h("div", { class: "b-detail-top" }, h("span"), renderLendsSwitch(ctx, unassignedBudget))),
+    h(
+      "div",
+      { class: "b-detail b-loose" },
+      h("div", { class: "b-detail-top" }, h("span"), renderLendsSwitch(ctx, unassignedBudget)),
+      state.detailError?.budgetId === unassignedBudget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
+    ),
     looseProjects.length > 0
       ? h("ul", { class: "b-list b-projects b-nest" }, looseProjects.map(({ ws, proj }) => renderProjectRow(ctx, ws, proj, false)))
       : h("p", { class: "b-empty b-nest" }, "No uncovered projects"),
@@ -366,7 +380,7 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
 }
 
 export function renderRows(ctx, { baseDivision, displayDivision }) {
-  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, closeEditForm, render } = ctx;
   const pools = displayDivision.pools ?? [];
   const cols = pools.length + 2;
   const mode = getEnforcementMode();
@@ -389,8 +403,9 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
             "aria-expanded": String(open),
             onclick: () => {
               state.openedBudgetId = open ? null : id;
-              state.editForm = null;
-              render();
+              state.detailError = null;
+              if (state.editForm) closeEditForm();
+              else render();
             },
           },
           createIcon(doc, open ? "chevron-down" : "chevron-right"),

@@ -44,6 +44,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     drag: null,
     draft: null,
     openedBudgetId: null,
+    detailError: null,
     editForm: null,
     addForm: null,
     capEdit: null,
@@ -149,7 +150,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
     state.loading = false;
     if (answer.ok) {
-      if (!broamStore.setOverview(answer.result, answer.sessionId)) return;
+      const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
+      if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
       state.overview = answer.result;
       state.transport = null;
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
@@ -157,6 +159,28 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       }
       if (state.openedBudgetId && !state.editForm && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
         state.openedBudgetId = null;
+      }
+      if (state.editForm && !answer.result.division.budgets.some((b) => b.id === state.editForm.budgetId)) {
+        const msg = state.editForm.conflictMessage || "This budget was removed.";
+        forms.closeEditForm();
+        state.openedBudgetId = null;
+        showNotice({ text: msg, isError: true, renderNow: false });
+      }
+      if (state.draft?.rebasePending) {
+        state.draft.rebasePending = false;
+        scheduleDraftPreview(true, { keepConflict: true });
+      }
+      if (state.addForm?.rebasePending) {
+        state.addForm.rebasePending = false;
+        forms.scheduleAddPreview(true, { keepConflict: true });
+      }
+      if (state.editForm?.rebasePending) {
+        state.editForm.rebasePending = false;
+        forms.scheduleEditPreview(true, { keepConflict: true });
+      }
+      if (state.capEdit?.rebasePending) {
+        state.capEdit.rebasePending = false;
+        limits.scheduleCapPreview(true, { keepConflict: true });
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -179,6 +203,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         previewedKey: null,
         previewError: null,
         refusal: null,
+        conflictMessage: null,
+        rebasePending: false,
         parseErrors: new Map(),
         saveError: null,
       };
@@ -220,7 +246,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     return { changes, parseErrors };
   }
 
-  function scheduleDraftPreview(immediate = false) {
+  function scheduleDraftPreview(immediate = false, { keepConflict = false } = {}) {
     const draft = state.draft;
     if (!draft) return;
     previewController?.abort();
@@ -228,6 +254,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     draft.saveError = null;
     draft.previewError = null;
     draft.previewedKey = null;
+    draft.rebasePending = false;
+    if (!keepConflict) draft.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -460,11 +488,54 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         lastSettledBySelf = settled.press;
         settlePressOutcome(settled, {
           onRefused: (refused, press) => {
-            if (press.scopeKey === "shares" && state.draft) state.draft.refusal = refused;
-            else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
-            else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
-            else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
-            else showNotice({ text: refused.message, isError: true, renderNow: false });
+            const isConflict = refused.code === "division-changed";
+            if (press.scopeKey === "shares" && state.draft) {
+              state.draft.effect = null;
+              state.draft.previewedKey = null;
+              if (isConflict) {
+                state.draft.conflictMessage = refused.message;
+                state.draft.refusal = null;
+                state.draft.rebasePending = true;
+              } else {
+                state.draft.refusal = refused;
+              }
+            } else if (press.scopeKey === "budget.add" && state.addForm) {
+              state.addForm.effect = null;
+              state.addForm.previewedKey = null;
+              if (isConflict) {
+                state.addForm.conflictMessage = refused.message;
+                state.addForm.refusal = null;
+                state.addForm.rebasePending = true;
+              } else {
+                state.addForm.refusal = refused;
+              }
+            } else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) {
+              state.editForm.effect = null;
+              state.editForm.previewedKey = null;
+              if (isConflict) {
+                state.editForm.conflictMessage = refused.message;
+                state.editForm.refusal = null;
+                state.editForm.error = null;
+                state.editForm.rebasePending = true;
+              } else {
+                state.editForm.refusal = refused;
+                state.editForm.error = null;
+              }
+            } else if (press.scopeKey.startsWith("cap:") && state.capEdit) {
+              state.capEdit.effect = null;
+              state.capEdit.previewedKey = null;
+              if (isConflict) {
+                state.capEdit.conflictMessage = refused.message;
+                state.capEdit.refusal = null;
+                state.capEdit.rebasePending = true;
+              } else {
+                state.capEdit.refusal = refused;
+              }
+            } else if (press.scopeKey.startsWith("lends-")) {
+              state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
+            } else {
+              showNotice({ text: refused.message, isError: true, renderNow: false });
+            }
           },
         });
       },
@@ -489,11 +560,12 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     lastActionReturnFocus = returnKey;
     const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
     draft.saveError = null;
+    draft.conflictMessage = null;
 
     await startPress({
       scopeKey: "shares",
       action: "shares.save",
-      payload: { changes },
+      payload: { revision: draft.effect.division.revision, changes },
       label,
       summary: label,
       onOk: () => {
@@ -502,9 +574,16 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       okFocus: () => [returnKey, "add-budget-btn"],
       onRefused: (refused) => {
         if (state.draft === draft) {
-          draft.refusal = refused;
           draft.effect = null;
           draft.previewedKey = null;
+          if (refused.code === "division-changed") {
+            draft.conflictMessage = refused.message;
+            draft.refusal = null;
+            draft.rebasePending = true;
+          } else {
+            draft.conflictMessage = null;
+            draft.refusal = refused;
+          }
         }
       },
       refusedFocus: (refused) => [refused.limit ? "use-limit-btn" : returnKey, "cancel-shares-btn"],
@@ -626,7 +705,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       children.push(...renderLoadingSkeleton(h));
     } else if (overview) {
       const baseDivision = overview.division;
-      const displayDivision = state.addForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
+      const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
       const pools = displayDivision.pools ?? [];
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
 
@@ -758,6 +837,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       activePressFocus.clear();
       state.overview = null;
       state.draft = null;
+      state.detailError = null;
       state.addForm = null;
       state.editForm = null;
       state.capEdit = null;

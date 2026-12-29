@@ -9,15 +9,25 @@ import { andList, parsePercentInput, payloadSignature, pct, poolNameById, render
 export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
+  let editPreviewController = null;
+  let editPreviewTimer = null;
 
   const clearAddTimer = () => {
     if (addPreviewTimer !== null) clearTimeout(addPreviewTimer);
     addPreviewTimer = null;
   };
 
+  const clearEditTimer = () => {
+    if (editPreviewTimer !== null) clearTimeout(editPreviewTimer);
+    editPreviewTimer = null;
+  };
+
   function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
     addPreviewController?.abort();
     clearAddTimer();
+    editPreviewController?.abort();
+    clearEditTimer();
+    state.editForm = null;
     clearDraft({ restoreReturnFocus: false });
     const returnFocusKey = key.startsWith("project:") ? `add-proj-${key.slice("project:".length).replace("/", "-")}` : "add-budget-btn";
     state.addForm = {
@@ -39,6 +49,8 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       previewedKey: null,
       previewError: null,
       refusal: null,
+      conflictMessage: null,
+      rebasePending: false,
       error: null,
     };
     setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
@@ -74,7 +86,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     return { ok: true, budget: payload };
   }
 
-  function scheduleAddPreview(immediate = false) {
+  function scheduleAddPreview(immediate = false, { keepConflict = false } = {}) {
     const form = state.addForm;
     if (!form) return;
     addPreviewController?.abort();
@@ -82,6 +94,8 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
+    form.rebasePending = false;
+    if (!keepConflict) form.conflictMessage = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -175,20 +189,28 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     }
 
     form.error = null;
+    form.conflictMessage = null;
     const addedName = built.budget.name;
     const addedShare = built.budget.share;
     await startPress({
       scopeKey: "budget.add",
       action: "budget.add",
-      payload: { budget: built.budget },
+      payload: { revision: form.effect.division.revision, budget: built.budget },
       label: `Add ${addedName}`,
       summary: `${addedName} added, ${pct(addedShare)}`,
       okFocus: (result) => [`twist-${result.budget}`],
       onRefused: (refused) => {
         if (state.addForm === form) {
-          form.refusal = refused;
           form.effect = null;
           form.previewedKey = null;
+          if (refused.code === "division-changed") {
+            form.conflictMessage = refused.message;
+            form.refusal = null;
+            form.rebasePending = true;
+          } else {
+            form.conflictMessage = null;
+            form.refusal = refused;
+          }
         }
       },
       onLocalError: (message) => {
@@ -197,17 +219,122 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     });
   }
 
+  function buildEditBudgetPayload(form, budget) {
+    return {
+      budget: form.budgetId,
+      name: form.name.trim() || budget?.name || "",
+      covers: form.covers,
+    };
+  }
+
   function openEditForm(budget) {
+    editPreviewController?.abort();
+    clearEditTimer();
+    clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
       name: budget.name,
       covers: [...(budget.covers ?? [])],
       query: "",
       tried: false,
+      previewing: false,
+      effect: null,
+      previewedKey: null,
+      previewError: null,
+      refusal: null,
+      conflictMessage: null,
+      rebasePending: false,
       error: null,
     };
     setPendingFocus(`ef-name-${budget.id}`);
+    scheduleEditPreview(true);
     render();
+  }
+
+  function closeEditForm(budgetId) {
+    editPreviewController?.abort();
+    clearEditTimer();
+    const targetId = budgetId ?? state.editForm?.budgetId ?? null;
+    state.editForm = null;
+    if (targetId) setPendingFocus(`edit-btn-${targetId}`, `twist-${targetId}`);
+    render();
+  }
+
+  function scheduleEditPreview(immediate = false, { keepConflict = false } = {}) {
+    const form = state.editForm;
+    if (!form) return;
+    const budget = state.overview?.division?.budgets.find((b) => b.id === form.budgetId);
+    editPreviewController?.abort();
+    clearEditTimer();
+    form.error = null;
+    form.previewError = null;
+    form.previewedKey = null;
+    form.rebasePending = false;
+    if (!keepConflict) form.conflictMessage = null;
+    // Clear stale preview immediately so bar and table always show all of a preview or none of it.
+    form.effect = null;
+
+    if (!budget) {
+      form.previewing = false;
+      form.refusal = null;
+      render();
+      return;
+    }
+
+    const built = buildEditBudgetPayload(form, budget);
+    if (!built.name) {
+      form.previewing = false;
+      form.refusal = null;
+      render();
+      return;
+    }
+
+    const sig = payloadSignature(built);
+    const run = async () => {
+      const controller = new AbortController();
+      editPreviewController = controller;
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      form.previewing = true;
+      form.refusal = null;
+      form.previewError = null;
+      render();
+      const answer = await callBroam(host, "budget.preview", built, { signal: combined, viewSignal: signal });
+      if (signal?.aborted || controller.signal.aborted || state.editForm !== form || answer.kind === "session_changed") return;
+      form.previewing = false;
+      if (answer.ok) {
+        form.effect = answer.result;
+        form.previewedKey = sig;
+        form.previewError = null;
+        form.refusal = null;
+      } else if (answer.kind === "refused") {
+        form.effect = null;
+        form.previewedKey = null;
+        form.refusal = answer.refused;
+      } else if (answer.kind !== "cancelled") {
+        form.effect = null;
+        form.previewedKey = null;
+        form.previewError = answer.message;
+      }
+      render();
+    };
+
+    if (immediate) void run();
+    else {
+      form.previewing = true;
+      render();
+      editPreviewTimer = setTimeout(() => void run(), 150);
+    }
+  }
+
+  function canSubmitEditForm(form = state.editForm) {
+    if (!canSendChange() || !form || form.previewing || form.refusal || !form.effect) return false;
+    const budget = state.overview?.division?.budgets.find((b) => b.id === form.budgetId);
+    if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
+    const isEpic = Boolean(budget.product || budget.id.includes("/"));
+    if (!form.name.trim()) return false;
+    if (!isEpic && form.covers.length === 0) return false;
+    const built = buildEditBudgetPayload(form, budget);
+    return form.previewedKey === payloadSignature(built);
   }
 
   async function submitEditForm() {
@@ -227,18 +354,37 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       render();
       return;
     }
+    if (!canSubmitEditForm(form)) {
+      if (form.previewError) setPendingFocus(`retry-edit-preview-btn-${budget.id}`);
+      render();
+      return;
+    }
 
     form.error = null;
+    form.conflictMessage = null;
     const savedName = form.name.trim();
     await startPress({
       scopeKey,
       action: "budget.edit",
-      payload: { budget: budget.id, name: savedName, covers: form.covers },
+      payload: { revision: form.effect.division.revision, budget: budget.id, name: savedName, covers: form.covers },
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
       okFocus: () => [`edit-btn-${budget.id}`],
       onRefused: (refused) => {
-        if (state.editForm === form) form.error = refused.message;
+        if (state.editForm === form) {
+          form.effect = null;
+          form.previewedKey = null;
+          if (refused.code === "division-changed") {
+            form.conflictMessage = refused.message;
+            form.refusal = null;
+            form.error = null;
+            form.rebasePending = true;
+          } else {
+            form.conflictMessage = null;
+            form.refusal = refused;
+            form.error = null;
+          }
+        }
       },
       onLocalError: (message) => {
         if (state.editForm === form) form.error = message;
@@ -249,21 +395,23 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
   function dispose() {
     addPreviewController?.abort();
     clearAddTimer();
+    editPreviewController?.abort();
+    clearEditTimer();
   }
 
-  return { openAddForm, closeAddForm, scheduleAddPreview, canSubmitAddForm, submitAddForm, openEditForm, submitEditForm, dispose };
-}
-
-/** Summarises how much of this week's use Broam's preview shows moving into the new budget. */
-function movedUseTextFromPreview(effect) {
-  if (!effect?.budget || !effect.division) return null;
-  const created = effect.division.budgets.find((b) => b.id === effect.budget);
-  if (!created) return null;
-  const parts = [];
-  for (const bp of created.pools ?? []) {
-    if (bp.used > 0) parts.push(`${pct(bp.used)} of ${poolNameById(effect.division, bp.pool)}`);
-  }
-  return parts.length > 0 ? andList(parts) : null;
+  return {
+    openAddForm,
+    closeAddForm,
+    scheduleAddPreview,
+    canSubmitAddForm,
+    submitAddForm,
+    openEditForm,
+    closeEditForm,
+    scheduleEditPreview,
+    canSubmitEditForm,
+    submitEditForm,
+    dispose,
+  };
 }
 
 export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
@@ -314,6 +462,10 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 
   const activeDivision = draft.effect?.division ?? baseDivision;
   const lines = [];
+
+  if (draft.conflictMessage) {
+    lines.push(h("p", { class: "b-error", role: "alert" }, draft.conflictMessage));
+  }
 
   if (draft.parseErrors.size > 0) {
     for (const [key, message] of draft.parseErrors.entries()) {
@@ -513,9 +665,11 @@ export function renderAddBudget(ctx) {
 
   const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
   const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
-  const movedUseText = form.covers.length > 0 ? movedUseTextFromPreview(form.effect) : null;
 
   const saysNodes = [];
+  if (form.conflictMessage) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.conflictMessage));
+  }
   if (form.plan?.estimate?.pools?.length) {
     const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
     const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
@@ -773,7 +927,9 @@ export function renderAddBudget(ctx) {
         h,
         overview,
         value: form.covers,
-        movedUseText,
+        effectCovers: form.effect?.covers ?? null,
+        effectDivision: displayDivision,
+        selfId: form.effect?.budget ?? null,
         onChange: (next) => {
           form.covers = next;
           scheduleAddPreview(true);
@@ -803,14 +959,55 @@ export function renderAddBudget(ctx) {
 }
 
 export function renderEditBudget(ctx, budget) {
-  const { doc, h, state, canSendChange, getPress, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
   const editPress = getPress(`budget.edit:${budget.id}`);
+  const removePress = getPress(`rm-budget-${budget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
+  const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
   const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
+  const displayDivision = editing.effect?.division ?? overview.division;
+
+  const saysNodes = [];
+  if (editing.conflictMessage) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.conflictMessage));
+  }
+  if (editing.refusal) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.refusal.message));
+  } else if (editing.effect) {
+    const lines = renderEffectLines({ h, division: displayDivision, effect: editing.effect, primaryTargetKey: `budget:${budget.id}` });
+    if (lines.length > 0) saysNodes.push(h("p", null, lines));
+  } else if (editing.previewing) {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  }
+
+  if (editPress?.stage === "checking") {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…"));
+  } else if (editing.previewError) {
+    saysNodes.push(
+      h(
+        "p",
+        { class: "b-error", role: "alert" },
+        editing.previewError,
+        " ",
+        h(
+          "button",
+          {
+            type: "button",
+            class: "b-link b-strong",
+            "data-focus": `retry-edit-preview-btn-${budget.id}`,
+            onclick: () => scheduleEditPreview(true),
+          },
+          "Retry preview",
+        ),
+      ),
+    );
+  } else if (editing.error) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.error));
+  }
 
   return h(
     "form",
@@ -820,9 +1017,8 @@ export function renderEditBudget(ctx, budget) {
       novalidate: true,
       onkeydown: (e) => {
         if (e.key === "Escape") {
-          state.editForm = null;
-          setPendingFocus(`edit-btn-${budget.id}`);
-          render();
+          e.preventDefault();
+          closeEditForm(budget.id);
         }
       },
       onsubmit: (e) => {
@@ -849,21 +1045,23 @@ export function renderEditBudget(ctx, budget) {
             "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
             oninput: (e) => {
               editing.name = e.currentTarget.value;
+              scheduleEditPreview(false);
             },
           }),
           editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
         ),
-        editPress?.stage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
-        editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
+        saysNodes.length > 0 ? h("div", { class: "b-says", role: "status", "aria-live": "polite" }, saysNodes) : null,
       ),
       renderCovers({
         doc,
         h,
         overview,
         value: editing.covers,
+        effectCovers: editing.effect?.covers ?? null,
+        effectDivision: displayDivision,
         onChange: (next) => {
           editing.covers = next;
-          render();
+          scheduleEditPreview(true);
         },
         selfId: budget.id,
         epic: isEpic,
@@ -881,34 +1079,48 @@ export function renderEditBudget(ctx, budget) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: !canSendChange() || Boolean(editPress) },
+        { type: "submit", class: "b-btn b-primary", disabled: !canSubmitEditForm(editing) },
         editBusy ? createIcon(doc, "loader-circle", "spin") : null,
         editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
       ),
       btn({
         kind: "b-ghost",
         text: "Cancel",
-        disabled: editBusy,
-        onclick: () => {
-          state.editForm = null;
-          setPendingFocus(`edit-btn-${budget.id}`);
-          render();
-        },
+        disabled: editBusy || removeBusy,
+        onclick: () => closeEditForm(budget.id),
       }),
       btn({
         kind: "b-ghost b-danger b-end",
-        iconName: "trash-2",
-        text: "Remove budget",
-        disabled: Boolean(editPress) || mutationsDisabled(),
+        iconName: removeBusy ? "loader-circle" : "trash-2",
+        text: removeBusy ? "Removing…" : "Remove budget",
+        disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
         onclick: () => {
           if (!canSendChange()) return;
-          state.openedBudgetId = null;
-          state.editForm = null;
-          void runAction({
-            key: `rm-budget-${budget.id}`,
+          editing.conflictMessage = null;
+          editing.error = null;
+          void startPress({
+            scopeKey: `rm-budget-${budget.id}`,
             action: "budget.remove",
-            payload: { budget: budget.id },
+            payload: { revision: state.overview.division.revision, budget: budget.id },
+            label: `Remove ${budget.name}`,
             summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+            onOk: () => {
+              state.openedBudgetId = null;
+              state.editForm = null;
+            },
+            onRefused: (refused) => {
+              if (state.editForm === editing) {
+                if (refused.code === "division-changed") {
+                  editing.conflictMessage = refused.message;
+                  editing.rebasePending = true;
+                } else {
+                  editing.error = refused.message;
+                }
+              }
+            },
+            onLocalError: (message) => {
+              if (state.editForm === editing) editing.error = message;
+            },
           });
         },
       }),

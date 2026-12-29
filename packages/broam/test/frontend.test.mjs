@@ -228,6 +228,12 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
     calls.push({ action, payload });
     if (action === "overview") return { result: { result: overview } };
     if (action === "budget.preview") {
+      const covers = (payload.budget.covers ?? []).map((source) => {
+        if (source.kind === "project" && source.project === "project-store") {
+          return { source, from: { id: "storefront", name: "Storefront" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [{ pool: "claude/7d", used: 50.6 }] };
+        }
+        return { source, from: source.kind === "thread-group" ? null : { id: "unassigned", name: "Unassigned" }, to: { id: "docs-and-tools", name: "Docs and tools" }, used: [] };
+      });
       return {
         result: {
           result: {
@@ -237,6 +243,7 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
             notes: [],
             opens: [],
             closes: [],
+            covers,
             offers: [{ pool: "antigravity/gemini-weekly", share: 35 }],
           },
         },
@@ -300,11 +307,11 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   shareInput.value = "15";
   shareInput.dispatchEvent(new view.win.Event("input", { bubbles: true }));
 
-  // Tick a project owned by Storefront -> shows Moves from Storefront and consequence.
+  // Tick a project owned by Storefront -> shows Moves from Storefront and moved usage from Broam's preview.
   view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-store"]`).click();
   await settle(200);
   assert.match(view.text(), /Moves from Storefront/u);
-  assert.match(view.text(), /This week’s use moves with it\./u);
+  assert.match(view.text(), /Moves 50\.6% of Claude this week\./u);
   // Untick Storefront and tick uncovered project + thread group instead.
   view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-store"]`).click();
   view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-deps"]`).click();
@@ -463,6 +470,14 @@ test("slow budget.preview keeps bar and table on base division until preview arr
             notes: [],
             opens: [],
             closes: [],
+            covers: [
+              {
+                source: { kind: "project", workspace: WS_BUILD, project: "project-deps" },
+                from: { id: "unassigned", name: "Unassigned" },
+                to: { id: "docs-refresh", name: "Docs refresh" },
+                used: [{ pool: "claude/7d", used: 4.2 }],
+              },
+            ],
             offers: [],
           },
         },

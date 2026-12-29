@@ -810,3 +810,101 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   const wsCallsAfterRetry = recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId);
   assert.equal(wsCallsAfterRetry.length, 2, "Try again must send the exact same change-id once in Chromium");
 });
+
+test("Chromium browser test: edit preview with environment fallback, stale-revision conflict without auto-resend, and caller switch", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  let serverOverview = makeOverview({ caller: "caller-ana-chromium-1" });
+  serverOverview.division.revision = 4;
+  serverOverview.workspaces[0]["covered-by"] = "billing";
+  const recorded = [];
+  let activeCaller = "caller-ana-chromium-1";
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload), caller: activeCaller });
+    if (action === "overview") {
+      const ov = structuredClone(serverOverview);
+      ov.caller = activeCaller;
+      return { result: { result: ov } };
+    }
+    if (action === "budget.preview") {
+      const next = structuredClone(serverOverview.division);
+      const b = next.budgets.find((x) => x.id === payload.budget);
+      const covers = [];
+      if (b) {
+        const hasStore = payload.covers.some((s) => s.kind === "project" && s.project === "project-store");
+        if (!hasStore && b.covers.some((s) => s.kind === "project" && s.project === "project-store")) {
+          covers.push({
+            source: { kind: "project", workspace: WS, project: "project-store" },
+            from: { id: "storefront", name: "Storefront" },
+            to: { id: "billing", name: "Billing" },
+            used: [{ pool: "claude/7d", used: 8.4 }],
+          });
+        }
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return {
+        result: {
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+        },
+      };
+    }
+    if (action === "budget.edit") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) {
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  const browser = await launchBrowser();
+  const page = await browser.newPage({ width: 1280, height: 900 });
+  t.after(async () => {
+    await page.close();
+    await browser.close();
+    await harness.close();
+  });
+
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+
+  // Open Edit Budget on Storefront, untick project-store -> preview shows "Moves to Billing · 8.4% of Claude" (environment fallback, not Unassigned).
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-storefront"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"edit-btn-storefront\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="edit-btn-storefront"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus="edit-storefront-chk-pr:${WS}/project-store"]') !== null`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="edit-storefront-chk-pr:${WS}/project-store"]').click()`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Moves to Billing")');
+
+  const coverText = await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail").textContent');
+  assert.match(coverText, /Moves to Billing · 8\.4% of Claude/);
+  assert.match(coverText, /Moves 8\.4% of Claude this week\./);
+
+  // Another person advances revision to 5 before Ana presses Save.
+  serverOverview.division.revision = 5;
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]").click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail")?.textContent.includes("The division of the week changed since you saw it.")');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]")?.disabled === false');
+
+  assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 1, "must not auto-resend budget.edit after refusal");
+  assert.equal(recorded.filter((r) => r.action === "budget.edit")[0].payload.revision, 4);
+
+  // Second explicit press saves with revision 5 and produces Undo.
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]").click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 2);
+  assert.equal(recorded.filter((r) => r.action === "budget.edit")[1].payload.revision, 5);
+
+  // Caller switches to Bob without Kiroshi sign-out signal -> Undo from Alice disappears!
+  activeCaller = "caller-bob-chromium-2";
+  await page.evaluate(`window.__broamTest.remount()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") === null');
+});
