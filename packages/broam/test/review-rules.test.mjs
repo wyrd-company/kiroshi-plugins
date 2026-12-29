@@ -2223,12 +2223,16 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   serverOverview.division.revision += 1;
   const revWithNewBudget = serverOverview.division.revision;
 
+  const overviewsBeforeShare = seen.filter((c) => c.action === "overview").length;
+  const previewsBeforeShare = seen.filter((c) => c.action === "shares.preview").length;
   env.root.querySelector('[data-focus="bar-share-budget:storefront"]').click();
   await waitTick(10);
   const shareInp = env.root.querySelector('[data-focus="bar-share-budget:storefront-input"]');
   shareInp.value = "45";
   shareInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(240);
+  assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeShare, "newer shares.preview revision must reload overview first");
+  assert.ok(seen.filter((c) => c.action === "shares.preview").length >= previewsBeforeShare + 2, "shares.preview must re-run after reloading overview");
   assert.match(env.root.textContent, /Docs team/, "overview synced so newly added budget is visible");
   assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
   env.root.querySelector('[data-focus="save-shares-btn"]').click();
