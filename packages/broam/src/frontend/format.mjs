@@ -228,6 +228,27 @@ export function rebaseField({ prevBase, nextBase, current, same = Object.is }) {
   return { value: current, changed: userChanged, conflict: false };
 }
 
+/**
+ * Single rule for every choice field (<select>) when its available choices renew:
+ * a choice that is still available (or equals what is saved, or is empty when allowed) stays;
+ * a gone choice falls back to what is saved (`saved`, the value the form started from), never to nothing
+ * unless `saved` itself is empty and allowed, or falls back to the first remaining valid choice for new-item forms.
+ */
+export function reconcileChoiceField({ current, saved, validValues, allowEmpty = false, savedAlwaysValid = false }) {
+  const cur = current ?? "";
+  const base = saved ?? "";
+  const list = validValues ?? [];
+  const valid = new Set(list);
+  if (cur === "" && allowEmpty) return { value: cur, conflict: false };
+  if (cur === base && (savedAlwaysValid || valid.has(base) || (base === "" && allowEmpty))) {
+    return { value: cur, conflict: false };
+  }
+  if (valid.has(cur)) return { value: cur, conflict: false };
+  const baseUsable = base !== "" ? savedAlwaysValid || valid.has(base) : allowEmpty;
+  const fallback = baseUsable ? base : list[0] ?? base;
+  return { value: fallback, conflict: true };
+}
+
 export function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }

@@ -67,6 +67,7 @@ function makeHostHtml(features = {}) {
   <script type="module">
     import plugin from "/frontend.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+    const settled = { overview: 0, threads: 0, thread: 0 };
     const host = {
       getSettings: () => settings,
       onSettingsChange: () => () => {},
@@ -76,15 +77,24 @@ function makeHostHtml(features = {}) {
       navigate: () => {},
       reportError: () => {},
       async callOperation(operation, options) {
-        const res = await fetch("/api/call", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ operation, target: options.target, input: options.input }),
-          signal: options.signal,
-        });
-        const body = await res.json();
-        if (!res.ok) throw Object.assign(new Error(body.message || "Call failed"), { code: body.code || "backend_failed" });
-        return body;
+        const actionName = options?.input?.action;
+        try {
+          const res = await fetch("/api/call", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ operation, target: options.target, input: options.input }),
+            signal: options.signal,
+          });
+          const body = await res.json();
+          if (!res.ok) throw Object.assign(new Error(body.message || "Call failed"), { code: body.code || "backend_failed" });
+          return body;
+        } finally {
+          if (actionName && actionName in settled) {
+            Promise.resolve().then(() => {
+              settled[actionName] += 1;
+            });
+          }
+        }
       },
     };
     const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
@@ -112,6 +122,7 @@ function makeHostHtml(features = {}) {
     };
     mountPage();
     window.__broamTest = {
+      settled,
       getRoot: () => document.getElementById("mount").shadowRoot,
       getDetailsRoot: () => document.getElementById("details-mount").shadowRoot,
       triggerRenewal: () => document.dispatchEvent(new Event("visibilitychange")),
@@ -184,6 +195,14 @@ async function waitFor(page, expr, timeoutMs = 4000) {
   throw new Error(`Timed out waiting for: ${expr}`);
 }
 
+async function renewAndWaitOn(page, { action = "overview", domReadyExpr = null } = {}) {
+  const before = await page.evaluate(`window.__broamTest.settled[${JSON.stringify(action)}]`);
+  await page.evaluate("window.__broamTest.triggerRenewal()");
+  await waitFor(page, `window.__broamTest.settled[${JSON.stringify(action)}] > ${before}`);
+  await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+  if (domReadyExpr) await waitFor(page, domReadyExpr);
+}
+
 async function centerOf(page, selector, rootExpr = "window.__broamTest.getRoot()") {
   const rect = await page.evaluate(`(() => {
     const el = ${rootExpr}.querySelector(${JSON.stringify(selector)});
@@ -220,11 +239,12 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     blocked: null,
     "held-run": null,
     label: {
-      owner: { value: "storefront", source: "rule" },
-      "work-type": { value: "building", source: "rule" },
+      owner: { value: "storefront", from: "thread" },
+      "work-type": { value: "building", from: "thread" },
     },
   });
   let overviewCount = 0;
+  let threadsCount = 0;
   const recorded = [];
 
   const harness = await startHarness(async ({ action, payload }) => {
@@ -237,6 +257,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
       return { result: { result: structuredClone(serverThread) } };
     }
     if (action === "threads") {
+      threadsCount += 1;
       return {
         result: {
           result: {
@@ -247,6 +268,9 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
           },
         },
       };
+    }
+    if (action === "thread.label") {
+      return { result: { result: structuredClone(serverThread) } };
     }
     if (action === "shares.preview") {
       return {
@@ -295,15 +319,9 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
-  };
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+
+  const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 
   await page.goto(harness.url);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\') !== null');
@@ -327,7 +345,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     { "work-type": "auditing", used: [] },
     ...serverOverview["work-types"],
   ];
-  await renewAndWait();
+  await renewAndWait('[...window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\').options].some((o) => o.value === "auditing")');
 
   const afterPrepend = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();
@@ -371,7 +389,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     most: 100,
     pools: serverOverview.division.pools.map((p) => ({ pool: p.id, share: 15, used: 0, differs: false, state: "open", "reopens-at": null })),
   });
-  await renewAndWait();
+  await renewAndWait('![...window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\').options].some((o) => o.value === "review")');
   const afterGoneCap = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();
     const sel = root.querySelector('[data-focus="cap-type-select"]');
@@ -399,13 +417,13 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
   alphaBudget.id = "alpha";
   alphaBudget.name = "Alpha";
   serverOverview.division.budgets.unshift(alphaBudget);
-  await renewAndWait();
+  await renewAndWait('[...window.__broamTest.getRoot().querySelector(\'[data-focus="af-in"]\').options].some((o) => o.value === "alpha")');
   assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="af-in"]\').value'), "storefront");
 
   // Remove Storefront -> af-in drops back to "" (None) with conflict sentence.
   serverOverview.division.revision += 1;
   serverOverview.division.budgets = serverOverview.division.budgets.filter((b) => b.id !== "storefront" && b.product !== "storefront");
-  await renewAndWait();
+  await renewAndWait('![...window.__broamTest.getRoot().querySelector(\'[data-focus="af-in"]\').options].some((o) => o.value === "storefront")');
   const afterGoneProd = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();
     const sel = root.querySelector('[data-focus="af-in"]');
@@ -438,7 +456,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
   aaBudget.name = "Aardvark";
   serverOverview.division.budgets.unshift(aaBudget);
   serverOverview["work-types"].unshift({ "work-type": "analysis", used: [] });
-  await renewAndWait();
+  await renewDetailsChoicesAndWait('[...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-budget"]\').options].some((o) => o.value === "aardvark")');
   const detailsSelectState = await page.evaluate(`(() => {
     const dr = window.__broamTest.getDetailsRoot();
     return {
@@ -448,9 +466,9 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
   })()`);
   assert.deepEqual(detailsSelectState, { budgetVal: "billing", typeVal: "review" });
 
-  // Remove Billing from overview -> details-label-budget drops Billing with conflict notice.
+  // Remove Billing from choices -> details-label-budget falls back to saved budget (Storefront) with conflict notice.
   serverOverview.division.budgets = serverOverview.division.budgets.filter((b) => b.id !== "billing");
-  await renewAndWait();
+  await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-budget"]\').options].some((o) => o.value === "billing")');
   const detailsAfterGone = await page.evaluate(`(() => {
     const dr = window.__broamTest.getDetailsRoot();
     const bSel = dr.querySelector('[data-focus="details-label-budget"]');
@@ -461,8 +479,47 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     };
   })()`);
   assert.equal(detailsAfterGone.hasBilling, false);
-  assert.notEqual(detailsAfterGone.budgetVal, "billing");
+  assert.equal(detailsAfterGone.budgetVal, "storefront/checkout-epic");
   assert.equal(detailsAfterGone.hasNotice, true);
+
+  // 1e. Round 2 Rule 1 (r5091873415): disappearing temporary work-type choice falls back to saved "building", NOT None,
+  // and Save does not clear the saved work-type label.
+  serverOverview["work-types"].push({ "work-type": "release-prep", used: [] });
+  await renewDetailsChoicesAndWait('[...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    tSel.value = "release-prep";
+    tSel.dispatchEvent(new Event("change", { bubbles: true }));
+    tSel.focus();
+  })()`);
+  serverOverview["work-types"] = serverOverview["work-types"].filter((w) => w["work-type"] !== "release-prep");
+  await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
+  const afterGoneType = await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const tSel = dr.querySelector('[data-focus="details-label-type"]');
+    return {
+      typeVal: tSel.value,
+      displayedText: tSel.selectedOptions[0]?.textContent ?? null,
+      hasTemp: [...tSel.options].some((o) => o.value === "release-prep"),
+      hasNotice: dr.querySelector(".w-form").textContent.includes("The thread's type of work changed since you saw it."),
+    };
+  })()`);
+  assert.deepEqual(afterGoneType, {
+    typeVal: "building",
+    displayedText: "Building",
+    hasTemp: false,
+    hasNotice: true,
+  });
+  // Uncheck "Move this week's use" and click Save -> must send ZERO thread.label requests (never clears "building").
+  await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const chk = dr.querySelector('[data-focus="details-label-whole"]');
+    if (chk.checked) chk.click();
+    dr.querySelector('[data-action="label-save"]').click();
+  })()`);
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
+  assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0, "gone work-type fallback must never clear the saved label");
 });
 
 test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move validate session, budget existence, and starting share", async (t) => {
@@ -498,10 +555,24 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
       return { result: { result: structuredClone(serverOverview) } };
     }
     if (action === "shares.preview") {
+      const div = structuredClone(serverOverview.division);
+      for (const c of payload.changes) {
+        if (c.target?.kind === "budget") {
+          const b = div.budgets.find((x) => x.id === c.target.budget);
+          if (b && c.share !== null) {
+            b.share = c.share;
+            b["share-beside-epics"] = c.share;
+            for (const bp of b.pools) {
+              bp.share = c.share;
+              bp.own.share = c.share;
+            }
+          }
+        }
+      }
       return {
         result: {
           result: {
-            division: structuredClone(serverOverview.division),
+            division: div,
             budget: null,
             changes: payload.changes.map((c) => ({ target: c.target, pool: c.pool, from: 15, to: c.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 15 } })),
             notes: [],
@@ -512,6 +583,10 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
           },
         },
       };
+    }
+    if (action === "shares.save") {
+      serverOverview.division.revision += 1;
+      return { result: { result: { division: structuredClone(serverOverview.division), change: "ch-share-save", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -524,15 +599,7 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 80));
-  };
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
 
   await page.goto(harness.url);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\') !== null');
@@ -653,6 +720,94 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
     };
   })()`);
   assert.deepEqual(afterKeyPeer, { billingText: "11%", hasConflict: true, hasSave: false });
+
+  // 2f. Round 2 Rule 2 (r5091873606): peer edit to Billing keeps unrelated pending keyboard edit on Checkout,
+  // rebases Checkout onto the new division, re-previews ONLY Checkout, and lets Save commit Checkout.
+  serverOverview = makeForCaller("bob", 15);
+  serverOverview.division.revision += 5;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "15%"');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:storefront/checkout-epic"]\').focus()');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false');
+
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\').focus()');
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false && window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "16%"');
+
+  const bothPreview = [...recorded].reverse().find((r) => r.action === "shares.preview");
+  assert.equal(bothPreview.payload.changes.length, 2, "preview must hold both Checkout and Billing pending edits");
+
+  const previewsBeforePeerBilling = recorded.filter((r) => r.action === "shares.preview").length;
+  serverOverview = makeForCaller("bob", 10);
+  serverOverview.division.revision += 6;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false && window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "10%"');
+
+  const survivingCheck = await page.evaluate(`(() => {
+    const root = window.__broamTest.getRoot();
+    return {
+      billingText: root.querySelector('[data-focus="bar-share-budget:billing"]').textContent,
+      checkoutText: root.querySelector('[data-focus="bar-share-budget:storefront/checkout-epic"]').textContent,
+      hasConflict: root.querySelector(".d-says").textContent.includes("The division of the week changed since you saw it."),
+      saveEnabled: root.querySelector('[data-action="save-shares"]')?.disabled === false,
+    };
+  })()`);
+  assert.deepEqual(survivingCheck, {
+    billingText: "10%",
+    checkoutText: "41%",
+    hasConflict: true,
+    saveEnabled: true,
+  });
+  const afterPreviews = recorded.filter((r) => r.action === "shares.preview").slice(previewsBeforePeerBilling);
+  assert.ok(afterPreviews.length >= 1, "surviving Checkout edit must be re-previewed on the new division");
+  assert.deepEqual(
+    afterPreviews.at(-1).payload.changes.map((c) => c.target),
+    [{ kind: "budget", budget: "storefront/checkout-epic" }],
+    "re-preview must contain ONLY the surviving Checkout edit",
+  );
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\') === null');
+  const shareSave = recorded.find((r) => r.action === "shares.save");
+  assert.deepEqual(
+    shareSave.payload.changes.map((c) => c.target),
+    [{ kind: "budget", budget: "storefront/checkout-epic" }],
+    "Save must send ONLY Checkout's surviving edit",
+  );
+
+  // 2g. Round 2 Rule 3 (r5091873757): auto-repeats of a held key whose gesture ended do nothing until keyup and a fresh press.
+  serverOverview = makeForCaller("bob", 15);
+  serverOverview.division.revision += 7;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "15%"');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\').focus()');
+  // Hold ArrowRight down WITHOUT keyUp.
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: false, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false');
+
+  // Peer changes Billing 15% -> 10% and renews while ArrowRight stays held.
+  serverOverview = makeForCaller("bob", 10);
+  serverOverview.division.revision += 8;
+  await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "10%" && window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\') === null');
+
+  // Deliver two auto-repeats of the same held ArrowRight BEFORE keyUp -> must do NOTHING!
+  const previewsBeforeRepeats = recorded.filter((r) => r.action === "shares.preview").length;
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: true, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: true, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeRepeats, "auto-repeats of a canceled held key must not preview");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').textContent'), "10%");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')'), null);
+
+  // Release ArrowRight, then press anew -> fresh press moves 10% -> 11% and previews cleanly!
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", autoRepeat: false, windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false && window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\')?.textContent === "11%"');
+  assert.equal(recorded.filter((r) => r.action === "shares.preview").length, previewsBeforeRepeats + 1, "fresh press after keyup must start a new edit");
 });
 
 test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-stability test across two identical renewals", async (t) => {
@@ -773,15 +928,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  };
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
 
   const assertAllElementsStableAcrossTwoRenewals = async (stateLabel) => {
     await page.evaluate("window.__domSnap = [...window.__broamTest.getRoot().querySelectorAll('*')]");
@@ -1021,15 +1168,9 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
-  };
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+
+  const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 
   await page.goto(harness.url);
   const docsBtnSel = `[data-action="ws-hold"][data-workspace-id="${WS_DOCS}"]`;
@@ -1111,15 +1252,9 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
     await harness.close();
   });
 
-  const renewAndWait = async () => {
-    const before = overviewCount;
-    await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
-  };
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+
+  const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 
   await page.goto(harness.url);
   await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll(".b-ready > li").length === 2');

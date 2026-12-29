@@ -322,6 +322,27 @@ function rebaseField({ prevBase, nextBase, current, same = Object.is }) {
   return { value: current, changed: userChanged, conflict: false };
 }
 
+/**
+ * Single rule for every choice field (<select>) when its available choices renew:
+ * a choice that is still available (or equals what is saved, or is empty when allowed) stays;
+ * a gone choice falls back to what is saved (`saved`, the value the form started from), never to nothing
+ * unless `saved` itself is empty and allowed, or falls back to the first remaining valid choice for new-item forms.
+ */
+function reconcileChoiceField({ current, saved, validValues, allowEmpty = false, savedAlwaysValid = false }) {
+  const cur = current ?? "";
+  const base = saved ?? "";
+  const list = validValues ?? [];
+  const valid = new Set(list);
+  if (cur === "" && allowEmpty) return { value: cur, conflict: false };
+  if (cur === base && (savedAlwaysValid || valid.has(base) || (base === "" && allowEmpty))) {
+    return { value: cur, conflict: false };
+  }
+  if (valid.has(cur)) return { value: cur, conflict: false };
+  const baseUsable = base !== "" ? savedAlwaysValid || valid.has(base) : allowEmpty;
+  const fallback = baseUsable ? base : list[0] ?? base;
+  return { value: fallback, conflict: true };
+}
+
 function poolNameById(division, poolId) {
   return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
 }
@@ -2705,6 +2726,7 @@ function renderBar({
   onDragLive,
   onDragCancel,
   onDragCommit,
+  onKeyStart,
   onKeyMove,
   onType,
   onText,
@@ -2910,6 +2932,7 @@ function renderBar({
           else if (event.key === "End") next = max;
           if (next !== null) {
             event.preventDefault();
+            if (onKeyStart && !onKeyStart(event, key)) return;
             if (next !== now) {
               const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
               (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart);
@@ -3603,7 +3626,8 @@ function renderReady(ctx) {
     iconName: "plus",
     text: "Add work",
     onclick: () => {
-      state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
+      const initialKey = candidates[0]?.key ?? "";
+      state.readyForm = { baseChoiceKey: initialKey, choiceKey: initialKey, savingStage: null, pendingChangeId: null, error: null };
       setPendingFocus("ready-select");
       render();
     },
@@ -3611,8 +3635,14 @@ function renderReady(ctx) {
 
   let formNode = null;
   if (readyForm) {
-    if (readyForm.choiceKey && !candidates.some((c) => c.key === readyForm.choiceKey)) {
-      readyForm.choiceKey = candidates[0]?.key ?? "";
+    const readyRes = reconcileChoiceField({
+      current: readyForm.choiceKey,
+      saved: readyForm.baseChoiceKey,
+      validValues: candidates.map((c) => c.key),
+      allowEmpty: candidates.length === 0,
+    });
+    if (readyRes.conflict) {
+      readyForm.choiceKey = readyRes.value;
       readyForm.error = DIVISION_CHANGED_MESSAGE;
     }
     const chosen = candidates.find((c) => c.key === readyForm.choiceKey) ?? null;
@@ -4201,6 +4231,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       key,
       returnFocusKey,
       name,
+      baseProduct: product ?? "",
       product,
       owner,
       shareText: String(shareText ?? ""),
@@ -4251,10 +4282,16 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const validPools = new Set((nextOverview?.division?.pools ?? []).map((p) => p.id));
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
 
-    if (form.product && !form.owner) {
-      const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-      if (!hasProduct) {
-        form.product = null;
+    if (!form.owner) {
+      const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+      const prodRes = reconcileChoiceField({
+        current: form.product ?? "",
+        saved: form.baseProduct ?? "",
+        validValues: productIds,
+        allowEmpty: true,
+      });
+      if (prodRes.conflict) {
+        form.product = prodRes.value || null;
         hadConflict = true;
       }
     }
@@ -4277,10 +4314,16 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
 
   function reconcileAddSelectOnOverview(nextOverview) {
     const form = state.addForm;
-    if (!form || !form.product || form.owner) return false;
-    const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-    if (hasProduct) return false;
-    form.product = null;
+    if (!form || form.owner) return false;
+    const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+    const prodRes = reconcileChoiceField({
+      current: form.product ?? "",
+      saved: form.baseProduct ?? "",
+      validValues: productIds,
+      allowEmpty: true,
+    });
+    if (!prodRes.conflict) return false;
+    form.product = prodRes.value || null;
     form.conflictMessage = DIVISION_CHANGED_MESSAGE;
     form.effect = null;
     form.previewedKey = null;
@@ -5000,7 +5043,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 }
 
 function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -5078,6 +5121,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
+        onKeyStart,
         onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
@@ -5123,7 +5167,7 @@ function renderAddBudget(ctx) {
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
-  const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+  const products = overview.division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
   const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
@@ -6432,10 +6476,12 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     const available = (state.overview?.["work-types"] ?? []).map((wt) => wt["work-type"]).filter((slug) => !existingTypes.has(slug));
     const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((slug) => !existingTypes.has(slug));
     const choices = [...new Set([...available, ...defaults])];
+    const initialType = workType ?? choices[0] ?? "__custom__";
     state.capEdit = {
       workType,
       returnFocusKey: workType ? (poolId ? `cap-cell-${workType}-${poolId}` : `cap-share-${workType}`) : "add-limit-btn",
-      selectedType: workType ?? choices[0] ?? "",
+      baseSelectedType: initialType,
+      selectedType: initialType,
       customType: "",
       poolId,
       text: String(text),
@@ -6506,12 +6552,17 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
   function reconcileCapSelectOnOverview(nextOverview) {
     const cap = state.capEdit;
     if (!cap || cap.workType !== null) return false;
-    if (!cap.selectedType || cap.selectedType === "__custom__") return false;
-    const choices = availableNewCapTypes(nextOverview);
-    if (choices.includes(cap.selectedType)) return false;
+    const choices = [...availableNewCapTypes(nextOverview), "__custom__"];
+    const res = reconcileChoiceField({
+      current: cap.selectedType,
+      saved: cap.baseSelectedType,
+      validValues: choices,
+      allowEmpty: false,
+    });
+    if (!res.conflict) return false;
     capPreviewController?.abort();
     clearCapTimer();
-    cap.selectedType = choices[0] ?? "__custom__";
+    cap.selectedType = res.value;
     cap.text = "";
     cap.clear = false;
     cap.effect = null;
@@ -6527,10 +6578,16 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
 
   function rebaseCapEdit(cap, nextOverview) {
     const prevOverview = cap.rowsOverview ?? nextOverview;
-    if (cap.workType === null && cap.selectedType && cap.selectedType !== "__custom__") {
-      const choices = availableNewCapTypes(nextOverview);
-      if (!choices.includes(cap.selectedType)) {
-        cap.selectedType = choices[0] ?? "__custom__";
+    if (cap.workType === null) {
+      const choices = [...availableNewCapTypes(nextOverview), "__custom__"];
+      const res = reconcileChoiceField({
+        current: cap.selectedType,
+        saved: cap.baseSelectedType,
+        validValues: choices,
+        allowEmpty: false,
+      });
+      if (res.conflict) {
+        cap.selectedType = res.value;
         cap.text = "";
         cap.clear = false;
         cap.conflictMessage = DIVISION_CHANGED_MESSAGE;
@@ -7729,28 +7786,64 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
+  // Tracks the currently held slider key: { targetKey, key, code, canceled }.
+  // A repeat belongs only to the gesture its first press began; once ended, repeats do nothing until keyup + a new press.
+  let heldSliderKey = null;
+  const cancelHeldSliderKey = () => {
+    if (heldSliderKey) heldSliderKey.canceled = true;
+  };
+  const onWindowKeyUp = (e) => {
+    if (!heldSliderKey) return;
+    if (e.key === heldSliderKey.key || (e.code && e.code === heldSliderKey.code)) {
+      heldSliderKey = null;
+    }
+  };
+  const onWindowBlur = () => {
+    heldSliderKey = null;
+  };
+  win?.addEventListener("keyup", onWindowKeyUp, true);
+  win?.addEventListener("blur", onWindowBlur);
+
+  const endGestureAndRebaseDraft = (endedDrag, res) => {
+    const shareChanged = res.reason === "share-changed";
+    if (!state.draft) {
+      if (shareChanged) state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+      return;
+    }
+    const hadEntry = state.draft.entries.delete(endedDrag.key);
+    if (state.draft.typing?.key === endedDrag.key) state.draft.typing = null;
+    if (shareChanged && (hadEntry || state.draft.entries.size > 0 || state.draft.typing)) {
+      state.draft.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    }
+    if (rebaseShareDraft(state.draft, state.overview)) {
+      scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
+    } else {
+      const hadConflict = shareChanged || Boolean(state.draft.conflictMessage);
+      previewController?.abort();
+      previewTimer = clearTimer(previewTimer);
+      state.draft = null;
+      if (hadConflict) state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+    }
+  };
+
   const validateActiveGestures = () => {
     const checkCtx = { sessionId: broamStore.sessionId, overview: state.overview };
     if (activeDrag) {
-      const res = checkActiveDrag(activeDrag, checkCtx);
+      const ended = activeDrag;
+      const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         cancelActiveDrag();
         state.drag = null;
-        if (res.reason === "share-changed") {
-          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
-        }
+        endGestureAndRebaseDraft(ended, res);
       }
     }
     if (state.keyDrag) {
-      const res = checkActiveDrag(state.keyDrag, checkCtx);
+      const ended = state.keyDrag;
+      const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         state.keyDrag = null;
-        previewController?.abort();
-        previewTimer = clearTimer(previewTimer);
-        state.draft = null;
-        if (res.reason === "share-changed") {
-          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
-        }
+        cancelHeldSliderKey();
+        endGestureAndRebaseDraft(ended, res);
       }
     }
   };
@@ -7987,6 +8080,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     cancelActiveDrag();
+    cancelHeldSliderKey();
     const returnKey = lastShareReturnFocus;
     lastShareReturnFocus = null;
     state.draft = null;
@@ -8510,6 +8604,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.keyDrag = null;
       state.barConflictMessage = null;
     },
+    onKeyStart: (event, key) => {
+      const sameKey = Boolean(heldSliderKey && (event.key === heldSliderKey.key || (event.code && event.code === heldSliderKey.code)));
+      if (event.repeat || (event.isTrusted && sameKey && heldSliderKey?.canceled)) {
+        return Boolean(heldSliderKey && !heldSliderKey.canceled && heldSliderKey.targetKey === key);
+      }
+      heldSliderKey = { targetKey: key, key: event.key, code: event.code ?? "", canceled: false };
+      return true;
+    },
     onKeyMove: (target, value, poolId, startShare) => {
       const key = targetKey(target);
       state.barConflictMessage = null;
@@ -8745,6 +8847,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
     if (reason === "session") {
       cancelActiveDrag();
+      cancelHeldSliderKey();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -8783,7 +8886,10 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   });
 
   const onVisibilityChange = () => {
-    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
+    if (!signal?.aborted) {
+      if (isPageVisible()) void loadOverview({ silent: true });
+      else heldSliderKey = null;
+    }
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -8794,6 +8900,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   const dispose = () => {
     cancelActiveDrag();
+    heldSliderKey = null;
+    win?.removeEventListener("keyup", onWindowKeyUp, true);
+    win?.removeEventListener("blur", onWindowBlur);
     unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
@@ -8884,7 +8993,7 @@ function buildWithdrawPayload(ov) {
 
 function buildLabelPayload(drawn, form) {
   if (!drawn || !form) return null;
-  const ownerChanged = form.owner !== form.baseOwnerState.selectValue;
+  const ownerChanged = form.owner !== form.baseOwnerState.value;
   const typeChanged = form.workType !== form.baseTypeState.value;
   if (!ownerChanged && !typeChanged && !form.wholePeriod) return null;
   return {
@@ -8930,7 +9039,7 @@ function ownerSelectValue(view) {
 }
 
 function sameOwnerState(a, b) {
-  return a?.selectValue === b?.selectValue && a?.rawValue === b?.rawValue && a?.from === b?.from;
+  return a?.value === b?.value && a?.rawValue === b?.rawValue && a?.from === b?.from;
 }
 
 function sameWorkTypeState(a, b) {
@@ -9177,14 +9286,14 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     if (!form || !nextView) return;
     const nextOwnerVal = ownerSelectValue(nextView, state.choices?.budgets);
     const nextOwnerState = {
-      selectValue: nextOwnerVal,
+      value: nextOwnerVal,
       rawValue: nextView.label?.owner?.value ?? null,
       from: nextView.label?.owner?.from ?? null,
     };
     const currentOwnerState =
-      form.owner === form.baseOwnerState.selectValue
+      form.owner === form.baseOwnerState.value
         ? form.baseOwnerState
-        : { selectValue: form.owner, rawValue: form.owner, from: "thread" };
+        : { value: form.owner, rawValue: form.owner, from: "thread" };
 
     const ownerRebased = rebaseField({
       prevBase: form.baseOwnerState,
@@ -9210,7 +9319,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       same: sameWorkTypeState,
     });
 
-    form.owner = ownerRebased.value.selectValue;
+    form.owner = ownerRebased.value.value;
     form.workType = typeRebased.value.value;
     form.baseLabel = structuredClone(nextView.label);
     form.baseOwnerState = nextOwnerState;
@@ -9243,15 +9352,31 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
         const form = state.labelForm;
-        const budgetIds = new Set(state.choices.budgets.map((b) => b.id));
-        if (budgetIds.size > 0 && form.owner && form.owner !== form.baseOwnerState.selectValue && !budgetIds.has(form.owner)) {
-          form.owner = form.baseOwnerState.selectValue;
-          form.conflictOwner = true;
+        if (state.choices.budgets.length > 0) {
+          const ownerRes = reconcileChoiceField({
+            current: form.owner,
+            saved: form.baseOwnerState.value,
+            validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+            allowEmpty: false,
+            savedAlwaysValid: true,
+          });
+          if (ownerRes.conflict) {
+            form.owner = ownerRes.value;
+            form.conflictOwner = true;
+          }
         }
-        const workTypeSlugs = new Set(state.choices.workTypes);
-        if (workTypeSlugs.size > 0 && form.workType && form.workType !== form.baseTypeState.selectValue && !workTypeSlugs.has(form.workType)) {
-          form.workType = form.baseTypeState.selectValue;
-          form.conflictType = true;
+        if (state.choices.workTypes.length > 0) {
+          const typeRes = reconcileChoiceField({
+            current: form.workType,
+            saved: form.baseTypeState.value,
+            validValues: state.choices.workTypes,
+            allowEmpty: true,
+            savedAlwaysValid: true,
+          });
+          if (typeRes.conflict) {
+            form.workType = typeRes.value;
+            form.conflictType = true;
+          }
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
@@ -9527,7 +9652,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     state.labelForm = {
       baseLabel: structuredClone(drawn.label),
       baseOwnerState: {
-        selectValue: baseOwnerVal,
+        value: baseOwnerVal,
         rawValue: drawn.label?.owner?.value ?? null,
         from: drawn.label?.owner?.from ?? null,
       },

@@ -97,28 +97,64 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   };
 
+  // Tracks the currently held slider key: { targetKey, key, code, canceled }.
+  // A repeat belongs only to the gesture its first press began; once ended, repeats do nothing until keyup + a new press.
+  let heldSliderKey = null;
+  const cancelHeldSliderKey = () => {
+    if (heldSliderKey) heldSliderKey.canceled = true;
+  };
+  const onWindowKeyUp = (e) => {
+    if (!heldSliderKey) return;
+    if (e.key === heldSliderKey.key || (e.code && e.code === heldSliderKey.code)) {
+      heldSliderKey = null;
+    }
+  };
+  const onWindowBlur = () => {
+    heldSliderKey = null;
+  };
+  win?.addEventListener("keyup", onWindowKeyUp, true);
+  win?.addEventListener("blur", onWindowBlur);
+
+  const endGestureAndRebaseDraft = (endedDrag, res) => {
+    const shareChanged = res.reason === "share-changed";
+    if (!state.draft) {
+      if (shareChanged) state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+      return;
+    }
+    const hadEntry = state.draft.entries.delete(endedDrag.key);
+    if (state.draft.typing?.key === endedDrag.key) state.draft.typing = null;
+    if (shareChanged && (hadEntry || state.draft.entries.size > 0 || state.draft.typing)) {
+      state.draft.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    }
+    if (rebaseShareDraft(state.draft, state.overview)) {
+      scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
+    } else {
+      const hadConflict = shareChanged || Boolean(state.draft.conflictMessage);
+      previewController?.abort();
+      previewTimer = clearTimer(previewTimer);
+      state.draft = null;
+      if (hadConflict) state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+    }
+  };
+
   const validateActiveGestures = () => {
     const checkCtx = { sessionId: broamStore.sessionId, overview: state.overview };
     if (activeDrag) {
-      const res = checkActiveDrag(activeDrag, checkCtx);
+      const ended = activeDrag;
+      const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         cancelActiveDrag();
         state.drag = null;
-        if (res.reason === "share-changed") {
-          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
-        }
+        endGestureAndRebaseDraft(ended, res);
       }
     }
     if (state.keyDrag) {
-      const res = checkActiveDrag(state.keyDrag, checkCtx);
+      const ended = state.keyDrag;
+      const res = checkActiveDrag(ended, checkCtx);
       if (!res.holds) {
         state.keyDrag = null;
-        previewController?.abort();
-        previewTimer = clearTimer(previewTimer);
-        state.draft = null;
-        if (res.reason === "share-changed") {
-          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
-        }
+        cancelHeldSliderKey();
+        endGestureAndRebaseDraft(ended, res);
       }
     }
   };
@@ -355,6 +391,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     cancelActiveDrag();
+    cancelHeldSliderKey();
     const returnKey = lastShareReturnFocus;
     lastShareReturnFocus = null;
     state.draft = null;
@@ -878,6 +915,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.keyDrag = null;
       state.barConflictMessage = null;
     },
+    onKeyStart: (event, key) => {
+      const sameKey = Boolean(heldSliderKey && (event.key === heldSliderKey.key || (event.code && event.code === heldSliderKey.code)));
+      if (event.repeat || (event.isTrusted && sameKey && heldSliderKey?.canceled)) {
+        return Boolean(heldSliderKey && !heldSliderKey.canceled && heldSliderKey.targetKey === key);
+      }
+      heldSliderKey = { targetKey: key, key: event.key, code: event.code ?? "", canceled: false };
+      return true;
+    },
     onKeyMove: (target, value, poolId, startShare) => {
       const key = targetKey(target);
       state.barConflictMessage = null;
@@ -1113,6 +1158,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
     if (reason === "session") {
       cancelActiveDrag();
+      cancelHeldSliderKey();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -1151,7 +1197,10 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   });
 
   const onVisibilityChange = () => {
-    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
+    if (!signal?.aborted) {
+      if (isPageVisible()) void loadOverview({ silent: true });
+      else heldSliderKey = null;
+    }
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -1162,6 +1211,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   const dispose = () => {
     cancelActiveDrag();
+    heldSliderKey = null;
+    win?.removeEventListener("keyup", onWindowKeyUp, true);
+    win?.removeEventListener("blur", onWindowBlur);
     unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);

@@ -3,7 +3,7 @@ import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
 import { MAX_REVISION_SYNC } from "./forms.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, workTypeLabel } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, reconcileChoiceField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
@@ -22,10 +22,12 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     const available = (state.overview?.["work-types"] ?? []).map((wt) => wt["work-type"]).filter((slug) => !existingTypes.has(slug));
     const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((slug) => !existingTypes.has(slug));
     const choices = [...new Set([...available, ...defaults])];
+    const initialType = workType ?? choices[0] ?? "__custom__";
     state.capEdit = {
       workType,
       returnFocusKey: workType ? (poolId ? `cap-cell-${workType}-${poolId}` : `cap-share-${workType}`) : "add-limit-btn",
-      selectedType: workType ?? choices[0] ?? "",
+      baseSelectedType: initialType,
+      selectedType: initialType,
       customType: "",
       poolId,
       text: String(text),
@@ -96,12 +98,17 @@ export function createLimitsController({ host, signal, state, canSendChange, has
   function reconcileCapSelectOnOverview(nextOverview) {
     const cap = state.capEdit;
     if (!cap || cap.workType !== null) return false;
-    if (!cap.selectedType || cap.selectedType === "__custom__") return false;
-    const choices = availableNewCapTypes(nextOverview);
-    if (choices.includes(cap.selectedType)) return false;
+    const choices = [...availableNewCapTypes(nextOverview), "__custom__"];
+    const res = reconcileChoiceField({
+      current: cap.selectedType,
+      saved: cap.baseSelectedType,
+      validValues: choices,
+      allowEmpty: false,
+    });
+    if (!res.conflict) return false;
     capPreviewController?.abort();
     clearCapTimer();
-    cap.selectedType = choices[0] ?? "__custom__";
+    cap.selectedType = res.value;
     cap.text = "";
     cap.clear = false;
     cap.effect = null;
@@ -117,10 +124,16 @@ export function createLimitsController({ host, signal, state, canSendChange, has
 
   function rebaseCapEdit(cap, nextOverview) {
     const prevOverview = cap.rowsOverview ?? nextOverview;
-    if (cap.workType === null && cap.selectedType && cap.selectedType !== "__custom__") {
-      const choices = availableNewCapTypes(nextOverview);
-      if (!choices.includes(cap.selectedType)) {
-        cap.selectedType = choices[0] ?? "__custom__";
+    if (cap.workType === null) {
+      const choices = [...availableNewCapTypes(nextOverview), "__custom__"];
+      const res = reconcileChoiceField({
+        current: cap.selectedType,
+        saved: cap.baseSelectedType,
+        validValues: choices,
+        allowEmpty: false,
+      });
+      if (res.conflict) {
+        cap.selectedType = res.value;
         cap.text = "";
         cap.clear = false;
         cap.conflictMessage = DIVISION_CHANGED_MESSAGE;

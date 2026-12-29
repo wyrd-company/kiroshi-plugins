@@ -33,6 +33,7 @@ import {
   parseOverrideAmount,
   pct,
   rebaseField,
+  reconcileChoiceField,
   round1,
   workTypeLabel,
 } from "./format.mjs";
@@ -88,7 +89,7 @@ function buildWithdrawPayload(ov) {
 
 function buildLabelPayload(drawn, form) {
   if (!drawn || !form) return null;
-  const ownerChanged = form.owner !== form.baseOwnerState.selectValue;
+  const ownerChanged = form.owner !== form.baseOwnerState.value;
   const typeChanged = form.workType !== form.baseTypeState.value;
   if (!ownerChanged && !typeChanged && !form.wholePeriod) return null;
   return {
@@ -134,7 +135,7 @@ function ownerSelectValue(view) {
 }
 
 function sameOwnerState(a, b) {
-  return a?.selectValue === b?.selectValue && a?.rawValue === b?.rawValue && a?.from === b?.from;
+  return a?.value === b?.value && a?.rawValue === b?.rawValue && a?.from === b?.from;
 }
 
 function sameWorkTypeState(a, b) {
@@ -381,14 +382,14 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     if (!form || !nextView) return;
     const nextOwnerVal = ownerSelectValue(nextView, state.choices?.budgets);
     const nextOwnerState = {
-      selectValue: nextOwnerVal,
+      value: nextOwnerVal,
       rawValue: nextView.label?.owner?.value ?? null,
       from: nextView.label?.owner?.from ?? null,
     };
     const currentOwnerState =
-      form.owner === form.baseOwnerState.selectValue
+      form.owner === form.baseOwnerState.value
         ? form.baseOwnerState
-        : { selectValue: form.owner, rawValue: form.owner, from: "thread" };
+        : { value: form.owner, rawValue: form.owner, from: "thread" };
 
     const ownerRebased = rebaseField({
       prevBase: form.baseOwnerState,
@@ -414,7 +415,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       same: sameWorkTypeState,
     });
 
-    form.owner = ownerRebased.value.selectValue;
+    form.owner = ownerRebased.value.value;
     form.workType = typeRebased.value.value;
     form.baseLabel = structuredClone(nextView.label);
     form.baseOwnerState = nextOwnerState;
@@ -447,15 +448,31 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
         const form = state.labelForm;
-        const budgetIds = new Set(state.choices.budgets.map((b) => b.id));
-        if (budgetIds.size > 0 && form.owner && form.owner !== form.baseOwnerState.selectValue && !budgetIds.has(form.owner)) {
-          form.owner = form.baseOwnerState.selectValue;
-          form.conflictOwner = true;
+        if (state.choices.budgets.length > 0) {
+          const ownerRes = reconcileChoiceField({
+            current: form.owner,
+            saved: form.baseOwnerState.value,
+            validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+            allowEmpty: false,
+            savedAlwaysValid: true,
+          });
+          if (ownerRes.conflict) {
+            form.owner = ownerRes.value;
+            form.conflictOwner = true;
+          }
         }
-        const workTypeSlugs = new Set(state.choices.workTypes);
-        if (workTypeSlugs.size > 0 && form.workType && form.workType !== form.baseTypeState.selectValue && !workTypeSlugs.has(form.workType)) {
-          form.workType = form.baseTypeState.selectValue;
-          form.conflictType = true;
+        if (state.choices.workTypes.length > 0) {
+          const typeRes = reconcileChoiceField({
+            current: form.workType,
+            saved: form.baseTypeState.value,
+            validValues: state.choices.workTypes,
+            allowEmpty: true,
+            savedAlwaysValid: true,
+          });
+          if (typeRes.conflict) {
+            form.workType = typeRes.value;
+            form.conflictType = true;
+          }
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
@@ -731,7 +748,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     state.labelForm = {
       baseLabel: structuredClone(drawn.label),
       baseOwnerState: {
-        selectValue: baseOwnerVal,
+        value: baseOwnerVal,
         rawValue: drawn.label?.owner?.value ?? null,
         from: drawn.label?.owner?.from ?? null,
       },

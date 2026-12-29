@@ -4,7 +4,7 @@ import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
 import { controlIdentityKey, createIcon, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, reconcileChoiceField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 export const MAX_REVISION_SYNC = 2;
 
@@ -53,6 +53,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       key,
       returnFocusKey,
       name,
+      baseProduct: product ?? "",
       product,
       owner,
       shareText: String(shareText ?? ""),
@@ -103,10 +104,16 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const validPools = new Set((nextOverview?.division?.pools ?? []).map((p) => p.id));
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
 
-    if (form.product && !form.owner) {
-      const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-      if (!hasProduct) {
-        form.product = null;
+    if (!form.owner) {
+      const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+      const prodRes = reconcileChoiceField({
+        current: form.product ?? "",
+        saved: form.baseProduct ?? "",
+        validValues: productIds,
+        allowEmpty: true,
+      });
+      if (prodRes.conflict) {
+        form.product = prodRes.value || null;
         hadConflict = true;
       }
     }
@@ -129,10 +136,16 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 
   function reconcileAddSelectOnOverview(nextOverview) {
     const form = state.addForm;
-    if (!form || !form.product || form.owner) return false;
-    const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
-    if (hasProduct) return false;
-    form.product = null;
+    if (!form || form.owner) return false;
+    const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+    const prodRes = reconcileChoiceField({
+      current: form.product ?? "",
+      saved: form.baseProduct ?? "",
+      validValues: productIds,
+      allowEmpty: true,
+    });
+    if (!prodRes.conflict) return false;
+    form.product = prodRes.value || null;
     form.conflictMessage = DIVISION_CHANGED_MESSAGE;
     form.effect = null;
     form.previewedKey = null;
@@ -852,7 +865,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -930,6 +943,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
+        onKeyStart,
         onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
@@ -975,7 +989,7 @@ export function renderAddBudget(ctx) {
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
-  const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+  const products = overview.division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
   const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);

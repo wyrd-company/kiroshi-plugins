@@ -3,7 +3,7 @@
 // By person, and Models.
 import { isFeatureHidden } from "./constants.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, syncSelectOptions } from "./dom.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, formatClockTime, formatDate, formatLongTime, formatShortTime, pct, poolNameById, round1 } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, formatClockTime, formatDate, formatLongTime, formatShortTime, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function renderHeldList(ctx, heldThreads, listKey = "page") {
@@ -104,7 +104,8 @@ export function renderReady(ctx) {
     iconName: "plus",
     text: "Add work",
     onclick: () => {
-      state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
+      const initialKey = candidates[0]?.key ?? "";
+      state.readyForm = { baseChoiceKey: initialKey, choiceKey: initialKey, savingStage: null, pendingChangeId: null, error: null };
       setPendingFocus("ready-select");
       render();
     },
@@ -112,8 +113,14 @@ export function renderReady(ctx) {
 
   let formNode = null;
   if (readyForm) {
-    if (readyForm.choiceKey && !candidates.some((c) => c.key === readyForm.choiceKey)) {
-      readyForm.choiceKey = candidates[0]?.key ?? "";
+    const readyRes = reconcileChoiceField({
+      current: readyForm.choiceKey,
+      saved: readyForm.baseChoiceKey,
+      validValues: candidates.map((c) => c.key),
+      allowEmpty: candidates.length === 0,
+    });
+    if (readyRes.conflict) {
+      readyForm.choiceKey = readyRes.value;
       readyForm.error = DIVISION_CHANGED_MESSAGE;
     }
     const chosen = candidates.find((c) => c.key === readyForm.choiceKey) ?? null;

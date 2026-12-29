@@ -41,6 +41,7 @@ const HOST_HTML = `<!doctype html>
   <script type="module">
     import plugin from "/frontend.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+    const settled = { overview: 0 };
     const host = {
       getSettings: () => settings,
       onSettingsChange: () => () => {},
@@ -50,15 +51,24 @@ const HOST_HTML = `<!doctype html>
       navigate: () => {},
       reportError: () => {},
       async callOperation(operation, options) {
-        const res = await fetch("/api/call", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ operation, target: options.target, input: options.input }),
-          signal: options.signal,
-        });
-        const body = await res.json();
-        if (!res.ok) throw Object.assign(new Error(body.message || "Call failed"), { code: body.code || "backend_failed" });
-        return body;
+        const actionName = options?.input?.action;
+        try {
+          const res = await fetch("/api/call", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ operation, target: options.target, input: options.input }),
+            signal: options.signal,
+          });
+          const body = await res.json();
+          if (!res.ok) throw Object.assign(new Error(body.message || "Call failed"), { code: body.code || "backend_failed" });
+          return body;
+        } finally {
+          if (actionName && actionName in settled) {
+            Promise.resolve().then(() => {
+              settled[actionName] += 1;
+            });
+          }
+        }
       },
     };
     const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
@@ -69,6 +79,7 @@ const HOST_HTML = `<!doctype html>
     let detailsAc = null;
     let detailsInst = null;
     window.__broamTest = {
+      settled,
       getRoot: () => mountEl.shadowRoot,
       getDetailsRoot: () => document.getElementById("details-mount").shadowRoot,
       triggerRenewal: () => document.dispatchEvent(new Event("visibilitychange")),
@@ -239,15 +250,12 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   });
 
   const waitForOverviewAfter = async (beforeCount) => {
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= beforeCount && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(page, `window.__broamTest.settled.overview > ${beforeCount}`);
+    await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
   const renewAndWait = async () => {
-    const before = overviewCount;
+    const before = await page.evaluate("window.__broamTest.settled.overview");
     await page.evaluate("window.__broamTest.triggerRenewal()");
     await waitForOverviewAfter(before);
   };
@@ -624,15 +632,12 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   });
 
   const waitForOverviewAfter = async (beforeCount) => {
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= beforeCount && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(page, `window.__broamTest.settled.overview > ${beforeCount}`);
+    await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
   const renewAndWait = async () => {
-    const before = overviewCount;
+    const before = await page.evaluate("window.__broamTest.settled.overview");
     await page.evaluate("window.__broamTest.triggerRenewal()");
     await waitForOverviewAfter(before);
   };
@@ -903,13 +908,10 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
   });
 
   const renewAndWait = async () => {
-    const before = overviewCount;
+    const before = await page.evaluate("window.__broamTest.settled.overview");
     await page.evaluate("window.__broamTest.triggerRenewal()");
-    const deadline = Date.now() + 3000;
-    while (overviewCount <= before && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(page, `window.__broamTest.settled.overview > ${before}`);
+    await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
   await page.goto(harness.url);

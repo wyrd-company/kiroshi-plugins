@@ -164,6 +164,7 @@ export function renderBar({
   onDragLive,
   onDragCancel,
   onDragCommit,
+  onKeyStart,
   onKeyMove,
   onType,
   onText,
@@ -369,6 +370,7 @@ export function renderBar({
           else if (event.key === "End") next = max;
           if (next !== null) {
             event.preventDefault();
+            if (onKeyStart && !onKeyStart(event, key)) return;
             if (next !== now) {
               const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
               (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart);
