@@ -7676,6 +7676,20 @@ function buildWithdrawPayload(ov) {
   return { override: ov.id };
 }
 
+function buildLabelPayload(drawn, form) {
+  if (!drawn || !form) return null;
+  const ownerChanged = form.owner !== form.baseOwnerState.selectValue;
+  const typeChanged = form.workType !== form.baseTypeState.value;
+  if (!ownerChanged && !typeChanged && !form.wholePeriod) return null;
+  return {
+    thread: drawn.thread,
+    saw: structuredClone(form.baseLabel),
+    "whole-period": Boolean(form.wholePeriod),
+    ...(ownerChanged ? { owner: form.owner } : {}),
+    ...(typeChanged ? { "work-type": form.workType || null } : {}),
+  };
+}
+
 const overrideContextOf = (drawn) => {
   const payload = buildOverridePayload(drawn, "custom");
   const pools = threadPoolIds(drawn);
@@ -7685,13 +7699,16 @@ const overrideContextOf = (drawn) => {
     key: controlIdentityKey("details-another", payload, pools),
     btnKey: controlIdentityKey("details-another-btn", payload, pools),
     inputKey: controlIdentityKey("details-another-input", payload, pools),
-    submitKey: controlIdentityKey("details-another-submit", payload, pools),
   };
 };
 
-const retryPressFocusKey = (press) => controlIdentityKey("details-retry-press", { scopeKey: press.scopeKey, changeId: press.changeId });
+const retryPressFocusKey = (press) =>
+  controlIdentityKey("details-retry-press", { action: press.action, payload: press.payload, changeId: press.changeId });
 const dismissPressFocusKey = (press) => controlIdentityKey("details-dismiss-press", { scopeKey: press.scopeKey, changeId: press.changeId });
-const labelSaveFocusKey = (baseLabel) => controlIdentityKey("details-label-save", { saw: baseLabel ?? null });
+const labelSaveFocusKey = (drawn, form) => {
+  const payload = buildLabelPayload(drawn, form);
+  return controlIdentityKey("details-label-save", payload ?? { noop: true, thread: drawn?.thread ?? null, saw: form?.baseLabel ?? null });
+};
 
 function patchChildren(parent, nextNodes) {
   const next = nextNodes.flat(Infinity).filter(Boolean);
@@ -8167,7 +8184,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         state.placeError = { place: place ?? "top", code: answer.refused.code, message: answer.refused.message };
       }
       if (focusStillHere && place === "label") {
-        setPendingFocus(["details-label-budget", state.labelForm ? labelSaveFocusKey(state.labelForm.baseLabel) : null], { allowFocusEntry: false });
+        setPendingFocus(["details-label-budget", state.labelForm ? labelSaveFocusKey(state.drawnThread, state.labelForm) : null], { allowFocusEntry: false });
       }
       render();
       void loadThread({ silent: true });
@@ -8342,12 +8359,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     void loadChoices();
   }
 
-  function submitLabelForm(drawn) {
+  function submitLabelForm(drawn, payload = buildLabelPayload(drawn, state.labelForm)) {
     const form = state.labelForm;
     if (!form || !drawn || !canSendChange()) return;
-    const ownerChanged = form.owner !== form.baseOwnerState.selectValue;
-    const typeChanged = form.workType !== form.baseTypeState.value;
-    if (!ownerChanged && !typeChanged) {
+    if (!payload) {
       state.labelForm = null;
       setPendingFocus("details-label-btn", { allowFocusEntry: true });
       render();
@@ -8357,13 +8372,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     form.conflictOwner = false;
     form.conflictType = false;
     form.conflictMessage = null;
-    const payload = {
-      thread: drawn.thread,
-      saw: structuredClone(form.baseLabel),
-      "whole-period": Boolean(form.wholePeriod),
-      ...(ownerChanged ? { owner: form.owner } : {}),
-      ...(typeChanged ? { "work-type": form.workType || null } : {}),
-    };
     void runTaggedPress({
       suffix: "label",
       place: "label",
@@ -8637,7 +8645,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       );
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
-      const saveKey = labelSaveFocusKey(form.baseLabel);
+      const savePayload = buildLabelPayload(drawn, form);
+      const saveKey = labelSaveFocusKey(drawn, form);
       const saveBtn = reuseNode(
         saveKey,
         () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "label-save" }, "Save"),
@@ -8708,7 +8717,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           return el;
         },
         (el) => {
-          el._onSubmit = () => submitLabelForm(drawn);
+          el._onSubmit = () => submitLabelForm(drawn, savePayload);
         },
       );
 
@@ -8797,9 +8806,15 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     );
     patchChildren(fieldSpan, [inputEl, fieldSpan.lastChild]);
 
+    const submitPayload = parsed.ok ? buildOverridePayload(drawn, parsed.value) : null;
+    const submitKey = controlIdentityKey(
+      "details-another-submit",
+      submitPayload ?? buildOverridePayload(drawn, "invalid"),
+      ctx.pools,
+    );
     const submitBtn = reuseNode(
-      ctx.submitKey,
-      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": ctx.submitKey }, "Override"),
+      submitKey,
+      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": submitKey }, "Override"),
       (btn) => {
         btn.disabled = !parsed.ok || !canSendChange();
         if (isBusyOther) btn.setAttribute("aria-busy", "true");
@@ -8849,12 +8864,11 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           const f = state.otherForm;
           if (!f) return;
           f.tried = true;
-          const check = parseOverrideAmount(f.text);
-          if (!check.ok || !canSendChange()) {
+          if (!submitPayload || !canSendChange()) {
             render();
             return;
           }
-          pressOverride(buildOverridePayload(drawn, check.value), "other");
+          pressOverride(submitPayload, "other");
         };
       },
     );

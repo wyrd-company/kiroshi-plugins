@@ -1760,6 +1760,244 @@ test("Chromium review round 2 repro 3 (r5090615825): caller change immediately c
   await waitFor(page, 'window.__fieldsTest.workPublished.at(-1)?.[0]?.value === "building"');
 });
 
+test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exact outgoing payload across held-Space and per-field split presses, and Move this week’s use works on its own", async (t) => {
+  let seq = 0;
+  let currentView = makeThreadView();
+  const recorded = [];
+  const harness = await startDetailsHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "thread") return { result: { result: currentView } };
+    if (action === "threads") {
+      return {
+        result: {
+          result: {
+            caller: currentView.caller,
+            threads: [],
+            budgets: [
+              { id: "storefront/checkout-epic", name: "Checkout" },
+              { id: "storefront", name: "Storefront" },
+              { id: "billing", name: "Billing" },
+              { id: "peer-budget", name: "Peer Budget" },
+              { id: "unassigned", name: "Unassigned" },
+            ],
+            "work-types": ["review", "building", "orchestration"],
+          },
+        },
+      };
+    }
+    return { result: { result: { "undo-until": null } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+
+  const openAndEditBoth = async (threadId) => {
+    currentView = makeThreadView({
+      thread: { workspace: WS_BUILD, thread: threadId },
+      state: "free",
+      "held-run": null,
+      blocked: null,
+      label: {
+        owner: { value: "storefront/checkout-epic", from: "project" },
+        "work-type": { value: "review", from: "thread" },
+        operator: { value: "ana", from: "thread" },
+      },
+      budget: { id: "storefront/checkout-epic", name: "Checkout" },
+      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    });
+    await page.evaluate(`window.__detailsTest.updateThread(${JSON.stringify(threadId)})`);
+    await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null && window.__detailsTest.getRoot().textContent.includes("42.2 of 40%")');
+    await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
+    await waitFor(page, 'window.__detailsTest.getRoot().querySelector("#broam-lf-budget option[value=\\"billing\\"]") !== null');
+    await page.evaluate(`(() => {
+      const r = window.__detailsTest.getRoot();
+      const b = r.querySelector('[data-focus="details-label-budget"]');
+      b.value = "billing";
+      b.dispatchEvent(new Event("change", { bubbles: true }));
+      const wt = r.querySelector('[data-focus="details-label-type"]');
+      wt.value = "building";
+      wt.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+  };
+
+  // 1. Exact r5091120612 held-Space reproduction: Checkout epic removed elsewhere so same owner label resolves to Storefront.
+  // Releasing Space after renewal rebases owner must send ZERO thread.label calls!
+  seq += 1;
+  await openAndEditBoth(`thread-r4-space-${seq}`);
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    window.__saveBeforeSpace = r.querySelector('[data-action="label-save"]');
+    window.__saveBeforeSpace.focus();
+  })()`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 });
+
+  const countBeforeSpace = recorded.length;
+  currentView = {
+    ...currentView,
+    // Same label.owner ("storefront/checkout-epic") now resolves to parent Storefront!
+    budget: { id: "storefront", name: "Storefront" },
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: 41.1, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+  };
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-budget\\"]")?.value === "storefront"');
+
+  const afterRebase = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      sameSave: r.querySelector('[data-action="label-save"]') === window.__saveBeforeSpace,
+      activeFocus: r.activeElement?.dataset?.focus ?? null,
+      text: r.textContent,
+    };
+  })()`);
+  assert.equal(afterRebase.sameSave, false, "Save must be replaced when rebasing drops owner from the outgoing payload");
+  assert.equal(afterRebase.activeFocus, "details-head", "focus must leave vanished Save for the non-actionable heading");
+  assert.match(afterRebase.text, /The thread's budget changed since you saw it\./u);
+
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await page.evaluate(`new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)))`);
+  assert.equal(
+    recorded.slice(countBeforeSpace).filter((c) => c.action === "thread.label").length,
+    0,
+    "releasing Space after budget rebased to Storefront must send nothing",
+  );
+
+  // 2. Pointer split-press through Save with EACH field changed by the renewal (plus same-meaning control).
+  const cases = [
+    {
+      name: "resolved-budget-changed",
+      expectSend: false,
+      mutate: (v, used) => ({
+        ...v,
+        budget: { id: "storefront", name: "Storefront" },
+        used: [{ ...v.used[0], budget: { ...v.used[0].budget, used } }],
+      }),
+    },
+    {
+      name: "owner-label-changed",
+      expectSend: false,
+      mutate: (v, used) => ({
+        ...v,
+        label: { ...v.label, owner: { value: "peer-budget", from: "thread" } },
+        budget: { id: "peer-budget", name: "Peer Budget" },
+        used: [{ ...v.used[0], budget: { ...v.used[0].budget, used } }],
+      }),
+    },
+    {
+      name: "work-type-changed",
+      expectSend: false,
+      mutate: (v, used) => ({
+        ...v,
+        label: { ...v.label, "work-type": { value: "orchestration", from: "thread" } },
+        used: [{ ...v.used[0], budget: { ...v.used[0].budget, used } }],
+      }),
+    },
+    {
+      name: "both-fields-changed",
+      expectSend: false,
+      mutate: (v, used) => ({
+        ...v,
+        label: { ...v.label, owner: { value: "peer-budget", from: "thread" }, "work-type": { value: "orchestration", from: "thread" } },
+        budget: { id: "peer-budget", name: "Peer Budget" },
+        used: [{ ...v.used[0], budget: { ...v.used[0].budget, used } }],
+      }),
+    },
+    {
+      name: "usage-only-same-payload",
+      expectSend: true,
+      mutate: (v, used) => ({
+        ...v,
+        used: [{ ...v.used[0], budget: { ...v.used[0].budget, used } }],
+      }),
+    },
+  ];
+
+  for (const c of cases) {
+    seq += 1;
+    await openAndEditBoth(`thread-r4-split-${seq}`);
+    const rect = await page.evaluate(`(() => {
+      const el = window.__detailsTest.getRoot().querySelector('[data-action="label-save"]');
+      window.__pressedSave = el;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await page.mouse("mouseMoved", rect.x, rect.y, { buttons: 0 });
+    await page.mouse("mousePressed", rect.x, rect.y, { buttons: 1 });
+
+    const countBefore = recorded.length;
+    const nextUsed = 30 + seq;
+    currentView = c.mutate(currentView, nextUsed);
+    await page.evaluate(`window.__detailsTest.refresh()`);
+    await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
+
+    const stillSameSave = await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-action="label-save"]') === window.__pressedSave`);
+    assert.equal(stillSameSave, c.expectSend, `${c.name}: Save element reuse must match whether outgoing payload stayed identical`);
+
+    await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
+    if (c.expectSend) {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && recorded.slice(countBefore).filter((x) => x.action === "thread.label").length === 0) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const sent = recorded.slice(countBefore).filter((x) => x.action === "thread.label");
+      assert.equal(sent.length, 1, `${c.name}: unchanged payload must send thread.label`);
+      assert.equal(sent[0].payload.owner, "billing");
+      assert.equal(sent[0].payload["work-type"], "building");
+    } else {
+      await page.evaluate(`new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)))`);
+      const sent = recorded.slice(countBefore).filter((x) => x.action === "thread.label");
+      assert.equal(sent.length, 0, `${c.name}: renewal changing Save's outgoing payload must send nothing`);
+    }
+  }
+
+  // 3. Issue #31: saving Move this week’s use alone sends thread.label with whole-period: true and omits owner & work-type;
+  // unchecking it with no label changes closes the form without calling Broam.
+  seq += 1;
+  currentView = makeThreadView({
+    thread: { workspace: WS_BUILD, thread: `thread-r4-moveuse-${seq}` },
+    state: "free",
+    "held-run": null,
+    blocked: null,
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+  });
+  await page.evaluate(`window.__detailsTest.updateThread(${JSON.stringify(`thread-r4-moveuse-${seq}`)})`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-action=\\"label-save\\"]") !== null');
+  const beforeMoveOnly = recorded.length;
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-action="label-save"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+  const moveOnlyCalls = recorded.slice(beforeMoveOnly).filter((c) => c.action === "thread.label");
+  assert.equal(moveOnlyCalls.length, 1, "Save with Move this week’s use checked and unchanged fields must send thread.label");
+  assert.equal(moveOnlyCalls[0].payload["whole-period"], true);
+  assert.equal(Object.hasOwn(moveOnlyCalls[0].payload, "owner"), false);
+  assert.equal(Object.hasOwn(moveOnlyCalls[0].payload, "work-type"), false);
+  assert.deepEqual(moveOnlyCalls[0].payload.saw, currentView.label);
+
+  // Reopen, uncheck Move this week’s use, leave Budget and Type of work unchanged -> closes without calling Broam.
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-whole\\"]") !== null');
+  const beforeNoop = recorded.length;
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    const cb = r.querySelector('[data-focus="details-label-whole"]');
+    cb.checked = false;
+    cb.dispatchEvent(new Event("change", { bubbles: true }));
+    r.querySelector('[data-action="label-save"]').click();
+  })()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+  assert.equal(recorded.slice(beforeNoop).filter((c) => c.action === "thread.label").length, 0, "unchecked Move this week’s use with no label changes sends nothing");
+});
+
 test("Chromium fuzz: renewing details (including provider/model and held-run changes) across split presses sends only what was under the finger", async (t) => {
   // Deterministic seeded PRNG so CI runs are reproducible.
   let seed = 20261229;
