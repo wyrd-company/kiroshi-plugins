@@ -55,9 +55,11 @@ export function classifyTransportError(error) {
   return { ok: false, kind: "unreachable", code, message };
 }
 
-/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap at the common boundary. Never throws. */
+/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap and session boundary at the common boundary. Never throws. */
 export async function callBroam(host, action, payload, { signal } = {}) {
-  if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled." };
+  broamStore.syncSession(host);
+  const requestSessionId = broamStore.sessionId;
+  if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
   const input = { action, payload };
   const encodedBytes = utf8Bytes(JSON.stringify(input));
   if (encodedBytes > MAX_PAYLOAD_BYTES) {
@@ -66,10 +68,11 @@ export async function callBroam(host, action, payload, { signal } = {}) {
       kind: "payload_too_large",
       code: "payload_too_large",
       message: "Request is too large to send. Choose fewer items and try again.",
+      sessionId: requestSessionId,
     };
   }
   if (typeof host?.callOperation !== "function") {
-    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available." };
+    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
   }
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
@@ -77,16 +80,27 @@ export async function callBroam(host, action, payload, { signal } = {}) {
       input,
       ...(signal ? { signal } : {}),
     });
+    broamStore.syncSession(host);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
     const body = reply?.result;
     if (body && typeof body === "object") {
-      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result };
-      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused };
+      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result, sessionId: requestSessionId };
+      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused, sessionId: requestSessionId };
     }
-    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response." };
+    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response.", sessionId: requestSessionId };
   } catch (error) {
     const classified = classifyTransportError(error);
-    if (classified.kind === "unauthenticated") broamStore.endSession();
-    return classified;
+    if (classified.kind === "unauthenticated") {
+      if (broamStore.sessionId === requestSessionId) broamStore.endSession();
+      return { ...classified, sessionId: requestSessionId };
+    }
+    broamStore.syncSession(host);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
+    return { ...classified, sessionId: requestSessionId };
   }
 }
 
@@ -139,7 +153,7 @@ const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too
 
 async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
   const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
-  if (answer.ok || answer.kind === "cancelled") return answer;
+  if (answer.ok || answer.kind === "cancelled" || answer.kind === "session_changed") return answer;
   if (splitsLeft > 0 && chunk.length > 1 && CAN_SPLIT_CODES.has(answer.code)) {
     const mid = Math.ceil(chunk.length / 2);
     const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, splitsLeft: splitsLeft - 1 });
@@ -250,9 +264,11 @@ export const broamStore = {
     return cleanup;
   },
 
-  setOverview(overview) {
+  setOverview(overview, sessionId = this.sessionId) {
+    if (sessionId !== this.sessionId) return false;
     this.overview = overview;
     this.notify("overview");
+    return true;
   },
 
   getPresses(host) {
@@ -287,7 +303,8 @@ export const broamStore = {
     return [...this.undos];
   },
 
-  addUndo({ changeId, text, undoUntil }) {
+  addUndo({ changeId, text, undoUntil, sessionId = this.sessionId, silent = false }) {
+    if (sessionId !== this.sessionId) return false;
     const undoUntilMs = undoUntil ? Date.parse(undoUntil) : NaN;
     if (!changeId || !Number.isFinite(undoUntilMs) || undoUntilMs <= Date.now()) return false;
     this.removeUndo(changeId, { silent: true });
@@ -305,7 +322,7 @@ export const broamStore = {
       this.removeUndo(changeId);
     });
     this.undos = [entry, ...this.undos];
-    this.notify("undo");
+    if (!silent) this.notify("undo");
     return true;
   },
 
@@ -318,7 +335,7 @@ export const broamStore = {
     return true;
   },
 
-  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null }) {
+  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null, onSettled = null }) {
     this.syncSession(host);
     const existing = this.getPress(scopeKey);
     if (existing) return { ok: false, kind: "blocked", press: existing };
@@ -339,17 +356,17 @@ export const broamStore = {
     };
     this.presses.set(scopeKey, press);
     this.notify("press");
-    return this._runPress(press, host, signal);
+    return this._runPress(press, host, signal, onSettled);
   },
 
-  async retryPress(scopeKey, host, { signal } = {}) {
+  async retryPress(scopeKey, host, { signal, onSettled = null } = {}) {
     this.syncSession(host);
     const press = this.getPress(scopeKey);
     if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
-    return this._runPress(press, host, signal);
+    return this._runPress(press, host, signal, onSettled);
   },
 
-  async _runPress(press, host, signal) {
+  async _runPress(press, host, signal, onSettled = null) {
     press.stage = "saving";
     press.error = null;
     this.notify("press");
@@ -365,26 +382,63 @@ export const broamStore = {
       },
     });
 
-    if (press.sessionId !== this.sessionId) {
+    if (answer.kind === "unauthenticated") {
+      const settled = { ...answer, changeId: press.id, press };
+      onSettled?.(settled);
+      return settled;
+    }
+
+    if (press.sessionId !== this.sessionId || answer.kind === "session_changed") {
       return { ok: false, kind: "session_changed", press };
     }
 
-    if (answer.ok || answer.kind === "refused" || answer.kind === "payload_too_large") {
+    if (answer.ok) {
       if (this.presses.get(press.scopeKey) === press) {
         this.presses.delete(press.scopeKey);
       }
-      this.notify("press");
-      return { ...answer, changeId: press.id, press };
+      if (answer.result?.division && this.overview) {
+        this.overview = { ...this.overview, division: answer.result.division };
+      }
+      const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
+      let addedUndo = false;
+      if (press.isUndo && press.undoTargetId) {
+        this.removeUndo(press.undoTargetId, { silent: true });
+      } else {
+        addedUndo = this.addUndo({
+          changeId: press.id,
+          text: summaryText,
+          undoUntil: answer.result?.["undo-until"] ?? null,
+          sessionId: press.sessionId,
+          silent: true,
+        });
+      }
+      const settled = { ...answer, changeId: press.id, press, summaryText, addedUndo };
+      onSettled?.(settled);
+      this.notify("press-settled", press);
+      this.notify("change", press);
+      return settled;
+    }
+
+    if (answer.kind === "refused" || answer.kind === "payload_too_large") {
+      if (this.presses.get(press.scopeKey) === press) {
+        this.presses.delete(press.scopeKey);
+      }
+      const settled = { ...answer, changeId: press.id, press };
+      onSettled?.(settled);
+      this.notify("press-settled", press);
+      return settled;
     }
 
     press.stage = "open";
     press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
-    this.notify("press");
-    return { ...answer, changeId: press.id, press };
+    const settled = { ...answer, changeId: press.id, press };
+    onSettled?.(settled);
+    this.notify("press", press);
+    return settled;
   },
 
-  notify(reason = "change") {
-    for (const listener of [...this.listeners]) listener(reason);
+  notify(reason = "change", detail = null) {
+    for (const listener of [...this.listeners]) listener(reason, detail);
   },
 
   subscribe(signal, listener) {

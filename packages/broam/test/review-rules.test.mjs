@@ -909,3 +909,195 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
   assert.equal(undoCalls.length, 1);
   assert.equal(undoCalls[0].payload.undo, holdChangeId, "surviving Undo must undo the workspace hold change-id");
 });
+
+test("Round 3: confirmed save settles draft, Undo, and focus immediately before slow follow-up overview, surviving page leave and session end", async (t) => {
+  const overview1 = makeOverview();
+  const overview2 = makeOverview();
+  overview2.division.budgets.find((b) => b.id === "billing").share = 18;
+  const seen = [];
+  let holdNextOverview = false;
+  let releaseOverview = null;
+  let nextOverviewReply = () => ({ result: { result: overview2 } });
+
+  const handler = async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (holdNextOverview) {
+        holdNextOverview = false;
+        await new Promise((resolve) => {
+          releaseOverview = resolve;
+        });
+        return nextOverviewReply();
+      }
+      return { result: { result: overview1 } };
+    }
+    if (action === "shares.preview") {
+      return { result: { result: { division: overview2.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+    }
+    if (action === "shares.save") {
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  };
+
+  // Case 1: Slow follow-up overview after save -> draft is retired and Undo is live immediately (no duplicate Save possible).
+  const env1 = createPageEnv(handler, { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) });
+  t.after(() => {
+    env1.signOut();
+    env1.cleanup();
+  });
+  await waitTick(40);
+
+  env1.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp1 = env1.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp1.value = "18";
+  inp1.dispatchEvent(new env1.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  holdNextOverview = true;
+  inp1.focus();
+  inp1.dispatchEvent(new env1.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(50);
+
+  assert.equal(Boolean(releaseOverview), true, "follow-up overview should still be in flight");
+  assert.equal(Boolean(env1.root.querySelector('[data-focus="save-shares-btn"]')), false, "saved draft and Save button must be retired immediately before overview returns");
+  assert.equal(Boolean(env1.root.querySelector('[data-focus="toast-undo"]')), true, "Undo must appear immediately before overview returns");
+  assert.equal(env1.root.activeElement?.dataset?.focus, "toast-undo", "focus must move to Undo immediately before overview returns");
+
+  releaseOverview();
+  releaseOverview = null;
+  await waitTick(50);
+  assert.equal(seen.filter((c) => c.action === "shares.save").length, 1);
+
+  // Case 2: Leaving the page while the follow-up overview is slow must NOT lose the confirmed save's Undo!
+  env1.signOut();
+  env1.cleanup();
+  const env2 = createPageEnv(handler, { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) });
+  t.after(() => {
+    env2.signOut();
+    env2.cleanup();
+  });
+  await waitTick(40);
+
+  env2.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp2 = env2.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp2.value = "18";
+  inp2.dispatchEvent(new env2.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  holdNextOverview = true;
+  inp2.focus();
+  inp2.dispatchEvent(new env2.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(40);
+
+  // Leave page BEFORE slow overview finishes (without signing out).
+  env2.cleanup();
+  releaseOverview?.();
+  releaseOverview = null;
+
+  // Reopen page as the same person -> Undo MUST still be present!
+  const env2b = createPageEnv(handler, { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) });
+  t.after(() => {
+    env2b.signOut();
+    env2b.cleanup();
+  });
+  await waitTick(40);
+  assert.equal(Boolean(env2b.root.querySelector('[data-focus="toast-undo"]')), true, "confirmed save Undo must survive leaving the page while follow-up overview is slow");
+
+  // Case 3: Follow-up overview returns unauthenticated -> clears old session Undo and never leaks it into next sign-in.
+  env2b.signOut();
+  env2b.cleanup();
+  const env3 = createPageEnv(handler, { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) });
+  t.after(() => {
+    env3.signOut();
+    env3.cleanup();
+  });
+  await waitTick(40);
+
+  env3.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp3 = env3.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp3.value = "18";
+  inp3.dispatchEvent(new env3.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  holdNextOverview = true;
+  nextOverviewReply = () => ({ error: { code: "unauthenticated", message: "Session expired." } });
+  inp3.focus();
+  inp3.dispatchEvent(new env3.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(40);
+  releaseOverview?.();
+  releaseOverview = null;
+  await waitTick(40);
+
+  assert.equal(Boolean(env3.root.querySelector('[data-focus="toast-undo"]')), false, "unauthenticated follow-up overview must leave no Undo behind");
+
+  // Next person signs in -> must see ZERO Undos from prior session.
+  env3.cleanup();
+  nextOverviewReply = () => ({ result: { result: overview1 } });
+  const envNext = createPageEnv(handler, { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) });
+  t.after(() => {
+    envNext.signOut();
+    envNext.cleanup();
+  });
+  await waitTick(40);
+  assert.equal(Boolean(envNext.root.querySelector('[data-focus="toast-undo"]')), false, "new session must never receive old session Undo");
+});
+
+test("Round 3: late read answer (overview or preview) arriving after session end is dropped and never overwrites the next session", async (t) => {
+  const overviewSession1 = makeOverview();
+  overviewSession1.division.budgets[0].name = "OldSessionBudget";
+  const overviewSession2 = makeOverview();
+  overviewSession2.division.budgets[0].name = "NewSessionBudget";
+
+  let releaseOldOverview = null;
+  let sessionNum = 1;
+
+  const env = createPageEnv(
+    async ({ action }) => {
+      if (action === "overview") {
+        if (sessionNum === 1) {
+          return await new Promise((resolve) => {
+            releaseOldOverview = () => resolve({ result: { result: overviewSession1 } });
+          });
+        }
+        return { result: { result: overviewSession2 } };
+      }
+      return { result: { refused: { code: "invalid-call", message: action } } };
+    },
+    { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) },
+  );
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
+  await waitTick(30);
+  assert.equal(Boolean(releaseOldOverview), true, "session 1 overview should be in flight");
+
+  // Session 1 ends via null settings, then session 2 signs in and loads overviewSession2.
+  env.signOut();
+  sessionNum = 2;
+  env.setSettings(Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }), { notify: true });
+  // Simulate session 2 mounting a fresh page while session 1's slow promise still resolves.
+  const env2 = createPageEnv(
+    async ({ action }) => {
+      if (action === "overview") return { result: { result: overviewSession2 } };
+      return { result: { refused: { code: "invalid-call", message: action } } };
+    },
+    { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) },
+  );
+  t.after(() => {
+    env2.signOut();
+    env2.cleanup();
+  });
+  await waitTick(40);
+  assert.match(env2.root.textContent, /NewSessionBudget/);
+
+  // Now resolve session 1's late overview response -> must be DROPPED and NOT overwrite broamStore or session 2!
+  releaseOldOverview();
+  await waitTick(40);
+  assert.doesNotMatch(env.root.textContent, /OldSessionBudget/, "late session 1 overview must be dropped after session end");
+  assert.match(env2.root.textContent, /NewSessionBudget/, "session 2 must keep its own overview");
+});

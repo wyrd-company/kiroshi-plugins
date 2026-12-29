@@ -510,9 +510,11 @@ function classifyTransportError(error) {
   return { ok: false, kind: "unreachable", code, message };
 }
 
-/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap at the common boundary. Never throws. */
+/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap and session boundary at the common boundary. Never throws. */
 async function callBroam(host, action, payload, { signal } = {}) {
-  if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled." };
+  broamStore.syncSession(host);
+  const requestSessionId = broamStore.sessionId;
+  if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled.", sessionId: requestSessionId };
   const input = { action, payload };
   const encodedBytes = utf8Bytes(JSON.stringify(input));
   if (encodedBytes > MAX_PAYLOAD_BYTES) {
@@ -521,10 +523,11 @@ async function callBroam(host, action, payload, { signal } = {}) {
       kind: "payload_too_large",
       code: "payload_too_large",
       message: "Request is too large to send. Choose fewer items and try again.",
+      sessionId: requestSessionId,
     };
   }
   if (typeof host?.callOperation !== "function") {
-    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available." };
+    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
   }
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
@@ -532,16 +535,27 @@ async function callBroam(host, action, payload, { signal } = {}) {
       input,
       ...(signal ? { signal } : {}),
     });
+    broamStore.syncSession(host);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
     const body = reply?.result;
     if (body && typeof body === "object") {
-      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result };
-      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused };
+      if (Object.hasOwn(body, "result")) return { ok: true, result: body.result, sessionId: requestSessionId };
+      if (Object.hasOwn(body, "refused")) return { ok: false, kind: "refused", refused: body.refused, sessionId: requestSessionId };
     }
-    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response." };
+    return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response.", sessionId: requestSessionId };
   } catch (error) {
     const classified = classifyTransportError(error);
-    if (classified.kind === "unauthenticated") broamStore.endSession();
-    return classified;
+    if (classified.kind === "unauthenticated") {
+      if (broamStore.sessionId === requestSessionId) broamStore.endSession();
+      return { ...classified, sessionId: requestSessionId };
+    }
+    broamStore.syncSession(host);
+    if (broamStore.sessionId !== requestSessionId) {
+      return { ok: false, kind: "session_changed", code: "session_changed", message: "Session ended.", sessionId: requestSessionId };
+    }
+    return { ...classified, sessionId: requestSessionId };
   }
 }
 
@@ -594,7 +608,7 @@ const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too
 
 async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
   const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
-  if (answer.ok || answer.kind === "cancelled") return answer;
+  if (answer.ok || answer.kind === "cancelled" || answer.kind === "session_changed") return answer;
   if (splitsLeft > 0 && chunk.length > 1 && CAN_SPLIT_CODES.has(answer.code)) {
     const mid = Math.ceil(chunk.length / 2);
     const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, splitsLeft: splitsLeft - 1 });
@@ -705,9 +719,11 @@ const broamStore = {
     return cleanup;
   },
 
-  setOverview(overview) {
+  setOverview(overview, sessionId = this.sessionId) {
+    if (sessionId !== this.sessionId) return false;
     this.overview = overview;
     this.notify("overview");
+    return true;
   },
 
   getPresses(host) {
@@ -742,7 +758,8 @@ const broamStore = {
     return [...this.undos];
   },
 
-  addUndo({ changeId, text, undoUntil }) {
+  addUndo({ changeId, text, undoUntil, sessionId = this.sessionId, silent = false }) {
+    if (sessionId !== this.sessionId) return false;
     const undoUntilMs = undoUntil ? Date.parse(undoUntil) : NaN;
     if (!changeId || !Number.isFinite(undoUntilMs) || undoUntilMs <= Date.now()) return false;
     this.removeUndo(changeId, { silent: true });
@@ -760,7 +777,7 @@ const broamStore = {
       this.removeUndo(changeId);
     });
     this.undos = [entry, ...this.undos];
-    this.notify("undo");
+    if (!silent) this.notify("undo");
     return true;
   },
 
@@ -773,7 +790,7 @@ const broamStore = {
     return true;
   },
 
-  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null }) {
+  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null, onSettled = null }) {
     this.syncSession(host);
     const existing = this.getPress(scopeKey);
     if (existing) return { ok: false, kind: "blocked", press: existing };
@@ -794,17 +811,17 @@ const broamStore = {
     };
     this.presses.set(scopeKey, press);
     this.notify("press");
-    return this._runPress(press, host, signal);
+    return this._runPress(press, host, signal, onSettled);
   },
 
-  async retryPress(scopeKey, host, { signal } = {}) {
+  async retryPress(scopeKey, host, { signal, onSettled = null } = {}) {
     this.syncSession(host);
     const press = this.getPress(scopeKey);
     if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
-    return this._runPress(press, host, signal);
+    return this._runPress(press, host, signal, onSettled);
   },
 
-  async _runPress(press, host, signal) {
+  async _runPress(press, host, signal, onSettled = null) {
     press.stage = "saving";
     press.error = null;
     this.notify("press");
@@ -820,26 +837,63 @@ const broamStore = {
       },
     });
 
-    if (press.sessionId !== this.sessionId) {
+    if (answer.kind === "unauthenticated") {
+      const settled = { ...answer, changeId: press.id, press };
+      onSettled?.(settled);
+      return settled;
+    }
+
+    if (press.sessionId !== this.sessionId || answer.kind === "session_changed") {
       return { ok: false, kind: "session_changed", press };
     }
 
-    if (answer.ok || answer.kind === "refused" || answer.kind === "payload_too_large") {
+    if (answer.ok) {
       if (this.presses.get(press.scopeKey) === press) {
         this.presses.delete(press.scopeKey);
       }
-      this.notify("press");
-      return { ...answer, changeId: press.id, press };
+      if (answer.result?.division && this.overview) {
+        this.overview = { ...this.overview, division: answer.result.division };
+      }
+      const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
+      let addedUndo = false;
+      if (press.isUndo && press.undoTargetId) {
+        this.removeUndo(press.undoTargetId, { silent: true });
+      } else {
+        addedUndo = this.addUndo({
+          changeId: press.id,
+          text: summaryText,
+          undoUntil: answer.result?.["undo-until"] ?? null,
+          sessionId: press.sessionId,
+          silent: true,
+        });
+      }
+      const settled = { ...answer, changeId: press.id, press, summaryText, addedUndo };
+      onSettled?.(settled);
+      this.notify("press-settled", press);
+      this.notify("change", press);
+      return settled;
+    }
+
+    if (answer.kind === "refused" || answer.kind === "payload_too_large") {
+      if (this.presses.get(press.scopeKey) === press) {
+        this.presses.delete(press.scopeKey);
+      }
+      const settled = { ...answer, changeId: press.id, press };
+      onSettled?.(settled);
+      this.notify("press-settled", press);
+      return settled;
     }
 
     press.stage = "open";
     press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
-    this.notify("press");
-    return { ...answer, changeId: press.id, press };
+    const settled = { ...answer, changeId: press.id, press };
+    onSettled?.(settled);
+    this.notify("press", press);
+    return settled;
   },
 
-  notify(reason = "change") {
-    for (const listener of [...this.listeners]) listener(reason);
+  notify(reason = "change", detail = null) {
+    for (const listener of [...this.listeners]) listener(reason, detail);
   },
 
   subscribe(signal, listener) {
@@ -3255,7 +3309,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       form.previewError = null;
       render();
       const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
-      if (signal?.aborted || controller.signal.aborted || state.addForm !== form) return;
+      if (signal?.aborted || controller.signal.aborted || state.addForm !== form || answer.kind === "session_changed") return;
       form.previewing = false;
       if (answer.ok) {
         form.effect = answer.result;
@@ -4790,7 +4844,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       cap.previewError = null;
       render();
       const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined });
-      if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap) return;
+      if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap || answer.kind === "session_changed") return;
       cap.previewing = false;
       if (answer.ok) {
         cap.effect = answer.result;
@@ -5659,7 +5713,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     render();
   }
 
-  async function loadOverview({ silent = false, renderAfter = true } = {}) {
+  async function loadOverview({ silent = false } = {}) {
     broamStore.syncSession(host);
     overviewController?.abort();
     const controller = new AbortController();
@@ -5670,13 +5724,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       render();
     }
     const answer = await callBroam(host, "overview", {}, { signal: combined });
-    if (signal?.aborted || controller.signal.aborted) return;
+    if (signal?.aborted || controller.signal.aborted || answer.kind === "session_changed") return;
 
     state.loading = false;
     if (answer.ok) {
+      if (!broamStore.setOverview(answer.result, answer.sessionId)) return;
       state.overview = answer.result;
       state.transport = null;
-      broamStore.setOverview(answer.result);
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
@@ -5688,7 +5742,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
     }
-    if (renderAfter) render();
+    render();
   }
 
   function ensureDraft(poolId) {
@@ -5775,7 +5829,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       draft.previewError = null;
       render();
       const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
-      if (signal?.aborted || controller.signal.aborted || state.draft !== draft) return;
+      if (signal?.aborted || controller.signal.aborted || state.draft !== draft || answer.kind === "session_changed") return;
       draft.previewing = false;
       if (answer.ok) {
         draft.effect = answer.result;
@@ -5878,7 +5932,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     return Boolean(current?.key && current.key === origin.key);
   }
 
-  async function settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError } = {}) {
+  let lastSettledBySelf = null;
+
+  /**
+   * Synchronously settles a press outcome on the mounted page the instant `broamStore` finishes it,
+   * with no await in between. Overview refresh runs separately afterward in the background.
+   */
+  function settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError } = {}) {
     if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") {
       if (answer.press?.scopeKey) activePressFocus.delete(answer.press.scopeKey);
       return answer;
@@ -5886,46 +5946,32 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     const press = answer.press;
 
     if (answer.ok) {
-      await loadOverview({ silent: true, renderAfter: false });
-      if (signal?.aborted) {
-        activePressFocus.delete(press.scopeKey);
-        return answer;
-      }
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
+      if (broamStore.overview) state.overview = broamStore.overview;
       applyPressCleanup(press);
       onOk?.(answer.result, press);
-      const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
-      broamStore.notify("change");
 
-      let addedUndo = false;
-      if (press.isUndo && press.undoTargetId) {
-        broamStore.removeUndo(press.undoTargetId, { silent: true });
+      if (press.isUndo) {
         if (getUndos().length <= 1) state.undoExpanded = false;
-        showNotice({ text: toastText, isError: false, renderNow: false });
-      } else {
-        const undoUntil = answer.result?.["undo-until"] ?? null;
-        addedUndo = broamStore.addUndo({ changeId: answer.changeId, text: toastText, undoUntil });
-        if (!addedUndo) showNotice({ text: toastText, isError: false, renderNow: false });
+        showNotice({ text: answer.summaryText, isError: false, renderNow: false });
+      } else if (!answer.addedUndo) {
+        showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
 
       if (focusStillHere) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
-        if (addedUndo) {
+        if (answer.addedUndo) {
           setAsyncFocus("toast-undo", ...extraTargets, lastActionReturnFocus, "add-budget-btn");
         } else {
           setAsyncFocus(...extraTargets, lastActionReturnFocus, "add-budget-btn");
         }
       }
       render();
+      void loadOverview({ silent: true });
       return answer;
     }
 
     if (answer.kind === "refused") {
-      await loadOverview({ silent: true, renderAfter: false });
-      if (signal?.aborted) {
-        activePressFocus.delete(press.scopeKey);
-        return answer;
-      }
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
       if (onRefused) {
         onRefused(answer.refused, press);
@@ -5936,6 +5982,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       } else {
         showNotice({ text: answer.refused.message, isError: true });
       }
+      void loadOverview({ silent: true });
       return answer;
     }
 
@@ -5962,7 +6009,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (!canSendChange() || hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
-    const answer = await broamStore.startPress({
+    return broamStore.startPress({
       host,
       scopeKey,
       action,
@@ -5973,8 +6020,11 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       signal,
       isUndo,
       undoTargetId,
+      onSettled: (settled) => {
+        lastSettledBySelf = settled.press;
+        settlePressOutcome(settled, { onOk, okFocus, onRefused, refusedFocus, onLocalError });
+      },
     });
-    return settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError });
   }
 
   async function retryPress(scopeKey) {
@@ -5983,14 +6033,19 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
-    const answer = await broamStore.retryPress(scopeKey, host, { signal });
-    return settlePressOutcome(answer, {
-      onRefused: (refused, press) => {
-        if (press.scopeKey === "shares" && state.draft) state.draft.refusal = refused;
-        else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
-        else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
-        else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
-        else showNotice({ text: refused.message, isError: true, renderNow: false });
+    return broamStore.retryPress(scopeKey, host, {
+      signal,
+      onSettled: (settled) => {
+        lastSettledBySelf = settled.press;
+        settlePressOutcome(settled, {
+          onRefused: (refused, press) => {
+            if (press.scopeKey === "shares" && state.draft) state.draft.refusal = refused;
+            else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
+            else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
+            else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
+            else showNotice({ text: refused.message, isError: true, renderNow: false });
+          },
+        });
       },
     });
   }
@@ -6250,9 +6305,18 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     resizeObserver.observe(shell);
   }
 
-  const unsubStore = broamStore.subscribe(signal, (reason) => {
+  const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
     if (signal?.aborted) return;
+    if ((reason === "press-settled" || reason === "press") && detail && detail === lastSettledBySelf) {
+      lastSettledBySelf = null;
+      return;
+    }
     if (reason === "session") {
+      overviewController?.abort();
+      previewController?.abort();
+      forms.dispose();
+      limits.dispose();
+      previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
       state.overview = null;
@@ -6264,7 +6328,10 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.readyForm = null;
       state.undoExpanded = false;
     }
-    if (reason === "press" || reason === "undo" || reason === "session") render();
+    if (reason === "press" || reason === "press-settled" || reason === "undo" || reason === "session") {
+      if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
+      render();
+    }
   });
 
   const onVisibilityChange = () => {
@@ -6394,7 +6461,7 @@ const fieldCoordinator = {
     broamStore.syncSession(host);
 
     const answer = await fetchThreads(host, [...byKey.values()], { signal: controller.signal });
-    if (seq !== this.requestSeq || controller.signal.aborted) return;
+    if (seq !== this.requestSeq || controller.signal.aborted || answer.kind === "session_changed") return;
 
     if (!answer.ok) {
       if (answer.kind !== "cancelled") {
@@ -6462,7 +6529,13 @@ const fieldCoordinator = {
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
     const unsubStore = broamStore.subscribe(context.signal, (reason) => {
-      if (reason === "change") this.scheduleRefresh();
+      if (reason === "session") {
+        this.controller?.abort();
+        this.controller = null;
+        obs.lastChoices = null;
+      } else if (reason === "change") {
+        this.scheduleRefresh();
+      }
     });
     const cleanup = () => {
       unsubSettings();

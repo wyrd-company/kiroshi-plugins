@@ -643,3 +643,86 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
   const stillUnreachable = await page.evaluate('window.__broamTest.getRoot().textContent.includes("Broam can’t be reached.")');
   assert.equal(stillUnreachable, true, "preview finishing while unreachable must not clear unreachable banner in Chromium");
 });
+
+test("Chromium browser test: round 3 (confirmed save settles immediately before slow follow-up overview and survives remount)", async (t) => {
+  const overview = makeOverview();
+  const recorded = [];
+  let holdNextOverview = false;
+  let releaseOverview = null;
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (holdNextOverview) {
+        holdNextOverview = false;
+        await new Promise((resolve) => {
+          releaseOverview = resolve;
+        });
+      }
+      return { result: { result: overview } };
+    }
+    if (action === "shares.preview") {
+      return {
+        result: {
+          result: {
+            division: overview.division,
+            budget: null,
+            changes: payload.changes.map((c) => ({ target: c.target, pool: c.pool, from: 15, to: c.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 17 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    releaseOverview?.();
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+
+  // Open share input, preview 18%, hold follow-up overview, press Save.
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") !== null');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.value = "18";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+
+  holdNextOverview = true;
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.focus();
+    inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  })()`);
+
+  // Draft retires and Undo appears immediately while follow-up overview is STILL held!
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  assert.equal(Boolean(releaseOverview), true, "follow-up overview must still be pending");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") === null'), true, "Save button must already be gone");
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus'), "toast-undo");
+
+  // Leave and reopen the page while the follow-up overview is still held -> Undo must survive!
+  await page.evaluate(`window.__broamTest.remount()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  releaseOverview?.();
+  releaseOverview = null;
+  assert.equal(recorded.filter((r) => r.action === "shares.save").length, 1);
+});

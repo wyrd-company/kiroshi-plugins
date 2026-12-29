@@ -110,7 +110,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       form.previewError = null;
       render();
       const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
-      if (signal?.aborted || controller.signal.aborted || state.addForm !== form) return;
+      if (signal?.aborted || controller.signal.aborted || state.addForm !== form || answer.kind === "session_changed") return;
       form.previewing = false;
       if (answer.ok) {
         form.effect = answer.result;

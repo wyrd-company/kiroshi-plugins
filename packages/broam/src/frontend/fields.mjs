@@ -81,7 +81,7 @@ const fieldCoordinator = {
     broamStore.syncSession(host);
 
     const answer = await fetchThreads(host, [...byKey.values()], { signal: controller.signal });
-    if (seq !== this.requestSeq || controller.signal.aborted) return;
+    if (seq !== this.requestSeq || controller.signal.aborted || answer.kind === "session_changed") return;
 
     if (!answer.ok) {
       if (answer.kind !== "cancelled") {
@@ -149,7 +149,13 @@ const fieldCoordinator = {
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
     const unsubStore = broamStore.subscribe(context.signal, (reason) => {
-      if (reason === "change") this.scheduleRefresh();
+      if (reason === "session") {
+        this.controller?.abort();
+        this.controller = null;
+        obs.lastChoices = null;
+      } else if (reason === "change") {
+        this.scheduleRefresh();
+      }
     });
     const cleanup = () => {
       unsubSettings();
