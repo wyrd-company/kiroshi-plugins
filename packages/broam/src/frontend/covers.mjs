@@ -73,7 +73,7 @@ export function renderCovers({
   const has = (source) => value.some((item) => sameSource(item, source));
   const flip = (source) => {
     const next = has(source) ? value.filter((item) => !sameSource(item, source)) : [...value, source];
-    onChange(next);
+    onChange(next, source);
   };
 
   const changesByKey = Array.isArray(effectCovers)

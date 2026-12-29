@@ -1844,7 +1844,7 @@ function renderCovers({
   const has = (source) => value.some((item) => sameSource(item, source));
   const flip = (source) => {
     const next = has(source) ? value.filter((item) => !sameSource(item, source)) : [...value, source];
-    onChange(next);
+    onChange(next, source);
   };
 
   const changesByKey = Array.isArray(effectCovers)
@@ -3352,7 +3352,38 @@ function renderEnvironments(ctx, firstRun = false) {
 // === forms.mjs ===
 // Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
 // along with the add/edit form preview and save controller.
-function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
+const MAX_REVISION_SYNC = 2;
+
+function availableSourceKeys(overview) {
+  const keys = new Set();
+  for (const ws of overview?.workspaces ?? []) {
+    keys.add(sourceKey({ kind: "workspace", workspace: ws.id }));
+    for (const proj of ws.projects ?? []) {
+      keys.add(sourceKey({ kind: "project", workspace: ws.id, project: proj.id }));
+    }
+  }
+  for (const tg of overview?.["thread-groups"] ?? []) {
+    keys.add(sourceKey({ kind: "thread-group", "thread-group": tg.id }));
+  }
+  return keys;
+}
+
+function effectiveEditCovers(form, overview) {
+  const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
+  if (!budget) return [];
+  const valid = availableSourceKeys(overview);
+  const byKey = new Map();
+  for (const src of budget.covers ?? []) {
+    const k = sourceKey(src);
+    if (!form.removedCovers.has(k)) byKey.set(k, src);
+  }
+  for (const [k, src] of form.addedCovers.entries()) {
+    if (valid.has(k)) byKey.set(k, src);
+  }
+  return [...byKey.values()];
+}
+
+function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
   let editPreviewController = null;
@@ -3390,6 +3421,9 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       first,
       plan,
       tried: false,
+      rowsOverview: state.overview,
+      rowsRevision: state.overview?.division?.revision ?? null,
+      syncAttempts: 0,
       previewing: false,
       effect: null,
       previewedKey: null,
@@ -3402,6 +3436,15 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
+  }
+
+  function pruneAddForm(form, overview) {
+    const validSources = availableSourceKeys(overview);
+    form.covers = form.covers.filter((src) => validSources.has(sourceKey(src)));
+    const validPools = new Set((overview?.division?.pools ?? []).map((p) => p.id));
+    form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
+    form.rowsOverview = overview;
+    form.rowsRevision = overview?.division?.revision ?? null;
   }
 
   function closeAddForm() {
@@ -3432,11 +3475,13 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     return { ok: true, budget: payload };
   }
 
-  function scheduleAddPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleAddPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const form = state.addForm;
     if (!form) return;
     addPreviewController?.abort();
     clearAddTimer();
+    if (resetSync) form.syncAttempts = 0;
+    pruneAddForm(form, state.overview);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
@@ -3461,6 +3506,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     }
 
     const sig = payloadSignature({ budget: built.budget });
+    const requestedRevision = form.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       addPreviewController = controller;
@@ -3471,8 +3517,25 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       render();
       const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.addForm !== form || answer.kind === "session_changed") return;
-      form.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          form.effect = null;
+          form.previewedKey = null;
+          if (form.syncAttempts < MAX_REVISION_SYNC) {
+            form.syncAttempts += 1;
+            form.rebasePending = true;
+            form.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          form.previewing = false;
+          form.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        form.syncAttempts = 0;
+        form.previewing = false;
         form.effect = answer.result;
         form.previewedKey = sig;
         form.previewError = null;
@@ -3480,11 +3543,23 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       } else if (answer.kind === "refused") {
         form.effect = null;
         form.previewedKey = null;
+        if (answer.refused.code === "not-found" && form.syncAttempts < 1) {
+          form.syncAttempts += 1;
+          form.rebasePending = true;
+          form.previewing = true;
+          render();
+          void loadOverview({ silent: true });
+          return;
+        }
+        form.previewing = false;
         form.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        form.previewing = false;
         form.effect = null;
         form.previewedKey = null;
         form.previewError = answer.message;
+      } else {
+        form.previewing = false;
       }
       render();
     };
@@ -3499,6 +3574,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
 
   function canSubmitAddForm(form = state.addForm) {
     if (!canSendChange() || !form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
+    if (form.rowsRevision === null || form.effect.division.revision !== form.rowsRevision) return false;
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     if (!form.name.trim()) return false;
     if (!isEpic && form.covers.length === 0) return false;
@@ -3565,12 +3641,47 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     });
   }
 
-  function buildEditBudgetPayload(form, budget) {
+  function pruneEditForm(form, overview) {
+    const valid = availableSourceKeys(overview);
+    for (const k of [...form.addedCovers.keys()]) {
+      if (!valid.has(k)) form.addedCovers.delete(k);
+    }
+    for (const k of [...form.removedCovers]) {
+      if (!valid.has(k)) form.removedCovers.delete(k);
+    }
+    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    if (budget && !form.nameChanged) form.name = budget.name;
+    form.rowsOverview = overview;
+    form.rowsRevision = overview?.division?.revision ?? null;
+  }
+
+  function buildEditBudgetPayload(form, overview) {
+    const budget = overview?.division?.budgets?.find((b) => b.id === form.budgetId);
     return {
       budget: form.budgetId,
       name: form.name.trim() || budget?.name || "",
-      covers: form.covers,
+      covers: effectiveEditCovers(form, overview),
     };
+  }
+
+  function toggleEditCover(source) {
+    const form = state.editForm;
+    if (!form) return;
+    const baseOverview = form.rowsOverview ?? state.overview;
+    const budget = baseOverview?.division?.budgets?.find((b) => b.id === form.budgetId);
+    const k = sourceKey(source);
+    const inBase = (budget?.covers ?? []).some((s) => sourceKey(s) === k);
+    const currentlyTicked = effectiveEditCovers(form, baseOverview).some((s) => sourceKey(s) === k);
+    if (currentlyTicked) {
+      form.addedCovers.delete(k);
+      if (inBase) form.removedCovers.add(k);
+      else form.removedCovers.delete(k);
+    } else {
+      form.removedCovers.delete(k);
+      if (!inBase) form.addedCovers.set(k, source);
+      else form.addedCovers.delete(k);
+    }
+    scheduleEditPreview(true);
   }
 
   function openEditForm(budget) {
@@ -3579,8 +3690,13 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     clearDraft({ restoreReturnFocus: false });
     state.editForm = {
       budgetId: budget.id,
+      nameChanged: false,
       name: budget.name,
-      covers: [...(budget.covers ?? [])],
+      addedCovers: new Map(),
+      removedCovers: new Set(),
+      rowsOverview: state.overview,
+      rowsRevision: state.overview?.division?.revision ?? null,
+      syncAttempts: 0,
       query: "",
       tried: false,
       previewing: false,
@@ -3606,12 +3722,15 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     render();
   }
 
-  function scheduleEditPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleEditPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const form = state.editForm;
     if (!form) return;
-    const budget = state.overview?.division?.budgets.find((b) => b.id === form.budgetId);
     editPreviewController?.abort();
     clearEditTimer();
+    if (resetSync) form.syncAttempts = 0;
+    pruneEditForm(form, state.overview);
+    const baseOverview = form.rowsOverview;
+    const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     form.error = null;
     form.previewError = null;
     form.previewedKey = null;
@@ -3627,7 +3746,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       return;
     }
 
-    const built = buildEditBudgetPayload(form, budget);
+    const built = buildEditBudgetPayload(form, baseOverview);
     if (!built.name) {
       form.previewing = false;
       form.refusal = null;
@@ -3636,6 +3755,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     }
 
     const sig = payloadSignature(built);
+    const requestedRevision = form.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       editPreviewController = controller;
@@ -3646,8 +3766,25 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       render();
       const answer = await callBroam(host, "budget.preview", built, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.editForm !== form || answer.kind === "session_changed") return;
-      form.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          form.effect = null;
+          form.previewedKey = null;
+          if (form.syncAttempts < MAX_REVISION_SYNC) {
+            form.syncAttempts += 1;
+            form.rebasePending = true;
+            form.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          form.previewing = false;
+          form.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        form.syncAttempts = 0;
+        form.previewing = false;
         form.effect = answer.result;
         form.previewedKey = sig;
         form.previewError = null;
@@ -3655,11 +3792,23 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       } else if (answer.kind === "refused") {
         form.effect = null;
         form.previewedKey = null;
+        if (answer.refused.code === "not-found" && form.syncAttempts < 1) {
+          form.syncAttempts += 1;
+          form.rebasePending = true;
+          form.previewing = true;
+          render();
+          void loadOverview({ silent: true });
+          return;
+        }
+        form.previewing = false;
         form.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        form.previewing = false;
         form.effect = null;
         form.previewedKey = null;
         form.previewError = answer.message;
+      } else {
+        form.previewing = false;
       }
       render();
     };
@@ -3674,18 +3823,22 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
 
   function canSubmitEditForm(form = state.editForm) {
     if (!canSendChange() || !form || form.previewing || form.refusal || !form.effect) return false;
-    const budget = state.overview?.division?.budgets.find((b) => b.id === form.budgetId);
+    if (form.rowsRevision === null || form.effect.division.revision !== form.rowsRevision) return false;
+    const baseOverview = form.rowsOverview ?? state.overview;
+    const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) return false;
-    if (!isEpic && form.covers.length === 0) return false;
-    const built = buildEditBudgetPayload(form, budget);
+    const covers = effectiveEditCovers(form, baseOverview);
+    if (!isEpic && covers.length === 0) return false;
+    const built = buildEditBudgetPayload(form, baseOverview);
     return form.previewedKey === payloadSignature(built);
   }
 
   async function submitEditForm() {
     const form = state.editForm;
-    const budget = state.overview?.division?.budgets.find((b) => b.id === form?.budgetId);
+    const baseOverview = form?.rowsOverview ?? state.overview;
+    const budget = baseOverview?.division?.budgets.find((b) => b.id === form?.budgetId);
     const scopeKey = budget ? `budget.edit:${budget.id}` : null;
     if (!canSendChange() || !form || !budget || !scopeKey || hasOpenPress(scopeKey)) return;
     form.tried = true;
@@ -3695,7 +3848,8 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       render();
       return;
     }
-    if (!isEpic && form.covers.length === 0) {
+    const covers = effectiveEditCovers(form, baseOverview);
+    if (!isEpic && covers.length === 0) {
       setPendingFocus(`edit-${budget.id}-search`);
       render();
       return;
@@ -3712,7 +3866,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     await startPress({
       scopeKey,
       action: "budget.edit",
-      payload: { revision: form.effect.division.revision, budget: budget.id, name: savedName, covers: form.covers },
+      payload: { revision: form.effect.division.revision, budget: budget.id, name: savedName, covers },
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
       okFocus: () => [`edit-btn-${budget.id}`],
@@ -3753,6 +3907,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     submitAddForm,
     openEditForm,
     closeEditForm,
+    toggleEditCover,
     scheduleEditPreview,
     canSubmitEditForm,
     submitEditForm,
@@ -4271,7 +4426,7 @@ function renderAddBudget(ctx) {
       renderCovers({
         doc,
         h,
-        overview,
+        overview: form.rowsOverview ?? overview,
         value: form.covers,
         effectCovers: form.effect?.covers ?? null,
         effectDivision: form.effect?.division ?? null,
@@ -4305,17 +4460,19 @@ function renderAddBudget(ctx) {
 }
 
 function renderEditBudget(ctx, budget) {
-  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, render } = ctx;
+  const { doc, h, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, canSubmitEditForm, submitEditForm, startPress, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
+  const rowsOverview = editing.rowsOverview ?? overview;
+  const currentCovers = effectiveEditCovers(editing, rowsOverview);
   const editPress = getPress(`budget.edit:${budget.id}`);
   const removePress = getPress(`rm-budget-${budget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
-  const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
-  const displayDivision = editing.effect?.division ?? overview.division;
+  const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
+  const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
   const saysNodes = [];
   if (editing.conflictMessage) {
@@ -4391,6 +4548,7 @@ function renderEditBudget(ctx, budget) {
             "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
             oninput: (e) => {
               editing.name = e.currentTarget.value;
+              editing.nameChanged = true;
               scheduleEditPreview(false);
             },
           }),
@@ -4401,13 +4559,12 @@ function renderEditBudget(ctx, budget) {
       renderCovers({
         doc,
         h,
-        overview,
-        value: editing.covers,
+        overview: rowsOverview,
+        value: currentCovers,
         effectCovers: editing.effect?.covers ?? null,
         effectDivision: editing.effect?.division ?? null,
-        onChange: (next) => {
-          editing.covers = next;
-          scheduleEditPreview(true);
+        onChange: (_next, toggled) => {
+          toggleEditCover(toggled);
         },
         selfId: budget.id,
         epic: isEpic,
@@ -5119,7 +5276,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
 
 // === limits.mjs ===
 // Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
-function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
+function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -5143,6 +5300,8 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       poolId,
       text: String(text),
       clear: false,
+      rowsRevision: state.overview?.division?.revision ?? null,
+      syncAttempts: 0,
       previewing: false,
       effect: null,
       previewedKey: null,
@@ -5191,11 +5350,13 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     };
   }
 
-  function scheduleCapPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleCapPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
+    if (resetSync) cap.syncAttempts = 0;
+    cap.rowsRevision = state.overview?.division?.revision ?? null;
     cap.error = null;
     cap.previewError = null;
     cap.previewedKey = null;
@@ -5213,6 +5374,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     }
 
     const sig = payloadSignature({ changes: built.changes });
+    const requestedRevision = cap.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       capPreviewController = controller;
@@ -5223,20 +5385,41 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
       render();
       const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap || answer.kind === "session_changed") return;
-      cap.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          cap.effect = null;
+          cap.previewedKey = null;
+          if (cap.syncAttempts < MAX_REVISION_SYNC) {
+            cap.syncAttempts += 1;
+            cap.rebasePending = true;
+            cap.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          cap.previewing = false;
+          cap.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        cap.syncAttempts = 0;
+        cap.previewing = false;
         cap.effect = answer.result;
         cap.previewedKey = sig;
         cap.previewError = null;
         cap.refusal = null;
       } else if (answer.kind === "refused") {
+        cap.previewing = false;
         cap.effect = null;
         cap.previewedKey = null;
         cap.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        cap.previewing = false;
         cap.effect = null;
         cap.previewedKey = null;
         cap.previewError = answer.message;
+      } else {
+        cap.previewing = false;
       }
       render();
     };
@@ -5251,6 +5434,7 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
 
   function canSaveCap(cap = state.capEdit) {
     if (!canSendChange() || !cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
+    if (cap.rowsRevision === null || cap.effect.division.revision !== cap.rowsRevision) return false;
     const built = buildCapChanges(cap);
     if (!built.ok || hasOpenPress(`cap:${built.workType}`)) return false;
     return cap.previewedKey === payloadSignature({ changes: built.changes });
@@ -6144,26 +6328,60 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       }
       if (state.draft?.rebasePending) {
         state.draft.rebasePending = false;
-        scheduleDraftPreview(true, { keepConflict: true });
+        scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.addForm?.rebasePending) {
         state.addForm.rebasePending = false;
-        forms.scheduleAddPreview(true, { keepConflict: true });
+        forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.editForm?.rebasePending) {
         state.editForm.rebasePending = false;
-        forms.scheduleEditPreview(true, { keepConflict: true });
+        forms.scheduleEditPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.capEdit?.rebasePending) {
         state.capEdit.rebasePending = false;
-        limits.scheduleCapPreview(true, { keepConflict: true });
+        if (state.capEdit.poolId && !answer.result.division.pools.some((p) => p.id === state.capEdit.poolId)) {
+          state.capEdit = null;
+        } else {
+          limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
+        }
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
+      clearPendingRebases(answer.refused.message);
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+      clearPendingRebases(answer.message);
     }
     render();
+  }
+
+  function clearPendingRebases(message) {
+    for (const item of [state.draft, state.addForm, state.editForm, state.capEdit]) {
+      if (item?.rebasePending) {
+        item.rebasePending = false;
+        item.previewing = false;
+        item.previewError = message;
+      }
+    }
+  }
+
+  function pruneShareDraft(draft, overview) {
+    if (!draft) return false;
+    if (draft.poolId !== null && !(overview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
+      return false;
+    }
+    const budgetIds = new Set((overview?.division?.budgets ?? []).map((b) => b.id));
+    for (const [k, entry] of [...draft.entries.entries()]) {
+      if (entry.target.kind === "budget" && !budgetIds.has(entry.target.budget)) {
+        draft.entries.delete(k);
+      }
+    }
+    if (draft.typing?.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
+      draft.typing = null;
+    }
+    draft.rowsRevision = overview?.division?.revision ?? null;
+    return draft.entries.size > 0 || draft.typing !== null;
   }
 
   function ensureDraft(poolId) {
@@ -6174,6 +6392,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         poolId,
         entries: new Map(),
         typing: null,
+        rowsRevision: state.overview?.division?.revision ?? null,
+        syncAttempts: 0,
         previewing: false,
         effect: null,
         previewedKey: null,
@@ -6222,11 +6442,19 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     return { changes, parseErrors };
   }
 
-  function scheduleDraftPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleDraftPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const draft = state.draft;
     if (!draft) return;
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
+    if (resetSync) draft.syncAttempts = 0;
+    if (!pruneShareDraft(draft, state.overview)) {
+      const msg = draft.conflictMessage;
+      state.draft = null;
+      if (msg) showNotice({ text: msg, isError: true, renderNow: false });
+      render();
+      return;
+    }
     draft.saveError = null;
     draft.previewError = null;
     draft.previewedKey = null;
@@ -6245,6 +6473,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
 
     const sig = payloadSignature({ changes });
+    const requestedRevision = draft.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       previewController = controller;
@@ -6255,8 +6484,25 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       render();
       const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft || answer.kind === "session_changed") return;
-      draft.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          draft.effect = null;
+          draft.previewedKey = null;
+          if (draft.syncAttempts < MAX_REVISION_SYNC) {
+            draft.syncAttempts += 1;
+            draft.rebasePending = true;
+            draft.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          draft.previewing = false;
+          draft.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        draft.syncAttempts = 0;
+        draft.previewing = false;
         draft.effect = answer.result;
         draft.previewedKey = sig;
         draft.previewError = null;
@@ -6264,11 +6510,23 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       } else if (answer.kind === "refused") {
         draft.effect = null;
         draft.previewedKey = null;
+        if (answer.refused.code === "not-found" && draft.syncAttempts < 1) {
+          draft.syncAttempts += 1;
+          draft.rebasePending = true;
+          draft.previewing = true;
+          render();
+          void loadOverview({ silent: true });
+          return;
+        }
+        draft.previewing = false;
         draft.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        draft.previewing = false;
         draft.effect = null;
         draft.previewedKey = null;
         draft.previewError = answer.message;
+      } else {
+        draft.previewing = false;
       }
       render();
     };
@@ -6283,6 +6541,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   function canSaveDraft(draft = state.draft) {
     if (!canSendChange() || !draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
+    if (draft.rowsRevision === null || draft.effect.division.revision !== draft.rowsRevision) return false;
     const { changes, parseErrors } = buildShareChanges(draft);
     if (changes.length === 0 || parseErrors.size > 0) return false;
     return draft.previewedKey === payloadSignature({ changes });
@@ -6332,7 +6591,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (
         state.editForm?.budgetId === budgetId &&
         state.editForm.name.trim() === press.payload.name &&
-        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
+        JSON.stringify(effectiveEditCovers(state.editForm, state.editForm.rowsOverview ?? state.overview)) === JSON.stringify(press.payload.covers)
       ) {
         state.editForm = null;
       }
@@ -6613,8 +6872,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     pendingAllowFocusEntry = false;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
-  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
+  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
 
   const ctx = {
     doc,

@@ -7,7 +7,7 @@ import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
 import { andList, formatLongTime, parsePercentInput, payloadSignature, pct, poolNameById, targetKey, targetName } from "./format.mjs";
-import { createFormsController, renderAddBudget, renderDivided } from "./forms.mjs";
+import { createFormsController, effectiveEditCovers, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
 import { enforcementMode } from "./status.mjs";
@@ -175,26 +175,60 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       }
       if (state.draft?.rebasePending) {
         state.draft.rebasePending = false;
-        scheduleDraftPreview(true, { keepConflict: true });
+        scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.addForm?.rebasePending) {
         state.addForm.rebasePending = false;
-        forms.scheduleAddPreview(true, { keepConflict: true });
+        forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.editForm?.rebasePending) {
         state.editForm.rebasePending = false;
-        forms.scheduleEditPreview(true, { keepConflict: true });
+        forms.scheduleEditPreview(true, { keepConflict: true, resetSync: false });
       }
       if (state.capEdit?.rebasePending) {
         state.capEdit.rebasePending = false;
-        limits.scheduleCapPreview(true, { keepConflict: true });
+        if (state.capEdit.poolId && !answer.result.division.pools.some((p) => p.id === state.capEdit.poolId)) {
+          state.capEdit = null;
+        } else {
+          limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
+        }
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
+      clearPendingRebases(answer.refused.message);
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+      clearPendingRebases(answer.message);
     }
     render();
+  }
+
+  function clearPendingRebases(message) {
+    for (const item of [state.draft, state.addForm, state.editForm, state.capEdit]) {
+      if (item?.rebasePending) {
+        item.rebasePending = false;
+        item.previewing = false;
+        item.previewError = message;
+      }
+    }
+  }
+
+  function pruneShareDraft(draft, overview) {
+    if (!draft) return false;
+    if (draft.poolId !== null && !(overview?.division?.pools ?? []).some((p) => p.id === draft.poolId)) {
+      return false;
+    }
+    const budgetIds = new Set((overview?.division?.budgets ?? []).map((b) => b.id));
+    for (const [k, entry] of [...draft.entries.entries()]) {
+      if (entry.target.kind === "budget" && !budgetIds.has(entry.target.budget)) {
+        draft.entries.delete(k);
+      }
+    }
+    if (draft.typing?.target?.kind === "budget" && !budgetIds.has(draft.typing.target.budget)) {
+      draft.typing = null;
+    }
+    draft.rowsRevision = overview?.division?.revision ?? null;
+    return draft.entries.size > 0 || draft.typing !== null;
   }
 
   function ensureDraft(poolId) {
@@ -205,6 +239,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         poolId,
         entries: new Map(),
         typing: null,
+        rowsRevision: state.overview?.division?.revision ?? null,
+        syncAttempts: 0,
         previewing: false,
         effect: null,
         previewedKey: null,
@@ -253,11 +289,19 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     return { changes, parseErrors };
   }
 
-  function scheduleDraftPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleDraftPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const draft = state.draft;
     if (!draft) return;
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
+    if (resetSync) draft.syncAttempts = 0;
+    if (!pruneShareDraft(draft, state.overview)) {
+      const msg = draft.conflictMessage;
+      state.draft = null;
+      if (msg) showNotice({ text: msg, isError: true, renderNow: false });
+      render();
+      return;
+    }
     draft.saveError = null;
     draft.previewError = null;
     draft.previewedKey = null;
@@ -276,6 +320,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
 
     const sig = payloadSignature({ changes });
+    const requestedRevision = draft.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       previewController = controller;
@@ -286,8 +331,25 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       render();
       const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft || answer.kind === "session_changed") return;
-      draft.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          draft.effect = null;
+          draft.previewedKey = null;
+          if (draft.syncAttempts < MAX_REVISION_SYNC) {
+            draft.syncAttempts += 1;
+            draft.rebasePending = true;
+            draft.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          draft.previewing = false;
+          draft.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        draft.syncAttempts = 0;
+        draft.previewing = false;
         draft.effect = answer.result;
         draft.previewedKey = sig;
         draft.previewError = null;
@@ -295,11 +357,23 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       } else if (answer.kind === "refused") {
         draft.effect = null;
         draft.previewedKey = null;
+        if (answer.refused.code === "not-found" && draft.syncAttempts < 1) {
+          draft.syncAttempts += 1;
+          draft.rebasePending = true;
+          draft.previewing = true;
+          render();
+          void loadOverview({ silent: true });
+          return;
+        }
+        draft.previewing = false;
         draft.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        draft.previewing = false;
         draft.effect = null;
         draft.previewedKey = null;
         draft.previewError = answer.message;
+      } else {
+        draft.previewing = false;
       }
       render();
     };
@@ -314,6 +388,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   function canSaveDraft(draft = state.draft) {
     if (!canSendChange() || !draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
+    if (draft.rowsRevision === null || draft.effect.division.revision !== draft.rowsRevision) return false;
     const { changes, parseErrors } = buildShareChanges(draft);
     if (changes.length === 0 || parseErrors.size > 0) return false;
     return draft.previewedKey === payloadSignature({ changes });
@@ -363,7 +438,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (
         state.editForm?.budgetId === budgetId &&
         state.editForm.name.trim() === press.payload.name &&
-        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
+        JSON.stringify(effectiveEditCovers(state.editForm, state.editForm.rowsOverview ?? state.overview)) === JSON.stringify(press.payload.covers)
       ) {
         state.editForm = null;
       }
@@ -644,8 +719,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     pendingAllowFocusEntry = false;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
-  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
+  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, loadOverview, render });
 
   const ctx = {
     doc,

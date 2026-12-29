@@ -1637,7 +1637,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   serverOverview.division.budgets.find((b) => b.id === "storefront").covers.push({ kind: "project", workspace: WS, project: "project-deps" });
   serverOverview.workspaces[0].projects.find((p) => p.id === "project-deps")["covered-by"] = "storefront";
 
-  // Person A presses Save -> sends rev 6 -> refused -> sees refusal in Edit form and sees Dependencies would move to Unassigned on rev 7!
+  // Person A presses Save -> sends rev 6 -> refused -> sees refusal in Edit form and preserves Person B's added project-deps on rev 7!
   env.root.querySelector('form.b-detail button[type="submit"]').click();
   await waitTick(80);
   const editSaves1 = seen.filter((c) => c.action === "budget.edit");
@@ -1645,14 +1645,23 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   assert.equal(editSaves1[0].payload.revision, 6);
   const editText = env.root.querySelector("form.b-detail")?.textContent ?? "";
   assert.match(editText, /The division of the week changed since you saw it\./);
-  assert.match(editText, /Moves to Unassigned · 2\.1% of Claude/);
+  assert.equal(
+    env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`)?.checked,
+    true,
+    "rename-only draft must preserve cover added by Person B when rebasing onto rev 7",
+  );
 
-  // Person A presses Save again -> sends rev 7 and succeeds.
+  // Person A presses Save again -> sends rev 7 WITH project-deps intact and succeeds.
   env.root.querySelector('form.b-detail button[type="submit"]').click();
   await waitTick(60);
   const editSaves2 = seen.filter((c) => c.action === "budget.edit");
   assert.equal(editSaves2.length, 2);
   assert.equal(editSaves2[1].payload.revision, 7);
+  assert.equal(
+    editSaves2[1].payload.covers.some((s) => s.kind === "project" && s.project === "project-deps"),
+    true,
+    "saved rename must keep Person B's added cover",
+  );
 
   // 3. Lending toggle sends current revision and shows refusal sentence inline in detail when stale.
   serverOverview.division.revision = 9;
@@ -1974,4 +1983,283 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   const rmCall = seen.find((c) => c.action === "workspace.remove");
   assert.equal(rmCall?.payload.revision, 4, "workspace.remove must send division revision");
   assert.match(envBob.root.querySelector(`#env-${WS}`).textContent, /The division of the week changed since you saw it\./);
+});
+
+test("Draft as delta and form-revision alignment: new environment on rename, concurrent add/remove, concurrent tick takeover, gone project pruning, shares with added/removed budgets, and bounded sync", async (t) => {
+  const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
+  const WS_NEW = "9a4c2d10-1b2e-4f88-9c31-7e6d5c4b3a22";
+  let serverOverview = makeOverview({ caller: "caller-delta-1" });
+  serverOverview.division.revision = 4;
+  let alwaysAdvancePreview = false;
+  const seen = [];
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+
+    if (action === "budget.preview") {
+      if (alwaysAdvancePreview) serverOverview.division.revision += 1;
+      const next = structuredClone(serverOverview.division);
+      const b = next.budgets.find((x) => x.id === payload.budget);
+      if (!b) return { result: { refused: { code: "not-found", message: "Budget not found." } } };
+      // Validate all sources exist in serverOverview.
+      const validKeys = new Set();
+      for (const ws of serverOverview.workspaces) {
+        validKeys.add(`ws:${ws.id}`);
+        for (const p of ws.projects) validKeys.add(`pr:${ws.id}/${p.id}`);
+      }
+      for (const tg of serverOverview["thread-groups"]) validKeys.add(`tg:${tg.id}`);
+      const keyOf = (s) => (s.kind === "workspace" ? `ws:${s.workspace}` : s.kind === "project" ? `pr:${s.workspace}/${s.project}` : `tg:${s["thread-group"]}`);
+      if (payload.covers.some((s) => !validKeys.has(keyOf(s)))) {
+        return { result: { refused: { code: "not-found", message: "Source no longer exists." } } };
+      }
+
+      const covers = [];
+      const beforeKeys = new Set(b.covers.map(keyOf));
+      const afterKeys = new Set(payload.covers.map(keyOf));
+      for (const prev of b.covers) {
+        if (!afterKeys.has(keyOf(prev))) {
+          covers.push({
+            source: prev,
+            routes: [{ from: { id: b.id, name: b.name }, to: { id: "unassigned", name: "Unassigned" }, used: [] }],
+          });
+        }
+      }
+      for (const added of payload.covers) {
+        if (!beforeKeys.has(keyOf(added))) {
+          const prevOwner = next.budgets.find((other) => other.id !== b.id && other.covers.some((c) => keyOf(c) === keyOf(added)));
+          const from = prevOwner ? { id: prevOwner.id, name: prevOwner.name } : { id: "unassigned", name: "Unassigned" };
+          if (prevOwner) prevOwner.covers = prevOwner.covers.filter((c) => keyOf(c) !== keyOf(added));
+          covers.push({
+            source: added,
+            routes: [{ from, to: { id: b.id, name: payload.name }, used: [] }],
+          });
+        }
+      }
+      b.name = payload.name;
+      b.covers = structuredClone(payload.covers);
+      return {
+        result: {
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+        },
+      };
+    }
+
+    if (action === "budget.edit") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) {
+        b.name = payload.name;
+        b.covers = structuredClone(payload.covers);
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+
+    if (action === "shares.preview") {
+      const next = structuredClone(serverOverview.division);
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "budget") {
+          const b = next.budgets.find((x) => x.id === ch.target.budget);
+          if (!b) return { result: { refused: { code: "not-found", message: "Budget removed." } } };
+          b.share = ch.share;
+        }
+      }
+      return {
+        result: {
+          result: {
+            division: next,
+            budget: null,
+            changes: payload.changes.map((ch) => ({ target: ch.target, pool: ch.pool, from: 40, to: ch.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 10 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            covers: [],
+            offers: [],
+          },
+        },
+      };
+    }
+
+    if (action === "shares.save") {
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      serverOverview.division.revision += 1;
+      for (const ch of payload.changes) {
+        if (ch.target.kind === "budget") {
+          const b = serverOverview.division.budgets.find((x) => x.id === ch.target.budget);
+          if (b) b.share = ch.share;
+        }
+      }
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => env.cleanup());
+  await waitTick(40);
+
+  // 1. Reviewer's reproduction: open Edit on Storefront at rev 4; another session joins new-box and gives new-box to Storefront (rev 6); rename before overview refreshes.
+  env.root.querySelector('[data-focus="twist-storefront"]').click();
+  await waitTick(10);
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+
+  serverOverview.workspaces.push({
+    id: WS_NEW,
+    name: "new-box",
+    address: "http://new-box:3773",
+    "client-ids": ["agents/new-box"],
+    held: true,
+    "unreachable-since": null,
+    "covered-by": "storefront",
+    "coding-agents": [],
+    projects: [],
+    "without-thread": [],
+  });
+  serverOverview.division.budgets.find((b) => b.id === "storefront").covers.push({ kind: "workspace", workspace: WS_NEW });
+  serverOverview.division.revision = 6;
+
+  const nameInput = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInput.value = "Shop";
+  nameInput.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(260);
+
+  // Page reloaded overview at rev 6, built rows with new-box checked, re-previewed at rev 6, and did NOT offer to erase new-box!
+  const newBoxChk = env.root.querySelector(`[data-focus="edit-storefront-chk-ws:${WS_NEW}"]`);
+  assert.ok(newBoxChk, "new-box row must appear in Covers after syncing overview");
+  assert.equal(newBoxChk.checked, true, "rename alone must keep new-box checked");
+  assert.doesNotMatch(env.root.querySelector("form.b-detail").textContent, /Moves to Unassigned/);
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false);
+
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(60);
+  const edit1 = seen.filter((c) => c.action === "budget.edit").at(-1);
+  assert.equal(edit1.payload.revision, 6);
+  assert.equal(edit1.payload.name, "Shop");
+  assert.equal(edit1.payload.covers.some((s) => s.kind === "workspace" && s.workspace === WS_NEW), true, "Save must preserve new-box");
+
+  // 2. Rename while another session both adds project-deps AND removes project-store on the same budget.
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  const sfBudget = serverOverview.division.budgets.find((b) => b.id === "storefront");
+  sfBudget.covers = sfBudget.covers.filter((s) => !(s.kind === "project" && s.project === "project-store"));
+  sfBudget.covers.push({ kind: "project", workspace: WS, project: "project-deps" });
+  serverOverview.workspaces[0].projects.find((p) => p.id === "project-store")["covered-by"] = null;
+  serverOverview.workspaces[0].projects.find((p) => p.id === "project-deps")["covered-by"] = "storefront";
+  serverOverview.division.revision += 1;
+  const revForAddRemove = serverOverview.division.revision;
+
+  const nameInput2 = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInput2.value = "Core";
+  nameInput2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(260);
+
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`)?.checked, true, "added cover kept");
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, false, "removed cover stays unchecked");
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(60);
+  const edit2 = seen.filter((c) => c.action === "budget.edit").at(-1);
+  assert.equal(edit2.payload.revision, revForAddRemove);
+  assert.equal(edit2.payload.covers.some((s) => s.kind === "project" && s.project === "project-deps"), true);
+  assert.equal(edit2.payload.covers.some((s) => s.kind === "project" && s.project === "project-store"), false);
+
+  // 3. Tick project-store while another session gives project-store to Billing -> keeps tick and shows Moves from Billing!
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  serverOverview.division.budgets.find((b) => b.id === "billing").covers.push({ kind: "project", workspace: WS, project: "project-store" });
+  serverOverview.workspaces[0].projects.find((p) => p.id === "project-store")["covered-by"] = "billing";
+  serverOverview.division.revision += 1;
+
+  env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`).click();
+  await waitTick(100);
+  assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, true, "explicit tick stays checked after sync");
+  assert.match(env.root.querySelector("form.b-detail").textContent, /Moves from Billing/);
+
+  // 4. Gone project drops silently from the draft when its project disappears meanwhile.
+  serverOverview.workspaces[0].projects = serverOverview.workspaces[0].projects.filter((p) => p.id !== "project-store");
+  serverOverview.division.budgets.find((b) => b.id === "billing").covers = serverOverview.division.budgets.find((b) => b.id === "billing").covers.filter((s) => !(s.kind === "project" && s.project === "project-store"));
+  serverOverview.division.revision += 1;
+  const revAfterGone = serverOverview.division.revision;
+  const nameInput3 = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInput3.value = "Core 2";
+  nameInput3.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(260);
+  assert.equal(Boolean(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)), false, "gone project dropped from checklist");
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false, "form recovers cleanly without gone project");
+  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  await waitTick(60);
+  const edit3 = seen.filter((c) => c.action === "budget.edit").at(-1);
+  assert.equal(edit3.payload.revision, revAfterGone);
+  assert.equal(edit3.payload.covers.some((s) => s.kind === "project" && s.project === "project-store"), false);
+
+  // 5. Bounded sync when division keeps changing: no infinite loop, Save stays disabled, Retry preview offered.
+  env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
+  await waitTick(40);
+  const previewsBeforeStorm = seen.filter((c) => c.action === "budget.preview").length;
+  alwaysAdvancePreview = true;
+  const nameInput4 = env.root.querySelector('[data-focus="ef-name-storefront"]');
+  nameInput4.value = "Storm";
+  nameInput4.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(320);
+  alwaysAdvancePreview = false;
+  const stormPreviews = seen.filter((c) => c.action === "budget.preview").length - previewsBeforeStorm;
+  assert.ok(stormPreviews >= 2 && stormPreviews <= 4, `expected bounded preview sync attempts, got ${stormPreviews}`);
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Save stays off while preview and overview revisions disagree");
+  assert.ok(env.root.querySelector('[data-focus="retry-edit-preview-btn-storefront"]'), "Retry preview offered when sync stops");
+  env.root.querySelector('form.b-detail button.b-ghost').click();
+  await waitTick(20);
+
+  // 6. Shares draft while another budget is added meanwhile: syncs overview, keeps only the user's changed share, never touches the new budget!
+  const freshBudget = structuredClone(serverOverview.division.budgets.find((b) => b.id === "billing"));
+  freshBudget.id = "docs-team";
+  freshBudget.name = "Docs team";
+  freshBudget.share = 10;
+  freshBudget.covers = [];
+  serverOverview.division.budgets.splice(serverOverview.division.budgets.length - 1, 0, freshBudget);
+  serverOverview.division.revision += 1;
+  const revWithNewBudget = serverOverview.division.revision;
+
+  env.root.querySelector('[data-focus="bar-share-budget:storefront"]').click();
+  await waitTick(10);
+  const shareInp = env.root.querySelector('[data-focus="bar-share-budget:storefront-input"]');
+  shareInp.value = "45";
+  shareInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(240);
+  assert.match(env.root.textContent, /Docs team/, "overview synced so newly added budget is visible");
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false);
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(60);
+  const shareSave = seen.filter((c) => c.action === "shares.save").at(-1);
+  assert.equal(shareSave.payload.revision, revWithNewBudget);
+  assert.deepEqual(shareSave.payload.changes, [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 45 }], "shares.save sends only the changed budget share");
+
+  // 7. Shares draft when one of two drafted budgets is removed meanwhile: gone budget drops silently and the remaining change still saves!
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(10);
+  const billingInp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  billingInp.value = "12";
+  billingInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  // Another session removes Billing while Ana now edits Storefront in the same draft!
+  serverOverview.division.budgets = serverOverview.division.budgets.filter((b) => b.id !== "billing");
+  serverOverview.division.revision += 1;
+  const revAfterBudgetRemoved = serverOverview.division.revision;
+
+  env.root.querySelector('[data-focus="bar-share-budget:storefront"]').click();
+  await waitTick(10);
+  const sfInp2 = env.root.querySelector('[data-focus="bar-share-budget:storefront-input"]');
+  sfInp2.value = "48";
+  sfInp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(260);
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, false, "draft recovers cleanly after Billing disappears");
+  env.root.querySelector('[data-focus="save-shares-btn"]').click();
+  await waitTick(60);
+  const shareSave2 = seen.filter((c) => c.action === "shares.save").at(-1);
+  assert.equal(shareSave2.payload.revision, revAfterBudgetRemoved);
+  assert.deepEqual(shareSave2.payload.changes, [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 48 }], "removed budget dropped from shares draft");
 });

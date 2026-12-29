@@ -2,10 +2,11 @@
 import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
+import { MAX_REVISION_SYNC } from "./forms.mjs";
 import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
-export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
+export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, loadOverview, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -29,6 +30,8 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       poolId,
       text: String(text),
       clear: false,
+      rowsRevision: state.overview?.division?.revision ?? null,
+      syncAttempts: 0,
       previewing: false,
       effect: null,
       previewedKey: null,
@@ -77,11 +80,13 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     };
   }
 
-  function scheduleCapPreview(immediate = false, { keepConflict = false } = {}) {
+  function scheduleCapPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
+    if (resetSync) cap.syncAttempts = 0;
+    cap.rowsRevision = state.overview?.division?.revision ?? null;
     cap.error = null;
     cap.previewError = null;
     cap.previewedKey = null;
@@ -99,6 +104,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
     }
 
     const sig = payloadSignature({ changes: built.changes });
+    const requestedRevision = cap.rowsRevision;
     const run = async () => {
       const controller = new AbortController();
       capPreviewController = controller;
@@ -109,20 +115,41 @@ export function createLimitsController({ host, signal, state, canSendChange, has
       render();
       const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined, viewSignal: signal });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap || answer.kind === "session_changed") return;
-      cap.previewing = false;
       if (answer.ok) {
+        if (requestedRevision !== null && answer.result.division.revision !== requestedRevision) {
+          cap.effect = null;
+          cap.previewedKey = null;
+          if (cap.syncAttempts < MAX_REVISION_SYNC) {
+            cap.syncAttempts += 1;
+            cap.rebasePending = true;
+            cap.previewing = true;
+            render();
+            void loadOverview({ silent: true });
+            return;
+          }
+          cap.previewing = false;
+          cap.previewError = "The division of the week changed since you saw it.";
+          render();
+          return;
+        }
+        cap.syncAttempts = 0;
+        cap.previewing = false;
         cap.effect = answer.result;
         cap.previewedKey = sig;
         cap.previewError = null;
         cap.refusal = null;
       } else if (answer.kind === "refused") {
+        cap.previewing = false;
         cap.effect = null;
         cap.previewedKey = null;
         cap.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
+        cap.previewing = false;
         cap.effect = null;
         cap.previewedKey = null;
         cap.previewError = answer.message;
+      } else {
+        cap.previewing = false;
       }
       render();
     };
@@ -137,6 +164,7 @@ export function createLimitsController({ host, signal, state, canSendChange, has
 
   function canSaveCap(cap = state.capEdit) {
     if (!canSendChange() || !cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
+    if (cap.rowsRevision === null || cap.effect.division.revision !== cap.rowsRevision) return false;
     const built = buildCapChanges(cap);
     if (!built.ok || hasOpenPress(`cap:${built.workType}`)) return false;
     return cap.previewedKey === payloadSignature({ changes: built.changes });
