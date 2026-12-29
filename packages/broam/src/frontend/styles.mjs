@@ -3,8 +3,6 @@
 
 export const STYLES = `
 :host {
-  display: block;
-  container: page / inline-size;
   color: var(--foreground, #18181b);
   font-family: inherit;
 }
@@ -15,6 +13,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .i { inline-size: 16px; block-size: 16px; flex: none; display: inline-block; }
 
 .broam {
+  display: block;
+  inline-size: 100%;
+  container: page / inline-size;
   --b-track: color-mix(in srgb, var(--foreground, #18181b) 11%, transparent);
   --b-forecast: color-mix(in srgb, var(--primary, #2563eb) 34%, transparent);
   --b-hatch: repeating-linear-gradient(135deg, color-mix(in srgb, var(--foreground, #18181b) 42%, transparent) 0 1.5px, transparent 1.5px 5px);

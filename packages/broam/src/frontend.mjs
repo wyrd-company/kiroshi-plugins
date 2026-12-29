@@ -663,8 +663,6 @@ function restoreFocus(root, saved) {
 
 const STYLES = `
 :host {
-  display: block;
-  container: page / inline-size;
   color: var(--foreground, #18181b);
   font-family: inherit;
 }
@@ -675,6 +673,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .i { inline-size: 16px; block-size: 16px; flex: none; display: inline-block; }
 
 .broam {
+  display: block;
+  inline-size: 100%;
+  container: page / inline-size;
   --b-track: color-mix(in srgb, var(--foreground, #18181b) 11%, transparent);
   --b-forecast: color-mix(in srgb, var(--primary, #2563eb) 34%, transparent);
   --b-hatch: repeating-linear-gradient(135deg, color-mix(in srgb, var(--foreground, #18181b) 42%, transparent) 0 1.5px, transparent 1.5px 5px);
@@ -4844,11 +4845,18 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   broamStore.syncSession(host);
 
+  const measureWidth = () =>
+    shell.getBoundingClientRect?.().width ||
+    element.getBoundingClientRect?.().width ||
+    element.parentElement?.getBoundingClientRect?.().width ||
+    win?.innerWidth ||
+    1280;
+
   const state = {
     overview: broamStore.overview,
     loading: broamStore.overview === null,
     transport: null,
-    narrow: (element.getBoundingClientRect?.().width || win?.innerWidth || 1280) <= NARROW_BREAKPOINT,
+    narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
     drag: null,
     draft: null,
@@ -5338,7 +5346,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         render();
       }
     });
-    resizeObserver.observe(element);
+    resizeObserver.observe(shell);
   }
 
   refreshInterval = setInterval(() => {

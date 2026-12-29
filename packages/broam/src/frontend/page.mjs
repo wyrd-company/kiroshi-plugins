@@ -27,11 +27,18 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   broamStore.syncSession(host);
 
+  const measureWidth = () =>
+    shell.getBoundingClientRect?.().width ||
+    element.getBoundingClientRect?.().width ||
+    element.parentElement?.getBoundingClientRect?.().width ||
+    win?.innerWidth ||
+    1280;
+
   const state = {
     overview: broamStore.overview,
     loading: broamStore.overview === null,
     transport: null,
-    narrow: (element.getBoundingClientRect?.().width || win?.innerWidth || 1280) <= NARROW_BREAKPOINT,
+    narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
     drag: null,
     draft: null,
@@ -521,7 +528,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         render();
       }
     });
-    resizeObserver.observe(element);
+    resizeObserver.observe(shell);
   }
 
   refreshInterval = setInterval(() => {

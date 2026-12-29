@@ -45,7 +45,7 @@ const HOST_HTML = `<!doctype html>
 <body>
   <main>
     <h1>Budget</h1>
-    <div id="mount"></div>
+    <div id="mount" style="display: contents"></div>
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
