@@ -10,6 +10,7 @@ import { andList, formatLongTime, parsePercentInput, payloadSignature, pct, pool
 import { createFormsController, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
+import { enforcementMode } from "./status.mjs";
 import { STYLES } from "./styles.mjs";
 import { renderFirstRun, renderOtherWindows, renderPoolHead } from "./week.mjs";
 
@@ -64,8 +65,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   const getPresses = () => broamStore.getPresses(host);
   const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
   const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
+  const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
-  const budgetsNotApplied = () => isUnreachable() || Boolean(state.overview?.["xolotl-silent-since"]);
+  const isPageVisible = () => doc.visibilityState !== "hidden";
   const mutationsDisabled = () =>
     state.loading ||
     Boolean(state.transport) ||
@@ -162,9 +164,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
-      if (state.openedBudgetId && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
+      if (state.openedBudgetId && !state.editForm && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
         state.openedBudgetId = null;
-        state.editForm = null;
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -501,8 +502,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     getPresses,
     getPress,
     hasOpenPress,
+    getEnforcementMode,
     isUnreachable,
-    budgetsNotApplied,
     mutationsDisabled,
     isUndoStillValid,
     setPendingFocus,
@@ -645,14 +646,19 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (reason === "press" && !signal?.aborted) render();
   });
 
+  const onVisibilityChange = () => {
+    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
+  };
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+
   refreshInterval = setInterval(() => {
-    if (signal?.aborted) return;
-    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || getPresses().length > 0) return;
+    if (signal?.aborted || !isPageVisible()) return;
     void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
     unsubStore();
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();
@@ -670,7 +676,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   signal?.addEventListener("abort", dispose, { once: true });
 
   render();
-  void loadOverview();
+  if (isPageVisible()) void loadOverview();
 
   return {
     update: () => {

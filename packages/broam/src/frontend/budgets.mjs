@@ -5,6 +5,7 @@ import { createButton, createIcon, createProviderMark } from "./dom.mjs";
 import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList } from "./lists.mjs";
+import { describeState } from "./status.mjs";
 
 export function renderMini(h, { used, share, forecast, line, borrowed }) {
   const widthPct = (value) => (share > 0 ? Math.min(100, (100 * value) / share) : value > 0 ? 100 : 0);
@@ -21,39 +22,20 @@ export function renderMini(h, { used, share, forecast, line, borrowed }) {
 }
 
 export function renderSliceStatus(ctx, slice) {
-  const { doc, h, budgetsNotApplied } = ctx;
-  if (!slice || (slice.share === 0 && slice.used === 0)) return null;
-  const notApplied = budgetsNotApplied();
-  if (slice.state === "closed") {
-    if (notApplied) return h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied");
-    const until = slice.reopens ? ` until ${formatReopens(slice.reopens)}` : "";
-    return h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${until}`);
-  }
-  if (notApplied) return null;
-  if (slice.state === "narrowed") return h("span", { class: "b-state b-warning" }, createIcon(doc, "gauge"), "One at a time");
-  if (slice.loan && slice.loan.borrowed > 0) {
-    return h("span", { class: "b-state b-info" }, createIcon(doc, "arrow-right", "b-in"), `Borrowed ${pct(slice.loan.borrowed)}`);
-  }
-  if (slice["runs-out-at"]) {
-    return h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), `Runs out ${formatShortTime(slice["runs-out-at"])}`);
-  }
-  if (slice.lent > 0) return h("span", { class: "b-state b-muted" }, createIcon(doc, "arrow-right"), `Lent ${pct(slice.lent)}`);
-  return null;
+  const { doc, h, getEnforcementMode } = ctx;
+  if (!slice) return null;
+  const { badge } = describeState("budget", slice, getEnforcementMode());
+  if (!badge) return null;
+  return h("span", { class: `b-state b-${badge.tone}` }, createIcon(doc, badge.icon, badge.iconCls ?? ""), badge.text);
 }
 
-export function spokenSlice(slice) {
-  const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
-  if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
-  if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
-  if (slice.loan?.borrowed > 0) parts.push(`${pct(slice.loan.borrowed)} borrowed`);
-  if (slice.lent > 0) parts.push(`${pct(slice.lent)} lent`);
-  if (slice["runs-out-at"]) parts.push(`runs out ${formatShortTime(slice["runs-out-at"])}`);
-  if (slice.state === "closed" && slice.reopens) parts.push(`closed until ${formatReopens(slice.reopens)}`);
-  return parts.join(", ");
+export function spokenSlice(slice, mode = "confirmed") {
+  return describeState("budget", slice, mode).spoken;
 }
 
 function renderCourse(ctx, budget, division) {
-  const { doc, h, mutationsDisabled, startTypingShare } = ctx;
+  const { doc, h, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
+  const mode = getEnforcementMode();
   const pools = division.pools ?? [];
   const estimate = budget.estimate;
   const entries = pools.map((pool) => {
@@ -156,7 +138,7 @@ function renderCourse(ctx, budget, division) {
           {
             class: "b-est-bar",
             role: "img",
-            "aria-label": `${pool.name}: ${spokenSlice(slice)}`,
+            "aria-label": `${pool.name}: ${spokenSlice(slice, mode)}`,
             title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
           },
           h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
@@ -212,20 +194,22 @@ function renderLendsSwitch(ctx, budget) {
 }
 
 function renderDetail(ctx, budget, division) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openEditForm } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, openEditForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   if (state.editForm?.budgetId === budget.id) {
     return renderEditBudget(ctx, budget, division);
   }
 
+  const mode = getEnforcementMode();
   const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
   const coversWords = describeCovers(budget.covers, overview);
-  const narrowedPools = budgetsNotApplied()
-    ? []
-    : division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed");
+  const narrowedPools =
+    mode === "confirmed"
+      ? division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed")
+      : [];
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
-  const held = budgetsNotApplied() ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
+  const held = mode === "not-applied" ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
 
   return h(
     "div",
@@ -308,7 +292,8 @@ function renderLoose(ctx, unassignedBudget) {
 }
 
 function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = false }) {
-  const { doc, h, state, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const mode = getEnforcementMode();
   const target = { kind: "budget", budget: budget.id };
   const key = targetKey(target);
   const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === key && state.draft.typing.poolId === pool.id;
@@ -369,7 +354,7 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
       class: "b-cell",
       disabled: mutationsDisabled(),
       "data-focus": `cell-${key}-${pool.id}`,
-      "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice)}. Change for ${pool.name} only`,
+      "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`,
       onclick: () => startTypingShare(target, "row", pool.id),
     },
     numberLine,
@@ -381,10 +366,12 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
 }
 
 export function renderRows(ctx, { baseDivision, displayDivision }) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
   const pools = displayDivision.pools ?? [];
   const cols = pools.length + 2;
-  const heldCount = (id) => (state.loading || budgetsNotApplied() ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
+  const mode = getEnforcementMode();
+  const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
+  const heldCount = (id) => (state.loading || mode === "not-applied" ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
   const out = [];
 
   const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
@@ -459,7 +446,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
             { class: "c-top" },
             labelNode,
             keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+            count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
             h("span", { class: "b-end" }, shareNode),
           ),
           typing && !typing.poolId ? saysNode : null,
@@ -484,7 +471,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
             { scope: "row", class: cls || null },
             labelNode,
             keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+            count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
           ),
           h("td", { class: "b-share-cell" }, shareNode),
           pools.map((pool) => h("td", null, renderCell(pool))),

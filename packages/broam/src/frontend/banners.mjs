@@ -64,7 +64,7 @@ export function renderBanners(ctx) {
         "div",
         { class: "b-alert", role: "status" },
         createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age, pendingNote),
+        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets may not be applied.", age, pendingNote),
         firstOpen
           ? btn({
               kind: "b-primary",

@@ -2,7 +2,8 @@
 import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
-import { andList, formatReopens, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
+import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
+import { describeState } from "./status.mjs";
 
 export function createLimitsController({ host, signal, state, hasOpenPress, startPress, setPendingFocus, render }) {
   let capPreviewController = null;
@@ -183,15 +184,16 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
 }
 
 export function renderLimits(ctx, division) {
-  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
+  const { doc, h, state, getPress, getEnforcementMode, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
   const caps = division.caps ?? [];
   const cols = pools.length + 2;
   const capEdit = state.capEdit;
-  const notApplied = budgetsNotApplied();
-  const heldByType = (slug) => (notApplied ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
+  const mode = getEnforcementMode();
+  const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
+  const heldByType = (slug) => (mode === "not-applied" ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
 
   const makeCapInput = (label, focusId) =>
     h(
@@ -392,12 +394,10 @@ export function renderLimits(ctx, division) {
     const label = workTypeLabel(cap["work-type"]);
     const typingHere = capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id;
     const mini = renderMini(h, { used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 });
-    const status =
-      cp.state === "closed"
-        ? notApplied
-          ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-          : h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${cp.reopens ? ` until ${formatReopens(cp.reopens)}` : ""}`)
-        : null;
+    const limitState = describeState("limit", cp, mode);
+    const status = limitState.badge
+      ? h("span", { class: `b-state b-${limitState.badge.tone}` }, createIcon(doc, limitState.badge.icon), limitState.badge.text)
+      : null;
     const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
     if (typingHere) {
       return h("div", { class: "b-cell b-still" }, makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag);
@@ -409,7 +409,7 @@ export function renderLimits(ctx, division) {
         class: "b-cell",
         disabled: mutationsDisabled(),
         "data-focus": `cap-cell-${cap["work-type"]}-${pool.id}`,
-        "aria-label": `${label} on ${pool.name}: ${pct(cp.used)} used of ${pct(cp.share)}. Change for ${pool.name} only`,
+        "aria-label": `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`,
         onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
       },
       h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
@@ -439,7 +439,7 @@ export function renderLimits(ctx, division) {
                   "div",
                   { class: "c-top" },
                   h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])),
-                  count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+                  count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
                   h("span", { class: "b-end" }, capShareControl(cap)),
                 ),
                 capEdit?.workType === cap["work-type"] && capEdit.poolId === null ? renderCapSays(cap) : null,
@@ -471,7 +471,7 @@ export function renderLimits(ctx, division) {
         h(
           "tr",
           null,
-          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null),
+          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: countCls }, `${count} held`) : null),
           h("td", { class: "b-share-cell" }, capShareControl(cap)),
           pools.map((pool) => h("td", null, capCell(cap, pool))),
         ),

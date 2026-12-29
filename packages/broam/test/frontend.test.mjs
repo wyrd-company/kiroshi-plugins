@@ -349,10 +349,12 @@ test("unreachable state keeps last figures with age and disables changes; denied
   await settle(180);
 
   assert.match(view.text(), /Broam can’t be reached\./u);
-  assert.match(view.text(), /Held threads free within 15 seconds\./u);
+  assert.match(view.text(), /Budgets may not be applied\./u);
+  assert.doesNotMatch(view.text(), /15 seconds/u);
   assert.equal((view.text().match(/Figures from/gu) ?? []).length, 1, "age is shown once");
   assert.equal(view.root.querySelectorAll(".b-alert").length, 1, "single alert box when unreachable");
-  assert.doesNotMatch(view.text(), /Held to budgets/u, "nothing claims a hold while Broam is unreachable");
+  assert.equal(view.root.querySelector("#environments").querySelectorAll(".b-success").length, 0, "coding agents are muted when Broam is unreachable");
+  assert.ok(view.root.querySelector("#environments").querySelector(".b-muted"), "last known agent states show muted");
   assert.equal(view.root.querySelector('[data-focus="add-budget-btn"]').disabled, true);
 
   // Xolotl silent also never claims a hold on coding agents.

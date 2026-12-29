@@ -148,6 +148,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-plain { font-weight: 500; }
 .b-dim > .b-plain { font-weight: 400; }
 .b-count { display: inline-block; margin-inline-start: 7px; font-size: 12px; color: var(--warning-foreground, #b45309); white-space: nowrap; }
+.b-count.b-muted { color: var(--muted-foreground, #71717a); }
 .b-cell {
   position: relative; display: grid; gap: 3px; inline-size: 100%; max-inline-size: 250px;
   padding: 5px 28px 6px 10px; border-radius: 8px; font: inherit; text-align: start;

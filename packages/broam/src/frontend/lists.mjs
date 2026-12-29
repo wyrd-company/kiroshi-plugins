@@ -3,16 +3,18 @@
 // By person, and Models.
 import { isFeatureHidden } from "./constants.mjs";
 import { createButton, createIcon, createProviderMark, renderSection } from "./dom.mjs";
-import { andList, formatClockTime, formatDate, formatLongTime, formatReopens, formatShortTime, pct, poolNameById, round1 } from "./format.mjs";
+import { andList, formatClockTime, formatDate, formatLongTime, formatShortTime, pct, poolNameById, round1 } from "./format.mjs";
+import { describeState } from "./status.mjs";
 
 export function renderHeldList(ctx, heldThreads) {
-  const { doc, h, host } = ctx;
+  const { doc, h, host, getEnforcementMode } = ctx;
+  const mode = getEnforcementMode();
   return h(
     "ul",
     { class: "b-list" },
     heldThreads.map((item) => {
-      const needsPerson = item.state === "needs-person";
-      const why = needsPerson ? "Waiting for a person to continue" : item.reasons.map((r) => r.text).join(" · ");
+      const info = describeState("held", item, mode);
+      if (!info.shown) return null;
       return h(
         "li",
         null,
@@ -22,16 +24,13 @@ export function renderHeldList(ctx, heldThreads) {
             type: "button",
             class: "b-line-btn",
             "data-focus": `held-${item.thread.workspace}-${item.thread.thread}`,
+            "aria-label": info.spoken,
             onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
           },
           createProviderMark(doc, item.pool.provider, 16),
-          h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, why)),
+          h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
           item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
-          needsPerson
-            ? h("span", { class: "b-state b-warning" }, createIcon(doc, "hand"), "Needs a person")
-            : item.reopens
-              ? h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Until ${formatReopens(item.reopens)}`)
-              : null,
+          info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
           createIcon(doc, "chevron-right", "b-dim"),
         ),
       );
@@ -40,9 +39,9 @@ export function renderHeldList(ctx, heldThreads) {
 }
 
 export function renderHeldNow(ctx) {
-  const { h, state, budgetsNotApplied } = ctx;
+  const { h, state, getEnforcementMode } = ctx;
   const held = state.overview["held-threads"] ?? [];
-  if (held.length === 0 || budgetsNotApplied()) return null;
+  if (held.length === 0 || getEnforcementMode() === "not-applied") return null;
   return renderSection(h, { id: "held", title: `Held threads, ${held.length}`, children: renderHeldList(ctx, held) });
 }
 

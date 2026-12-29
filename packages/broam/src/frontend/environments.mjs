@@ -2,43 +2,36 @@
 // hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
 import { createIcon, createProviderMark, renderCopyCommand, renderSection } from "./dom.mjs";
 import { formatShortTime, pct } from "./format.mjs";
+import { describeState } from "./status.mjs";
 
 function renderAgentState(ctx, agent, ws, firstRun) {
-  const { doc, h, state, budgetsNotApplied, copyCommand } = ctx;
+  const { doc, h, state, getEnforcementMode, copyCommand } = ctx;
   const lead = [createProviderMark(doc, agent.provider, 14), h("span", null, agent.name)];
-  if (budgetsNotApplied()) {
-    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied"));
-  }
-  if (agent.state === "not-asking") {
-    const turns = agent["turns-without-asking"];
-    const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-    const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
-    return h(
-      "li",
-      null,
-      lead,
-      h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`),
-      h(
-        "div",
-        { class: "b-todo" },
-        `Run again on ${ws.name}:`,
-        renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
-        agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
-      ),
-    );
-  }
-  if (agent.state === "waiting") {
-    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), "No message yet"));
-  }
-  return h("li", null, lead, h("span", { class: "b-state b-success" }, createIcon(doc, "circle-check"), firstRun ? "Asks before each turn" : "Held to budgets"));
+  const info = describeState("agent", agent, getEnforcementMode(), { firstRun });
+  const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
+  return h(
+    "li",
+    { "aria-label": info.spoken },
+    lead,
+    h("span", { class: `b-state b-${info.tone}` }, createIcon(doc, info.icon), info.text),
+    info.showRepair
+      ? h(
+          "div",
+          { class: "b-todo" },
+          `Run again on ${ws.name}:`,
+          renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
+          agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
+        )
+      : null,
+  );
 }
 
 export function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, runAction } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, runAction } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
-  const notApplied = budgetsNotApplied();
+  const mode = getEnforcementMode();
 
   return renderSection(h, {
     id: "environments",
@@ -65,9 +58,9 @@ export function renderEnvironments(ctx, firstRun = false) {
                   ws.held
                     ? ws["coding-agents"]?.length
                       ? h("ul", { class: "b-agents", "aria-label": `Coding agents on ${ws.name}` }, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)))
-                      : notApplied
+                      : mode === "not-applied"
                         ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-                        : h("span", { class: "b-dim" }, "Held to budgets")
+                        : h("span", { class: mode === "unknown" ? "b-state b-muted" : "b-dim" }, "Held to budgets")
                     : h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"),
                   h(
                     "span",

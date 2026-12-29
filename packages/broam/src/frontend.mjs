@@ -315,6 +315,146 @@ function renderEffectLines({ h, division, effect, primaryTargetKey = null }) {
   return nodes;
 }
 
+// === status.mjs ===
+// Single source of truth for enforcement mode and both visible and spoken states of
+// budgets, type-of-work limits, coding agents, and held threads.
+/**
+ * Returns what the last answer establishes about budget enforcement:
+ * - "unknown": Broam cannot be reached right now; show last-known states muted.
+ * - "not-applied": Broam answered and reported Xolotl is silent; budgets are not applied.
+ * - "confirmed": Broam answered and Xolotl is answering.
+ */
+function enforcementMode(state) {
+  if (state.transport?.kind === "unreachable") return "unknown";
+  if (state.overview?.["xolotl-silent-since"]) return "not-applied";
+  return "confirmed";
+}
+
+/**
+ * Computes both the visible badge/text and the screen-reader spoken text for a budget slice,
+ * a type-of-work limit cell, a coding agent, or a held thread from one rule.
+ */
+function describeState(kind, item, mode, opts = {}) {
+  if (kind === "budget") {
+    const slice = item;
+    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
+    if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
+    if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
+
+    if (mode === "not-applied") {
+      if (slice.state === "closed" && (slice.share > 0 || slice.used > 0)) {
+        parts.push("not applied");
+        return { badge: { text: "Not applied", tone: "muted", icon: "lock-open" }, spoken: parts.join(", ") };
+      }
+      return { badge: null, spoken: parts.join(", ") };
+    }
+
+    let badge = null;
+    let statusSpoken = null;
+    if (slice.share > 0 || slice.used > 0) {
+      if (slice.state === "closed") {
+        const until = slice.reopens ? ` until ${formatReopens(slice.reopens)}` : "";
+        badge = { text: `Closed${until}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
+        statusSpoken = `closed${until}`;
+      } else if (slice.state === "narrowed") {
+        badge = { text: "One at a time", tone: mode === "unknown" ? "muted" : "warning", icon: "gauge" };
+        statusSpoken = "one at a time";
+      } else if (slice.loan && slice.loan.borrowed > 0) {
+        badge = { text: `Borrowed ${pct(slice.loan.borrowed)}`, tone: mode === "unknown" ? "muted" : "info", icon: "arrow-right", iconCls: "b-in" };
+        statusSpoken = `${pct(slice.loan.borrowed)} borrowed`;
+      } else if (slice["runs-out-at"]) {
+        const when = formatShortTime(slice["runs-out-at"]);
+        badge = { text: `Runs out ${when}`, tone: "muted", icon: "clock" };
+        statusSpoken = `runs out ${when}`;
+      } else if (slice.lent > 0) {
+        badge = { text: `Lent ${pct(slice.lent)}`, tone: "muted", icon: "arrow-right" };
+        statusSpoken = `${pct(slice.lent)} lent`;
+      }
+    }
+
+    if (statusSpoken) {
+      parts.push(mode === "unknown" ? `last known ${statusSpoken}, may not be applied` : statusSpoken);
+    }
+    return { badge, spoken: parts.join(", ") };
+  }
+
+  if (kind === "limit") {
+    const cp = item;
+    const parts = [`${pct(cp.used)} used of ${pct(cp.share)}`];
+    if (cp.state === "closed") {
+      if (mode === "not-applied") {
+        parts.push("not applied");
+        return { badge: { text: "Not applied", tone: "muted", icon: "lock-open" }, spoken: parts.join(", ") };
+      }
+      const until = cp.reopens ? ` until ${formatReopens(cp.reopens)}` : "";
+      parts.push(mode === "unknown" ? `last known closed${until}, may not be applied` : `closed${until}`);
+      return {
+        badge: { text: `Closed${until}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" },
+        spoken: parts.join(", "),
+      };
+    }
+    return { badge: null, spoken: parts.join(", ") };
+  }
+
+  if (kind === "agent") {
+    const agent = item;
+    const firstRun = Boolean(opts.firstRun);
+    if (mode === "not-applied") {
+      return { text: "Not applied", spoken: `${agent.name}: not applied`, tone: "muted", icon: "lock-open", showRepair: false };
+    }
+    if (agent.state === "not-asking") {
+      const turns = agent["turns-without-asking"];
+      const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
+      const text = `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`;
+      return {
+        text,
+        spoken: mode === "unknown" ? `${agent.name}: last known ${text}, may not be applied` : `${agent.name}: ${text}`,
+        tone: mode === "unknown" ? "muted" : "warning",
+        icon: "triangle-alert",
+        showRepair: mode === "confirmed",
+      };
+    }
+    if (agent.state === "waiting") {
+      const text = "No message yet";
+      return {
+        text,
+        spoken: mode === "unknown" ? `${agent.name}: last known ${text.toLowerCase()}, may not be applied` : `${agent.name}: ${text.toLowerCase()}`,
+        tone: "muted",
+        icon: "clock",
+        showRepair: false,
+      };
+    }
+    const text = firstRun ? "Asks before each turn" : "Held to budgets";
+    return {
+      text,
+      spoken: mode === "unknown" ? `${agent.name}: last known ${text.toLowerCase()}, may not be applied` : `${agent.name}: ${text.toLowerCase()}`,
+      tone: mode === "unknown" ? "muted" : "success",
+      icon: "circle-check",
+      showRepair: false,
+    };
+  }
+
+  if (kind === "held") {
+    const held = item;
+    if (mode === "not-applied") {
+      return { shown: false, why: "", badge: null, spoken: "" };
+    }
+    const needsPerson = held.state === "needs-person";
+    const why = needsPerson ? "Waiting for a person to continue" : (held.reasons ?? []).map((r) => r.text).join(" · ");
+    const badge = needsPerson
+      ? { text: "Needs a person", tone: mode === "unknown" ? "muted" : "warning", icon: "hand" }
+      : held.reopens
+        ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
+        : null;
+    const title = held.title || held.thread.thread;
+    const detail = [why, badge?.text].filter(Boolean).join(", ");
+    const spoken = mode === "unknown" ? `${title}: last known ${detail}, may not be applied` : `${title}: ${detail}`;
+    return { shown: true, why, badge, spoken };
+  }
+
+  return { badge: null, spoken: "" };
+}
+
 // === api.mjs ===
 // Broam RPC client, lost-answer retry with the same change-id, chunked thread list loading,
 // and session-scoped state shared across contributions in this plugin.
@@ -930,6 +1070,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-plain { font-weight: 500; }
 .b-dim > .b-plain { font-weight: 400; }
 .b-count { display: inline-block; margin-inline-start: 7px; font-size: 12px; color: var(--warning-foreground, #b45309); white-space: nowrap; }
+.b-count.b-muted { color: var(--muted-foreground, #71717a); }
 .b-cell {
   position: relative; display: grid; gap: 3px; inline-size: 100%; max-inline-size: 250px;
   padding: 5px 28px 6px 10px; border-radius: 8px; font: inherit; text-align: start;
@@ -1856,7 +1997,7 @@ function renderBanners(ctx) {
         "div",
         { class: "b-alert", role: "status" },
         createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age, pendingNote),
+        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets may not be applied.", age, pendingNote),
         firstOpen
           ? btn({
               kind: "b-primary",
@@ -2044,13 +2185,14 @@ function renderToast(ctx) {
 // Resets to claim (shown only when present), Overrides this week (shown only when present),
 // By person, and Models.
 function renderHeldList(ctx, heldThreads) {
-  const { doc, h, host } = ctx;
+  const { doc, h, host, getEnforcementMode } = ctx;
+  const mode = getEnforcementMode();
   return h(
     "ul",
     { class: "b-list" },
     heldThreads.map((item) => {
-      const needsPerson = item.state === "needs-person";
-      const why = needsPerson ? "Waiting for a person to continue" : item.reasons.map((r) => r.text).join(" · ");
+      const info = describeState("held", item, mode);
+      if (!info.shown) return null;
       return h(
         "li",
         null,
@@ -2060,16 +2202,13 @@ function renderHeldList(ctx, heldThreads) {
             type: "button",
             class: "b-line-btn",
             "data-focus": `held-${item.thread.workspace}-${item.thread.thread}`,
+            "aria-label": info.spoken,
             onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
           },
           createProviderMark(doc, item.pool.provider, 16),
-          h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, why)),
+          h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
           item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
-          needsPerson
-            ? h("span", { class: "b-state b-warning" }, createIcon(doc, "hand"), "Needs a person")
-            : item.reopens
-              ? h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Until ${formatReopens(item.reopens)}`)
-              : null,
+          info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
           createIcon(doc, "chevron-right", "b-dim"),
         ),
       );
@@ -2078,9 +2217,9 @@ function renderHeldList(ctx, heldThreads) {
 }
 
 function renderHeldNow(ctx) {
-  const { h, state, budgetsNotApplied } = ctx;
+  const { h, state, getEnforcementMode } = ctx;
   const held = state.overview["held-threads"] ?? [];
-  if (held.length === 0 || budgetsNotApplied()) return null;
+  if (held.length === 0 || getEnforcementMode() === "not-applied") return null;
   return renderSection(h, { id: "held", title: `Held threads, ${held.length}`, children: renderHeldList(ctx, held) });
 }
 
@@ -2429,41 +2568,33 @@ function renderModels(ctx) {
 // Environments section: joined workspaces, coding-agent hold states, join/repair commands,
 // hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
 function renderAgentState(ctx, agent, ws, firstRun) {
-  const { doc, h, state, budgetsNotApplied, copyCommand } = ctx;
+  const { doc, h, state, getEnforcementMode, copyCommand } = ctx;
   const lead = [createProviderMark(doc, agent.provider, 14), h("span", null, agent.name)];
-  if (budgetsNotApplied()) {
-    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied"));
-  }
-  if (agent.state === "not-asking") {
-    const turns = agent["turns-without-asking"];
-    const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-    const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
-    return h(
-      "li",
-      null,
-      lead,
-      h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`),
-      h(
-        "div",
-        { class: "b-todo" },
-        `Run again on ${ws.name}:`,
-        renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
-        agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
-      ),
-    );
-  }
-  if (agent.state === "waiting") {
-    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), "No message yet"));
-  }
-  return h("li", null, lead, h("span", { class: "b-state b-success" }, createIcon(doc, "circle-check"), firstRun ? "Asks before each turn" : "Held to budgets"));
+  const info = describeState("agent", agent, getEnforcementMode(), { firstRun });
+  const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
+  return h(
+    "li",
+    { "aria-label": info.spoken },
+    lead,
+    h("span", { class: `b-state b-${info.tone}` }, createIcon(doc, info.icon), info.text),
+    info.showRepair
+      ? h(
+          "div",
+          { class: "b-todo" },
+          `Run again on ${ws.name}:`,
+          renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
+          agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
+        )
+      : null,
+  );
 }
 
 function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, runAction } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, runAction } = ctx;
   const workspaces = state.overview.workspaces ?? [];
   const unjoined = state.overview.unjoined ?? [];
   const pools = state.overview.division.pools ?? [];
-  const notApplied = budgetsNotApplied();
+  const mode = getEnforcementMode();
 
   return renderSection(h, {
     id: "environments",
@@ -2490,9 +2621,9 @@ function renderEnvironments(ctx, firstRun = false) {
                   ws.held
                     ? ws["coding-agents"]?.length
                       ? h("ul", { class: "b-agents", "aria-label": `Coding agents on ${ws.name}` }, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)))
-                      : notApplied
+                      : mode === "not-applied"
                         ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-                        : h("span", { class: "b-dim" }, "Held to budgets")
+                        : h("span", { class: mode === "unknown" ? "b-state b-muted" : "b-dim" }, "Held to budgets")
                     : h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"),
                   h(
                     "span",
@@ -3483,39 +3614,20 @@ function renderMini(h, { used, share, forecast, line, borrowed }) {
 }
 
 function renderSliceStatus(ctx, slice) {
-  const { doc, h, budgetsNotApplied } = ctx;
-  if (!slice || (slice.share === 0 && slice.used === 0)) return null;
-  const notApplied = budgetsNotApplied();
-  if (slice.state === "closed") {
-    if (notApplied) return h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied");
-    const until = slice.reopens ? ` until ${formatReopens(slice.reopens)}` : "";
-    return h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${until}`);
-  }
-  if (notApplied) return null;
-  if (slice.state === "narrowed") return h("span", { class: "b-state b-warning" }, createIcon(doc, "gauge"), "One at a time");
-  if (slice.loan && slice.loan.borrowed > 0) {
-    return h("span", { class: "b-state b-info" }, createIcon(doc, "arrow-right", "b-in"), `Borrowed ${pct(slice.loan.borrowed)}`);
-  }
-  if (slice["runs-out-at"]) {
-    return h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), `Runs out ${formatShortTime(slice["runs-out-at"])}`);
-  }
-  if (slice.lent > 0) return h("span", { class: "b-state b-muted" }, createIcon(doc, "arrow-right"), `Lent ${pct(slice.lent)}`);
-  return null;
+  const { doc, h, getEnforcementMode } = ctx;
+  if (!slice) return null;
+  const { badge } = describeState("budget", slice, getEnforcementMode());
+  if (!badge) return null;
+  return h("span", { class: `b-state b-${badge.tone}` }, createIcon(doc, badge.icon, badge.iconCls ?? ""), badge.text);
 }
 
-function spokenSlice(slice) {
-  const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
-  if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
-  if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
-  if (slice.loan?.borrowed > 0) parts.push(`${pct(slice.loan.borrowed)} borrowed`);
-  if (slice.lent > 0) parts.push(`${pct(slice.lent)} lent`);
-  if (slice["runs-out-at"]) parts.push(`runs out ${formatShortTime(slice["runs-out-at"])}`);
-  if (slice.state === "closed" && slice.reopens) parts.push(`closed until ${formatReopens(slice.reopens)}`);
-  return parts.join(", ");
+function spokenSlice(slice, mode = "confirmed") {
+  return describeState("budget", slice, mode).spoken;
 }
 
 function renderCourse(ctx, budget, division) {
-  const { doc, h, mutationsDisabled, startTypingShare } = ctx;
+  const { doc, h, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
+  const mode = getEnforcementMode();
   const pools = division.pools ?? [];
   const estimate = budget.estimate;
   const entries = pools.map((pool) => {
@@ -3618,7 +3730,7 @@ function renderCourse(ctx, budget, division) {
           {
             class: "b-est-bar",
             role: "img",
-            "aria-label": `${pool.name}: ${spokenSlice(slice)}`,
+            "aria-label": `${pool.name}: ${spokenSlice(slice, mode)}`,
             title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
           },
           h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
@@ -3674,20 +3786,22 @@ function renderLendsSwitch(ctx, budget) {
 }
 
 function renderDetail(ctx, budget, division) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openEditForm } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, openEditForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   if (state.editForm?.budgetId === budget.id) {
     return renderEditBudget(ctx, budget, division);
   }
 
+  const mode = getEnforcementMode();
   const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
   const coversWords = describeCovers(budget.covers, overview);
-  const narrowedPools = budgetsNotApplied()
-    ? []
-    : division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed");
+  const narrowedPools =
+    mode === "confirmed"
+      ? division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed")
+      : [];
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
-  const held = budgetsNotApplied() ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
+  const held = mode === "not-applied" ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
 
   return h(
     "div",
@@ -3770,7 +3884,8 @@ function renderLoose(ctx, unassignedBudget) {
 }
 
 function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = false }) {
-  const { doc, h, state, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const mode = getEnforcementMode();
   const target = { kind: "budget", budget: budget.id };
   const key = targetKey(target);
   const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === key && state.draft.typing.poolId === pool.id;
@@ -3831,7 +3946,7 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
       class: "b-cell",
       disabled: mutationsDisabled(),
       "data-focus": `cell-${key}-${pool.id}`,
-      "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice)}. Change for ${pool.name} only`,
+      "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`,
       onclick: () => startTypingShare(target, "row", pool.id),
     },
     numberLine,
@@ -3843,10 +3958,12 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
 }
 
 function renderRows(ctx, { baseDivision, displayDivision }) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
   const pools = displayDivision.pools ?? [];
   const cols = pools.length + 2;
-  const heldCount = (id) => (state.loading || budgetsNotApplied() ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
+  const mode = getEnforcementMode();
+  const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
+  const heldCount = (id) => (state.loading || mode === "not-applied" ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
   const out = [];
 
   const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
@@ -3921,7 +4038,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
             { class: "c-top" },
             labelNode,
             keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+            count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
             h("span", { class: "b-end" }, shareNode),
           ),
           typing && !typing.poolId ? saysNode : null,
@@ -3946,7 +4063,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
             { scope: "row", class: cls || null },
             labelNode,
             keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+            count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
           ),
           h("td", { class: "b-share-cell" }, shareNode),
           pools.map((pool) => h("td", null, renderCell(pool))),
@@ -4288,15 +4405,16 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
 }
 
 function renderLimits(ctx, division) {
-  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
+  const { doc, h, state, getPress, getEnforcementMode, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
   const caps = division.caps ?? [];
   const cols = pools.length + 2;
   const capEdit = state.capEdit;
-  const notApplied = budgetsNotApplied();
-  const heldByType = (slug) => (notApplied ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
+  const mode = getEnforcementMode();
+  const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
+  const heldByType = (slug) => (mode === "not-applied" ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
 
   const makeCapInput = (label, focusId) =>
     h(
@@ -4497,12 +4615,10 @@ function renderLimits(ctx, division) {
     const label = workTypeLabel(cap["work-type"]);
     const typingHere = capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id;
     const mini = renderMini(h, { used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 });
-    const status =
-      cp.state === "closed"
-        ? notApplied
-          ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-          : h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${cp.reopens ? ` until ${formatReopens(cp.reopens)}` : ""}`)
-        : null;
+    const limitState = describeState("limit", cp, mode);
+    const status = limitState.badge
+      ? h("span", { class: `b-state b-${limitState.badge.tone}` }, createIcon(doc, limitState.badge.icon), limitState.badge.text)
+      : null;
     const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
     if (typingHere) {
       return h("div", { class: "b-cell b-still" }, makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag);
@@ -4514,7 +4630,7 @@ function renderLimits(ctx, division) {
         class: "b-cell",
         disabled: mutationsDisabled(),
         "data-focus": `cap-cell-${cap["work-type"]}-${pool.id}`,
-        "aria-label": `${label} on ${pool.name}: ${pct(cp.used)} used of ${pct(cp.share)}. Change for ${pool.name} only`,
+        "aria-label": `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`,
         onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
       },
       h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
@@ -4544,7 +4660,7 @@ function renderLimits(ctx, division) {
                   "div",
                   { class: "c-top" },
                   h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])),
-                  count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+                  count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
                   h("span", { class: "b-end" }, capShareControl(cap)),
                 ),
                 capEdit?.workType === cap["work-type"] && capEdit.poolId === null ? renderCapSays(cap) : null,
@@ -4576,7 +4692,7 @@ function renderLimits(ctx, division) {
         h(
           "tr",
           null,
-          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null),
+          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: countCls }, `${count} held`) : null),
           h("td", { class: "b-share-cell" }, capShareControl(cap)),
           pools.map((pool) => h("td", null, capCell(cap, pool))),
         ),
@@ -5006,8 +5122,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   const getPresses = () => broamStore.getPresses(host);
   const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
   const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
+  const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
-  const budgetsNotApplied = () => isUnreachable() || Boolean(state.overview?.["xolotl-silent-since"]);
+  const isPageVisible = () => doc.visibilityState !== "hidden";
   const mutationsDisabled = () =>
     state.loading ||
     Boolean(state.transport) ||
@@ -5104,9 +5221,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
-      if (state.openedBudgetId && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
+      if (state.openedBudgetId && !state.editForm && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
         state.openedBudgetId = null;
-        state.editForm = null;
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -5443,8 +5559,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     getPresses,
     getPress,
     hasOpenPress,
+    getEnforcementMode,
     isUnreachable,
-    budgetsNotApplied,
     mutationsDisabled,
     isUndoStillValid,
     setPendingFocus,
@@ -5587,14 +5703,19 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (reason === "press" && !signal?.aborted) render();
   });
 
+  const onVisibilityChange = () => {
+    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
+  };
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+
   refreshInterval = setInterval(() => {
-    if (signal?.aborted) return;
-    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || getPresses().length > 0) return;
+    if (signal?.aborted || !isPageVisible()) return;
     void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
     unsubStore();
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();
@@ -5612,7 +5733,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   signal?.addEventListener("abort", dispose, { once: true });
 
   render();
-  void loadOverview();
+  if (isPageVisible()) void loadOverview();
 
   return {
     update: () => {

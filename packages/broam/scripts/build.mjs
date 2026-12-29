@@ -14,6 +14,7 @@ const OUTPUT = join(PKG_ROOT, "src", "frontend.mjs");
 const MODULES = [
   "constants.mjs",
   "format.mjs",
+  "status.mjs",
   "api.mjs",
   "dom.mjs",
   "styles.mjs",
