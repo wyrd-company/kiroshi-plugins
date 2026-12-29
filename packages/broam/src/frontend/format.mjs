@@ -250,7 +250,7 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
 }
 
 export function poolNameById(division, poolId) {
-  return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
+  return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */

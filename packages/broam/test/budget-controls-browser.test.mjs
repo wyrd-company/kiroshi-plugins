@@ -198,6 +198,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   const recorded = [];
   let overviewCount = 0;
   let holdTimeoutsLeft = 0;
+  let holdDelayMs = 0;
   let failUndoCount = 0;
 
   const harness = await startHarness(async ({ action, payload }) => {
@@ -213,6 +214,11 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
       return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
     }
     if (action === "workspace.hold") {
+      if (holdDelayMs > 0) {
+        const ms = holdDelayMs;
+        holdDelayMs = 0;
+        await new Promise((r) => setTimeout(r, ms));
+      }
       if (holdTimeoutsLeft > 0) {
         holdTimeoutsLeft -= 1;
         return { error: { code: "timeout", message: "Timed out." } };
@@ -446,7 +452,9 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   assert.ok(retryKey1.includes(firstPressId), `Try again control key must contain press.id (${firstPressId}), got: ${retryKey1}`);
 
   // 6a. Same meaning across renewal -> stays same element & sends retry with exact same press.id!
+  // Delay the manual retry by 150 ms so Try again vanishes while workspace actions are still disabled (#36).
   holdTimeoutsLeft = 0;
+  holdDelayMs = 150;
   pos = await centerOf(pageRetry, '[data-action="retry-press"]');
   await pageRetry.evaluate('window.__savedEl = window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\')');
   await pageRetry.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
@@ -455,7 +463,10 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   await renewRetryAndWait();
   assert.equal(await pageRetry.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\')'), true);
   await pageRetry.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await waitFor(pageRetry, 'window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\') === null');
+  await waitFor(
+    pageRetry,
+    `window.__broamTest.getRoot().querySelector('[data-action="retry-press"]') === null && window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)})?.disabled === false`,
+  );
   const retrySent = recorded.filter((r) => r.action === "workspace.hold").at(-1);
   assert.equal(retrySent.payload["change-id"], firstPressId);
 
@@ -474,7 +485,10 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   await pageRetry.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
   holdTimeoutsLeft = 2;
   await pageRetry.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="dismiss-press"]\').click()');
-  await waitFor(pageRetry, 'window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\') === null');
+  await waitFor(
+    pageRetry,
+    `window.__broamTest.getRoot().querySelector('[data-action="retry-press"]') === null && window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)})?.disabled === false`,
+  );
   await pageRetry.evaluate(`window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)}).click()`);
   await waitFor(pageRetry, 'window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\') !== null');
   const pressIdB = recorded.filter((r) => r.action === "workspace.hold").at(-1).payload["change-id"];

@@ -535,18 +535,19 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     hasTemp: false,
     hasNotice: true,
   });
-  // Uncheck "Move this week's use" and click Save -> must send ZERO thread.label requests (never clears "building").
+  // Uncheck "Move this week's use" -> Save is disabled (#35) and sends ZERO thread.label requests.
   await page.evaluate(`(() => {
     const dr = window.__broamTest.getDetailsRoot();
     const chk = dr.querySelector('[data-focus="details-label-whole"]');
     if (chk.checked) chk.click();
-    dr.querySelector('[data-action="label-save"]').click();
   })()`);
+  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), true, "Save must be disabled when nothing remains to save (#35)");
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-cancel"]\').click()');
   await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0, "gone work-type fallback must never clear the saved label");
 
-  // 1f. Round 3 Rule 2 (r5092038767): last choice gone with work-types: [] BOTH with a saved value and without a saved value.
-  // Case A: WITH saved "building", select "release-prep", then peer empties work-types -> [] -> restores "building", Save sends nothing.
+  // 1f. Round 3 Rule 2 (r5092038767) + Issue #35: last choice gone with work-types: [] BOTH with a saved value and without a saved value.
+  // Case A: WITH saved "building", select "release-prep", then peer empties work-types -> [] -> restores "building", Save is disabled.
   serverOverview["work-types"] = [{ "work-type": "release-prep", used: [] }];
   await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-btn"]\').click()');
   await waitFor(page, '[...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
@@ -558,6 +559,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     const chk = dr.querySelector('[data-focus="details-label-whole"]');
     if (chk.checked) chk.click();
   })()`);
+  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), false);
   serverOverview["work-types"] = [];
   await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
   const emptyWithSaved = await page.evaluate(`(() => {
@@ -565,16 +567,18 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     const tSel = dr.querySelector('[data-focus="details-label-type"]');
     return {
       typeVal: tSel.value,
+      saveDisabled: dr.querySelector('[data-action="label-save"]').disabled,
       hasNotice: dr.querySelector(".w-form").textContent.includes("The thread's type of work changed since you saw it."),
     };
   })()`);
-  assert.deepEqual(emptyWithSaved, { typeVal: "building", hasNotice: true });
-  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').click()');
+  assert.deepEqual(emptyWithSaved, { typeVal: "building", saveDisabled: true, hasNotice: true });
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-cancel"]\').click()');
   await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0);
 
   // Case B: WITHOUT saved work type (work-type: null), select "release-prep", uncheck Move this week's use,
-  // peer empties work-types -> [] -> falls back to "" (None) with notice, and Save sends ZERO thread.label requests.
+  // peer empties work-types -> [] -> falls back to "" (None) with notice, Save is disabled (#35),
+  // and making another change re-enables Save.
   serverThread.label["work-type"] = { value: null, from: null };
   serverOverview["work-types"] = [{ "work-type": "release-prep", used: [] }];
   await page.evaluate(`window.__broamTest.mountDetails(${JSON.stringify(WS_BUILD)}, "thr-no-saved-type")`);
@@ -589,6 +593,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     const chk = dr.querySelector('[data-focus="details-label-whole"]');
     if (chk.checked) chk.click();
   })()`);
+  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), false);
   serverOverview["work-types"] = [];
   await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
   const emptyWithoutSaved = await page.evaluate(`(() => {
@@ -598,6 +603,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
       typeVal: tSel.value,
       displayedText: tSel.selectedOptions[0]?.textContent ?? null,
       hasReleasePrep: [...tSel.options].some((o) => o.value === "release-prep"),
+      saveDisabled: dr.querySelector('[data-action="label-save"]').disabled,
       hasNotice: dr.querySelector(".w-form").textContent.includes("The thread's type of work changed since you saw it."),
     };
   })()`);
@@ -605,9 +611,18 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     typeVal: "",
     displayedText: "None",
     hasReleasePrep: false,
+    saveDisabled: true,
     hasNotice: true,
   });
-  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').click()');
+  // Changing another field (budget -> aardvark) re-enables Save!
+  await page.evaluate(`(() => {
+    const dr = window.__broamTest.getDetailsRoot();
+    const bSel = dr.querySelector('[data-focus="details-label-budget"]');
+    bSel.value = "aardvark";
+    bSel.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), false, "changing another field must re-enable Save");
+  await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-cancel"]\').click()');
   await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector("form.w-form") === null');
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 0, "empty work-types response must clear gone unsaved choice and send no thread.label");
 });

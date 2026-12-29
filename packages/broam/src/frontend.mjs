@@ -344,7 +344,7 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
 }
 
 function poolNameById(division, poolId) {
-  return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
+  return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
@@ -599,7 +599,7 @@ function describeState(kind, item, mode, opts = {}) {
       : held.reopens
         ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
         : null;
-    const title = held.title || held.thread.thread;
+    const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");
     const spoken = mode === "unknown" ? `${title}: last known ${detail}, may not be applied` : `${title}: ${detail}`;
@@ -683,7 +683,7 @@ async function callBroam(host, action, payload, { signal, viewSignal } = {}) {
     };
   }
   if (typeof host?.callOperation !== "function") {
-    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
+    return { ok: false, kind: "unreachable", code: "unavailable", message: "Broam is not connected.", sessionId: requestSessionId };
   }
   const finish = (outcome) => {
     if (isCancelled() || outcome.kind === "cancelled") {
@@ -3544,10 +3544,11 @@ function renderHeldList(ctx, heldThreads, listKey = "page") {
         ariaLabel: info.spoken,
         onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
         update: (el) => {
-          const sig = `${item.pool.provider}\0${item.title || item.thread.thread}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
+          const title = item.title || "Thread";
+          const sig = `${item.pool.provider}\0${title}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
           patchWhenChanged(el, sig, () => [
             createProviderMark(doc, item.pool.provider, 16),
-            h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
+            h("span", { class: "b-grow" }, h("b", null, title), h("span", { class: "b-dim" }, info.why)),
             item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
             info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
             createIcon(doc, "chevron-right", "b-dim"),
@@ -7531,10 +7532,7 @@ function renderPoolHead(ctx, pool, division, firstRun) {
 
   const noModelsEl =
     pool["has-models"] === false
-      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }), (el) => {
-          const text = `No models match ${pool.window}`;
-          if (el.textContent !== text) el.textContent = text;
-        })
+      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "None of your models use this limit."))
       : null;
 
   const tailEl = pool["is-new"]
@@ -9652,24 +9650,26 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
 
   function submitLabelForm(drawn, payload = buildLabelPayload(drawn, state.labelForm)) {
     const form = state.labelForm;
-    if (!form || !drawn || !canSendChange()) return;
-    if (!payload) {
-      state.labelForm = null;
-      setPendingFocus("details-label-btn", { allowFocusEntry: true });
-      render();
-      return;
-    }
+    if (!form || !drawn || !canSendChange() || !payload) return;
     form.refusal = null;
     form.conflictOwner = false;
     form.conflictType = false;
     form.conflictMessage = null;
+    const pressLabel =
+      payload.owner !== undefined && payload["work-type"] !== undefined
+        ? "Change budget and type of work"
+        : payload.owner !== undefined
+          ? "Change budget"
+          : payload["work-type"] !== undefined
+            ? "Change type of work"
+            : "Move this week’s use";
     void runTaggedPress({
       suffix: "label",
       place: "label",
       buttonKey: "label",
       action: "thread.label",
       payload,
-      label: "Save thread label",
+      label: pressLabel,
       onOk: () => {
         state.labelForm = null;
       },
@@ -9768,7 +9768,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (u.cap) {
         const capTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "type-cap");
         const capBarWidth = u.cap.share > 0 ? Math.min(100, (100 * u.cap.used) / u.cap.share) : u.cap.used > 0 ? 100 : 0;
-        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type limit";
+        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type of work limit";
         rows.push(
           h(
             "div",
@@ -9924,7 +9924,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         type: "submit",
         className: "b-btn b-primary",
         attrs: { "data-action": "label-save" },
-        disabled: !canSendChange(),
+        disabled: !canSendChange() || !savePayload,
         ariaBusy: Boolean(labelBusy),
         iconName: labelBusy ? "loader-circle" : null,
         iconCls: labelBusy ? "spin" : "",

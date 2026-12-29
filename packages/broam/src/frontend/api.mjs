@@ -74,7 +74,7 @@ export async function callBroam(host, action, payload, { signal, viewSignal } = 
     };
   }
   if (typeof host?.callOperation !== "function") {
-    return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available.", sessionId: requestSessionId };
+    return { ok: false, kind: "unreachable", code: "unavailable", message: "Broam is not connected.", sessionId: requestSessionId };
   }
   const finish = (outcome) => {
     if (isCancelled() || outcome.kind === "cancelled") {

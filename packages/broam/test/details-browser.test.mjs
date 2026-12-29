@@ -1983,19 +1983,23 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
   assert.equal(Object.hasOwn(moveOnlyCalls[0].payload, "work-type"), false);
   assert.deepEqual(moveOnlyCalls[0].payload.saw, currentView.label);
 
-  // Reopen, uncheck Move this week’s use, leave Budget and Type of work unchanged -> closes without calling Broam.
+  // Reopen, uncheck Move this week’s use, leave Budget and Type of work unchanged -> Save is disabled (#35) and sends nothing.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-whole\\"]") !== null');
   const beforeNoop = recorded.length;
-  await page.evaluate(`(() => {
+  const noopSaveDisabled = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     const cb = r.querySelector('[data-focus="details-label-whole"]');
     cb.checked = false;
     cb.dispatchEvent(new Event("change", { bubbles: true }));
-    r.querySelector('[data-action="label-save"]').click();
+    const saveBtn = r.querySelector('[data-action="label-save"]');
+    saveBtn.click();
+    return saveBtn.disabled;
   })()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+  assert.equal(noopSaveDisabled, true, "Save must be disabled when Move this week’s use is unchecked and no field changed");
   assert.equal(recorded.slice(beforeNoop).filter((c) => c.action === "thread.label").length, 0, "unchecked Move this week’s use with no label changes sends nothing");
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-cancel"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
 });
 
 test("Chromium fuzz: renewing details (including provider/model and held-run changes) across split presses sends only what was under the finger", async (t) => {

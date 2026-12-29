@@ -554,3 +554,45 @@ test("deferred features (ready work and promotions) stay tested when enabled, an
   assert.doesNotMatch(text, /Resets to claim/u, "resets section hides when empty");
   assert.doesNotMatch(text, /Overrides this week/u, "overrides section hides when empty");
 });
+
+test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", async (t) => {
+  const { mountBudgetPage } = await import("../src/frontend/page.mjs");
+  const { poolNameById } = await import("../src/frontend/format.mjs");
+  const { Window } = await import("happy-dom");
+  const overview = makeOverview();
+  overview.division.pools[0]["has-models"] = false;
+  overview.division.pools[0].window = "7d";
+  overview["held-threads"] = [
+    {
+      ...overview["held-threads"][0],
+      thread: { workspace: overview.workspaces[0].id, thread: "thread-uuid-internal-999" },
+      title: "",
+    },
+  ];
+
+  const win = new Window({ url: "http://localhost/" });
+  t.after(() => win.close());
+  const element = win.document.createElement("div");
+  win.document.body.append(element);
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const callOperation = createBackendCallOperation(async ({ action }) => {
+    if (action === "overview") return { result: { result: overview } };
+    return { result: { refused: { code: "x", message: "x" } } };
+  });
+  const host = { getSettings: () => ({}), openThread: () => {}, openSettings: () => {}, openPage: () => {}, navigate: () => {}, reportError: () => {}, callOperation };
+
+  mountBudgetPage({ element, host, signal: ac.signal });
+  await settle();
+
+  const text = element.shadowRoot.textContent;
+  assert.match(text, /None of your models use this limit\./u);
+  assert.doesNotMatch(text, /No models match/u);
+  assert.doesNotMatch(text, /\b7d\b/u);
+  assert.doesNotMatch(text, /thread-uuid-internal-999/u);
+  const heldBtn = element.shadowRoot.querySelector("#held .b-line-btn");
+  assert.ok(heldBtn);
+  assert.match(heldBtn.textContent, /Thread/u);
+  assert.doesNotMatch(heldBtn.getAttribute("aria-label") ?? "", /thread-uuid-internal-999/u);
+  assert.equal(poolNameById(overview.division, "unknown/7d"), "provider");
+});

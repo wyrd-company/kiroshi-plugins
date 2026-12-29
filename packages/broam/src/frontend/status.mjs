@@ -130,7 +130,7 @@ export function describeState(kind, item, mode, opts = {}) {
       : held.reopens
         ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
         : null;
-    const title = held.title || held.thread.thread;
+    const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");
     const spoken = mode === "unknown" ? `${title}: last known ${detail}, may not be applied` : `${title}: ${detail}`;

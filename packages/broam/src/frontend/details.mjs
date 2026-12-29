@@ -768,24 +768,26 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
 
   function submitLabelForm(drawn, payload = buildLabelPayload(drawn, state.labelForm)) {
     const form = state.labelForm;
-    if (!form || !drawn || !canSendChange()) return;
-    if (!payload) {
-      state.labelForm = null;
-      setPendingFocus("details-label-btn", { allowFocusEntry: true });
-      render();
-      return;
-    }
+    if (!form || !drawn || !canSendChange() || !payload) return;
     form.refusal = null;
     form.conflictOwner = false;
     form.conflictType = false;
     form.conflictMessage = null;
+    const pressLabel =
+      payload.owner !== undefined && payload["work-type"] !== undefined
+        ? "Change budget and type of work"
+        : payload.owner !== undefined
+          ? "Change budget"
+          : payload["work-type"] !== undefined
+            ? "Change type of work"
+            : "Move this week’s use";
     void runTaggedPress({
       suffix: "label",
       place: "label",
       buttonKey: "label",
       action: "thread.label",
       payload,
-      label: "Save thread label",
+      label: pressLabel,
       onOk: () => {
         state.labelForm = null;
       },
@@ -884,7 +886,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       if (u.cap) {
         const capTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "type-cap");
         const capBarWidth = u.cap.share > 0 ? Math.min(100, (100 * u.cap.used) / u.cap.share) : u.cap.used > 0 ? 100 : 0;
-        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type limit";
+        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type of work limit";
         rows.push(
           h(
             "div",
@@ -1040,7 +1042,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         type: "submit",
         className: "b-btn b-primary",
         attrs: { "data-action": "label-save" },
-        disabled: !canSendChange(),
+        disabled: !canSendChange() || !savePayload,
         ariaBusy: Boolean(labelBusy),
         iconName: labelBusy ? "loader-circle" : null,
         iconCls: labelBusy ? "spin" : "",

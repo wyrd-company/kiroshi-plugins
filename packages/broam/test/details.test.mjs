@@ -937,3 +937,71 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.match(env.text(), /Sign-in ended/u);
   assert.doesNotMatch(env.text(), /42\.2 of 40%/u);
 });
+
+test("details words avoid interface jargon ('label', 'Type limit') and Save stays disabled when nothing is to save (#35)", async (t) => {
+  broamStore.endSession();
+  let labelFails = false;
+  const view = makeThreadView({
+    state: "open",
+    blocked: null,
+    "held-run": null,
+    label: {
+      owner: { value: "storefront", from: "thread" },
+      "work-type": { value: null, from: null },
+    },
+    used: [
+      {
+        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        thread: 1.2,
+        budget: { used: 10, share: 40 },
+        cap: { used: 2, share: 10 },
+        estimated: false,
+        "read-at": "2027-03-07T09:58:00Z",
+      },
+    ],
+  });
+  const env = createDetailsEnv(async ({ action }) => {
+    if (action === "thread") return { result: { result: structuredClone(view) } };
+    if (action === "threads") {
+      return {
+        result: {
+          result: {
+            caller: view.caller,
+            threads: [],
+            budgets: [{ id: "storefront", name: "Storefront" }, { id: "billing", name: "Billing" }],
+            "work-types": ["building"],
+          },
+        },
+      };
+    }
+    if (action === "thread.label" && labelFails) {
+      return { error: { code: "timeout", message: "Timed out." } };
+    }
+    return { result: { result: structuredClone(view) } };
+  });
+  t.after(env.cleanup);
+  await waitTick(40);
+
+  // Fallback cap row label says "Type of work limit", not "Type limit".
+  assert.match(env.text(), /Type of work limit/u);
+  assert.doesNotMatch(env.text(), /\bType limit\b/u);
+
+  // Open Change form, uncheck Move this week’s use with no edits -> Save is disabled (#35).
+  env.root.querySelector('[data-focus="details-label-btn"]').click();
+  await waitTick(40);
+  const cb = env.root.querySelector('[data-focus="details-label-whole"]');
+  cb.checked = false;
+  cb.dispatchEvent(new env.win.Event("change", { bubbles: true }));
+  assert.equal(env.root.querySelector('[data-action="label-save"]').disabled, true);
+
+  // Pick Billing -> Save enables; fail thread.label with lost answer -> notice says "Change budget", not "label".
+  const bSel = env.root.querySelector('[data-focus="details-label-budget"]');
+  bSel.value = "billing";
+  bSel.dispatchEvent(new env.win.Event("change", { bubbles: true }));
+  assert.equal(env.root.querySelector('[data-action="label-save"]').disabled, false);
+  labelFails = true;
+  env.root.querySelector('[data-action="label-save"]').click();
+  await waitTick(60);
+  assert.match(env.text(), /Outcome unknown: Change budget\./u);
+  assert.doesNotMatch(env.text(), /\blabel\b/iu);
+});

@@ -21,10 +21,11 @@ export function renderHeldList(ctx, heldThreads, listKey = "page") {
         ariaLabel: info.spoken,
         onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
         update: (el) => {
-          const sig = `${item.pool.provider}\0${item.title || item.thread.thread}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
+          const title = item.title || "Thread";
+          const sig = `${item.pool.provider}\0${title}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
           patchWhenChanged(el, sig, () => [
             createProviderMark(doc, item.pool.provider, 16),
-            h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
+            h("span", { class: "b-grow" }, h("b", null, title), h("span", { class: "b-dim" }, info.why)),
             item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
             info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
             createIcon(doc, "chevron-right", "b-dim"),
