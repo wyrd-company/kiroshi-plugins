@@ -788,10 +788,25 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   assert.equal(wsCallsBeforeLeave.length, 1);
   const wsChangeId = wsCallsBeforeLeave[0].payload["change-id"];
 
-  // Leave mid-save (Kiroshi guarded disposal cancels call and returns null settings) -> come back -> auto-rechecks same change-id and settles Undo!
+  // Leave mid-save (Kiroshi guarded disposal cancels call and returns null settings) -> coming back sends NOTHING automatically; Try again sends the exact same change-id once; Dismiss drops without sending.
   await page2.evaluate(`window.__broamTest.remount()`);
   releaseWsSave?.();
+  await waitFor(page2, `window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${wsId}"]') !== null`);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(
+    recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId).length,
+    1,
+    "returning after leaving mid-save must NOT auto-send without a press in Chromium",
+  );
+  assert.equal(
+    await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="dismiss-press-ws-hold-${wsId}"]') !== null`),
+    true,
+    "Dismiss button is shown next to Try again",
+  );
+
+  // Pressing Try again sends the exact same change-id once and settles Undo.
+  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${wsId}"]').click()`);
   await waitFor(page2, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
-  const wsCallsAfterReturn = recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId);
-  assert.equal(wsCallsAfterReturn.length, 2, "returning after leaving mid-save must auto-recheck the exact same change-id in Chromium");
+  const wsCallsAfterRetry = recorded.filter((r) => r.action === "workspace.hold" && r.payload["change-id"] === wsChangeId);
+  assert.equal(wsCallsAfterRetry.length, 2, "Try again must send the exact same change-id once in Chromium");
 });

@@ -364,7 +364,6 @@ export const broamStore = {
       summary: summary ?? label,
       sessionId: this.sessionId,
       stage: "saving",
-      needsRecheck: false,
       error: null,
       isUndo,
       undoTargetId,
@@ -382,50 +381,31 @@ export const broamStore = {
     return this._runPress(press, host, signal, onSettled);
   },
 
-  /**
-   * Automatically re-checks any press that was cancelled when its view ended, sending the exact same
-   * record once more with stage "checking" as soon as a living page or thread field is mounted again.
-   */
-  recheckCancelledPresses(host, signal) {
-    if (signal?.aborted || typeof host?.callOperation !== "function") return Promise.resolve([]);
-    const pending = this.getPresses(host, signal).filter((press) => press.stage === "open" && press.needsRecheck);
-    if (pending.length === 0) return Promise.resolve([]);
-    const runs = [];
-    for (const press of pending) {
-      // Claim synchronously before awaiting so sibling mounts never send duplicate re-checks.
-      press.needsRecheck = false;
-      press.stage = "checking";
-      press.error = null;
-      this.notify("press", press);
-      runs.push(this._runPress(press, host, signal, null, { singleCheck: true }));
-    }
-    return Promise.all(runs);
+  dismissPress(scopeKey, host, signal) {
+    if (host) this.syncSession(host, signal);
+    const press = this.getPress(scopeKey, host, signal);
+    if (!press || press.stage !== "open") return false;
+    this.presses.delete(scopeKey);
+    this.notify("press");
+    return true;
   },
 
-  async _runPress(press, host, signal, onSettled = null, { singleCheck = false } = {}) {
-    if (!singleCheck) {
-      press.stage = "saving";
-      press.needsRecheck = false;
-      press.error = null;
-      this.notify("press", press);
-    }
+  async _runPress(press, host, signal, onSettled = null) {
+    press.stage = "saving";
+    press.error = null;
+    this.notify("press", press);
 
-    const answer = singleCheck
-      ? {
-          ...(await callBroam(host, press.action, { "change-id": press.id, ...press.payload }, { signal, viewSignal: signal })),
-          changeId: press.id,
+    const answer = await submitChange(host, press.action, press.payload, {
+      changeId: press.id,
+      signal,
+      viewSignal: signal,
+      onStage: (stage) => {
+        if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
+          press.stage = stage;
+          this.notify("press", press);
         }
-      : await submitChange(host, press.action, press.payload, {
-          changeId: press.id,
-          signal,
-          viewSignal: signal,
-          onStage: (stage) => {
-            if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
-              press.stage = stage;
-              this.notify("press", press);
-            }
-          },
-        });
+      },
+    });
 
     if (answer.kind === "unauthenticated") {
       const settled = { ...answer, changeId: press.id, press };
@@ -476,7 +456,6 @@ export const broamStore = {
     }
 
     press.stage = "open";
-    press.needsRecheck = answer.kind === "cancelled";
     press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
     const settled = { ...answer, changeId: press.id, press };
     onSettled?.(settled);

@@ -819,7 +819,6 @@ const broamStore = {
       summary: summary ?? label,
       sessionId: this.sessionId,
       stage: "saving",
-      needsRecheck: false,
       error: null,
       isUndo,
       undoTargetId,
@@ -837,50 +836,31 @@ const broamStore = {
     return this._runPress(press, host, signal, onSettled);
   },
 
-  /**
-   * Automatically re-checks any press that was cancelled when its view ended, sending the exact same
-   * record once more with stage "checking" as soon as a living page or thread field is mounted again.
-   */
-  recheckCancelledPresses(host, signal) {
-    if (signal?.aborted || typeof host?.callOperation !== "function") return Promise.resolve([]);
-    const pending = this.getPresses(host, signal).filter((press) => press.stage === "open" && press.needsRecheck);
-    if (pending.length === 0) return Promise.resolve([]);
-    const runs = [];
-    for (const press of pending) {
-      // Claim synchronously before awaiting so sibling mounts never send duplicate re-checks.
-      press.needsRecheck = false;
-      press.stage = "checking";
-      press.error = null;
-      this.notify("press", press);
-      runs.push(this._runPress(press, host, signal, null, { singleCheck: true }));
-    }
-    return Promise.all(runs);
+  dismissPress(scopeKey, host, signal) {
+    if (host) this.syncSession(host, signal);
+    const press = this.getPress(scopeKey, host, signal);
+    if (!press || press.stage !== "open") return false;
+    this.presses.delete(scopeKey);
+    this.notify("press");
+    return true;
   },
 
-  async _runPress(press, host, signal, onSettled = null, { singleCheck = false } = {}) {
-    if (!singleCheck) {
-      press.stage = "saving";
-      press.needsRecheck = false;
-      press.error = null;
-      this.notify("press", press);
-    }
+  async _runPress(press, host, signal, onSettled = null) {
+    press.stage = "saving";
+    press.error = null;
+    this.notify("press", press);
 
-    const answer = singleCheck
-      ? {
-          ...(await callBroam(host, press.action, { "change-id": press.id, ...press.payload }, { signal, viewSignal: signal })),
-          changeId: press.id,
+    const answer = await submitChange(host, press.action, press.payload, {
+      changeId: press.id,
+      signal,
+      viewSignal: signal,
+      onStage: (stage) => {
+        if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
+          press.stage = stage;
+          this.notify("press", press);
         }
-      : await submitChange(host, press.action, press.payload, {
-          changeId: press.id,
-          signal,
-          viewSignal: signal,
-          onStage: (stage) => {
-            if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
-              press.stage = stage;
-              this.notify("press", press);
-            }
-          },
-        });
+      },
+    });
 
     if (answer.kind === "unauthenticated") {
       const settled = { ...answer, changeId: press.id, press };
@@ -931,7 +911,6 @@ const broamStore = {
     }
 
     press.stage = "open";
-    press.needsRecheck = answer.kind === "cancelled";
     press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
     const settled = { ...answer, changeId: press.id, press };
     onSettled?.(settled);
@@ -1156,6 +1135,7 @@ function replacementFocusKeys(key) {
     return pool === "all" ? [`cap-share-${wt}`, "add-limit-btn"] : [`cap-cell-${wt}-${pool}`, `cap-share-${wt}`, "add-limit-btn"];
   }
   if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
+  if (key.startsWith("dismiss-press-")) return ["retry-overview-btn", "add-budget-btn"];
   if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
   return [];
 }
@@ -2413,7 +2393,7 @@ function formatAccountsLeftOut(entries) {
 }
 
 function renderBanners(ctx) {
-  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, loadOverview, openAddForm } = ctx;
+  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
@@ -2470,13 +2450,24 @@ function renderBanners(ctx) {
         createIcon(doc, "wifi-off"),
         h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets may not be applied.", age, pendingNote),
         firstOpen
-          ? btn({
-              kind: "b-primary",
-              focusId: `retry-press-${firstOpen.scopeKey}`,
-              text: "Try again",
-              disabled: anyPressBusy,
-              onclick: () => void retryPress(firstOpen.scopeKey),
-            })
+          ? h(
+              "div",
+              { class: "b-acts" },
+              btn({
+                kind: "b-primary",
+                focusId: `retry-press-${firstOpen.scopeKey}`,
+                text: "Try again",
+                disabled: anyPressBusy,
+                onclick: () => void retryPress(firstOpen.scopeKey),
+              }),
+              btn({
+                kind: "b-ghost",
+                focusId: `dismiss-press-${firstOpen.scopeKey}`,
+                text: "Dismiss",
+                disabled: anyPressBusy,
+                onclick: () => dismissPress(firstOpen.scopeKey),
+              }),
+            )
           : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
       ),
     );
@@ -2502,13 +2493,24 @@ function renderBanners(ctx) {
         { class: "b-alert b-alert-error", role: "alert" },
         createIcon(doc, "circle-alert"),
         h("p", null, h("b", null, `Outcome unknown: ${press.label}. `), press.error || "Broam did not answer."),
-        btn({
-          kind: "b-primary",
-          focusId: `retry-press-${press.scopeKey}`,
-          text: "Try again",
-          disabled: anyPressBusy,
-          onclick: () => void retryPress(press.scopeKey),
-        }),
+        h(
+          "div",
+          { class: "b-acts" },
+          btn({
+            kind: "b-primary",
+            focusId: `retry-press-${press.scopeKey}`,
+            text: "Try again",
+            disabled: anyPressBusy,
+            onclick: () => void retryPress(press.scopeKey),
+          }),
+          btn({
+            kind: "b-ghost",
+            focusId: `dismiss-press-${press.scopeKey}`,
+            text: "Dismiss",
+            disabled: anyPressBusy,
+            onclick: () => dismissPress(press.scopeKey),
+          }),
+        ),
       ),
     );
   }
@@ -6098,6 +6100,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
+  function dismissPress(scopeKey) {
+    if (!broamStore.dismissPress(scopeKey, host, signal)) return;
+    setPendingFocus("add-budget-btn", "retry-overview-btn");
+    render();
+    void loadOverview({ silent: true });
+  }
+
   async function saveDraft() {
     const draft = state.draft;
     if (!canSaveDraft(draft)) return;
@@ -6220,6 +6229,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     ...limits,
     startPress,
     retryPress,
+    dismissPress,
     runAction,
     runUndo,
   };
@@ -6387,11 +6397,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (reason === "press" || reason === "undo" || reason === "session") {
       if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
-      if (reason === "press" && detail?.needsRecheck && !signal?.aborted) {
-        queueMicrotask(() => {
-          if (!signal?.aborted) void broamStore.recheckCancelledPresses(host, signal);
-        });
-      }
     }
   });
 
@@ -6428,7 +6433,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
 
   render();
   if (isPageVisible()) void loadOverview();
-  void broamStore.recheckCancelledPresses(host, signal);
 
   return {
     update: () => {
@@ -6592,17 +6596,13 @@ const fieldCoordinator = {
     };
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
-    const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
+    const unsubStore = broamStore.subscribe(context.signal, (reason) => {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
         obs.lastChoices = null;
       } else if (reason === "change") {
         this.scheduleRefresh();
-      } else if (reason === "press" && detail?.needsRecheck && !context.signal.aborted) {
-        queueMicrotask(() => {
-          if (!context.signal.aborted) void broamStore.recheckCancelledPresses(obs, context.signal);
-        });
       }
     });
     const cleanup = () => {
@@ -6620,7 +6620,6 @@ const fieldCoordinator = {
     };
     context.signal.addEventListener("abort", cleanup, { once: true });
     this.scheduleRefresh();
-    void broamStore.recheckCancelledPresses(obs, context.signal);
     return {
       update: (nextThreads) => {
         obs.threads = nextThreads;

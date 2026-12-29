@@ -10,7 +10,7 @@ export function formatAccountsLeftOut(entries) {
 }
 
 export function renderBanners(ctx) {
-  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, loadOverview, openAddForm } = ctx;
+  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
@@ -67,13 +67,24 @@ export function renderBanners(ctx) {
         createIcon(doc, "wifi-off"),
         h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets may not be applied.", age, pendingNote),
         firstOpen
-          ? btn({
-              kind: "b-primary",
-              focusId: `retry-press-${firstOpen.scopeKey}`,
-              text: "Try again",
-              disabled: anyPressBusy,
-              onclick: () => void retryPress(firstOpen.scopeKey),
-            })
+          ? h(
+              "div",
+              { class: "b-acts" },
+              btn({
+                kind: "b-primary",
+                focusId: `retry-press-${firstOpen.scopeKey}`,
+                text: "Try again",
+                disabled: anyPressBusy,
+                onclick: () => void retryPress(firstOpen.scopeKey),
+              }),
+              btn({
+                kind: "b-ghost",
+                focusId: `dismiss-press-${firstOpen.scopeKey}`,
+                text: "Dismiss",
+                disabled: anyPressBusy,
+                onclick: () => dismissPress(firstOpen.scopeKey),
+              }),
+            )
           : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
       ),
     );
@@ -99,13 +110,24 @@ export function renderBanners(ctx) {
         { class: "b-alert b-alert-error", role: "alert" },
         createIcon(doc, "circle-alert"),
         h("p", null, h("b", null, `Outcome unknown: ${press.label}. `), press.error || "Broam did not answer."),
-        btn({
-          kind: "b-primary",
-          focusId: `retry-press-${press.scopeKey}`,
-          text: "Try again",
-          disabled: anyPressBusy,
-          onclick: () => void retryPress(press.scopeKey),
-        }),
+        h(
+          "div",
+          { class: "b-acts" },
+          btn({
+            kind: "b-primary",
+            focusId: `retry-press-${press.scopeKey}`,
+            text: "Try again",
+            disabled: anyPressBusy,
+            onclick: () => void retryPress(press.scopeKey),
+          }),
+          btn({
+            kind: "b-ghost",
+            focusId: `dismiss-press-${press.scopeKey}`,
+            text: "Dismiss",
+            disabled: anyPressBusy,
+            onclick: () => dismissPress(press.scopeKey),
+          }),
+        ),
       ),
     );
   }

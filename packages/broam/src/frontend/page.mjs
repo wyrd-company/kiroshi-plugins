@@ -471,6 +471,13 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
+  function dismissPress(scopeKey) {
+    if (!broamStore.dismissPress(scopeKey, host, signal)) return;
+    setPendingFocus("add-budget-btn", "retry-overview-btn");
+    render();
+    void loadOverview({ silent: true });
+  }
+
   async function saveDraft() {
     const draft = state.draft;
     if (!canSaveDraft(draft)) return;
@@ -593,6 +600,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     ...limits,
     startPress,
     retryPress,
+    dismissPress,
     runAction,
     runUndo,
   };
@@ -760,11 +768,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (reason === "press" || reason === "undo" || reason === "session") {
       if (broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
       render();
-      if (reason === "press" && detail?.needsRecheck && !signal?.aborted) {
-        queueMicrotask(() => {
-          if (!signal?.aborted) void broamStore.recheckCancelledPresses(host, signal);
-        });
-      }
     }
   });
 
@@ -801,7 +804,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   render();
   if (isPageVisible()) void loadOverview();
-  void broamStore.recheckCancelledPresses(host, signal);
 
   return {
     update: () => {

@@ -150,17 +150,13 @@ const fieldCoordinator = {
     };
     this.observers.set(fieldId, obs);
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
-    const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
+    const unsubStore = broamStore.subscribe(context.signal, (reason) => {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
         obs.lastChoices = null;
       } else if (reason === "change") {
         this.scheduleRefresh();
-      } else if (reason === "press" && detail?.needsRecheck && !context.signal.aborted) {
-        queueMicrotask(() => {
-          if (!context.signal.aborted) void broamStore.recheckCancelledPresses(obs, context.signal);
-        });
       }
     });
     const cleanup = () => {
@@ -178,7 +174,6 @@ const fieldCoordinator = {
     };
     context.signal.addEventListener("abort", cleanup, { once: true });
     this.scheduleRefresh();
-    void broamStore.recheckCancelledPresses(obs, context.signal);
     return {
       update: (nextThreads) => {
         obs.threads = nextThreads;

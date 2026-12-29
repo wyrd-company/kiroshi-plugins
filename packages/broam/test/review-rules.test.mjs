@@ -1298,15 +1298,13 @@ function createKiroshiLifecycleHarness(onAction, { initialSettings = Object.free
   return { mountPage, mountField, signOut, signIn, disablePlugin };
 }
 
-test("Round 4 (Kiroshi 0.6.0 guarded lifecycle): leaving during save, leaving before overview, returning to both, sign-out, and disable/enable", async (t) => {
+test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount for same or other person; Try again sends same record once; Dismiss sends nothing and refreshes overview", async (t) => {
   const overview = makeOverview();
   const seen = [];
   let holdSave = false;
   let releaseSave = null;
   let holdOverview = false;
   let releaseOverview = null;
-  let holdRecheck = false;
-  let releaseRecheck = null;
 
   const kiroshi = createKiroshiLifecycleHarness(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
@@ -1325,15 +1323,7 @@ test("Round 4 (Kiroshi 0.6.0 guarded lifecycle): leaving during save, leaving be
         await new Promise((resolve) => {
           releaseSave = resolve;
         });
-      } else if (holdRecheck) {
-        holdRecheck = false;
-        await new Promise((resolve) => {
-          releaseRecheck = resolve;
-        });
       }
-      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
-    }
-    if (action === "lending.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     if (action === "threads") {
@@ -1354,19 +1344,17 @@ test("Round 4 (Kiroshi 0.6.0 guarded lifecycle): leaving during save, leaving be
   assert.equal(Boolean(p1.root.querySelector('[data-focus="toast-undo"]')), true, "Undo registered immediately on confirmed save");
   assert.equal(Boolean(releaseOverview), true, "follow-up overview still in flight");
 
-  // Leave page while overview is in flight (Kiroshi disposes view -> aborts call -> guarded getSettings() returns null!).
   p1.dispose();
   releaseOverview?.();
   releaseOverview = null;
   await waitTick(30);
 
-  // Come back -> figures AND the 10-minute Undo must still be intact!
   const p2 = kiroshi.mountPage();
   assert.match(p2.root.textContent, /Storefront/, "cached figures stay immediately across leaving and returning");
   assert.equal(Boolean(p2.root.querySelector('[data-focus="toast-undo"]')), true, "10-minute Undo must survive leaving during cancelled overview");
   await waitTick(40);
 
-  // 2. Leaving DURING an unanswered save -> call is cancelled -> session & existing Undo stay intact, press stays open -> coming back automatically re-checks once with "Checking" and the EXACT same change-id!
+  // 2. Leaving DURING an unanswered save -> nothing auto-sends on page OR thread-field mount; Try again sends the exact same record once!
   const holdCallsBefore = seen.filter((c) => c.action === "workspace.hold").length;
   holdSave = true;
   p2.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
@@ -1374,61 +1362,76 @@ test("Round 4 (Kiroshi 0.6.0 guarded lifecycle): leaving during save, leaving be
   assert.equal(Boolean(releaseSave), true, "workspace.hold should be in flight");
   const sentId = seen.filter((c) => c.action === "workspace.hold").at(-1).payload["change-id"];
 
-  // Leave page mid-save!
   p2.dispose();
   releaseSave?.();
   releaseSave = null;
   await waitTick(30);
 
-  // Come back -> plugin asks once more by itself with the same change-id, shows "Checking" meanwhile, and settles it!
-  holdRecheck = true;
+  // Mount a thread field AND the budget page -> ZERO automatic mutations sent!
+  const fieldSame = kiroshi.mountField("thread-budget");
   const p3 = kiroshi.mountPage();
-  await waitTick(25);
-  assert.match(p3.root.textContent, /Checking whether/, "returning page must show Checking while auto-rechecking cancelled press");
-  const holdCallsDuringRecheck = seen.filter((c) => c.action === "workspace.hold").slice(holdCallsBefore);
-  assert.equal(holdCallsDuringRecheck.length, 2, "must auto-recheck cancelled press once");
-  assert.equal(holdCallsDuringRecheck[1].payload["change-id"], sentId, "auto-recheck must reuse the exact same change-id");
+  await waitTick(60);
+  assert.equal(
+    seen.filter((c) => c.action === "workspace.hold").length,
+    holdCallsBefore + 1,
+    "mounting thread field and page with an open press must send ZERO automatic mutations",
+  );
+  assert.match(p3.root.textContent, /Outcome unknown: build-box: measured only\./, "page shows what the open press was");
+  const retryBtn = p3.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`);
+  const dismissBtn = p3.root.querySelector(`[data-focus="dismiss-press-ws-hold-${wsId}"]`);
+  assert.ok(retryBtn && dismissBtn, "open press shows both Try again and Dismiss");
 
-  releaseRecheck?.();
-  releaseRecheck = null;
+  // Pressing Try again sends that exact same record once and settles it.
+  retryBtn.click();
   await waitTick(50);
-  assert.doesNotMatch(p3.root.textContent, /Checking whether/, "Checking banner clears once auto-recheck settles");
-  assert.equal(Boolean(p3.root.querySelector('[data-focus="toast-undo"]')), true, "settled re-check registers its Undo");
-  assert.equal(Boolean(p3.root.querySelector('[data-focus="toast-undo-more"]')), true, "prior Undo from before leaving also survived");
+  const retryCalls = seen.filter((c) => c.action === "workspace.hold").slice(holdCallsBefore);
+  assert.equal(retryCalls.length, 2, "Try again sends the same record once");
+  assert.equal(retryCalls[1].payload["change-id"], sentId, "Try again reuses the exact same change-id");
+  assert.equal(Boolean(p3.root.querySelector('[data-focus="toast-undo-more"]')), true, "settled retry registers its Undo alongside prior Undo");
+  fieldSame.dispose();
 
-  // 3. Plugin turned off and on (disabled -> both page & thread field disposed without sign-out) -> session, Undos, figures, and cancelled press survive and auto-check when re-enabled!
-  const field = kiroshi.mountField("thread-budget");
-  await waitTick(30);
+  // 3. Another person signs in after an unmounted sign-out -> mounting their thread field and page sends ZERO mutations; Dismiss drops the record without sending any mutation and reads overview again!
   holdSave = true;
   p3.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
   await waitTick(30);
-  const disabledPressId = seen.filter((c) => c.action === "workspace.hold").at(-1).payload["change-id"];
+  const holdCallsBeforeOther = seen.filter((c) => c.action === "workspace.hold").length;
+
+  // Disable (dispose all views & fields), then sign out while none are mounted (simulating Kiroshi's unmounted sign-out gap) and sign in as another person.
   kiroshi.disablePlugin();
   releaseSave?.();
   releaseSave = null;
   await waitTick(30);
+  kiroshi.signOut();
+  kiroshi.signIn(Object.freeze({ effective: {}, revisions: { baseRevision: 2, personalRevision: 1 } }));
 
-  // Turn plugin back on via thread field (or page) -> re-checks the cancelled press with exact same ID!
-  const fieldBack = kiroshi.mountField("thread-budget");
+  const fieldOther = kiroshi.mountField("thread-budget");
+  const pOther = kiroshi.mountPage();
   await waitTick(60);
-  const afterEnableCalls = seen.filter((c) => c.action === "workspace.hold" && c.payload["change-id"] === disabledPressId);
-  assert.equal(afterEnableCalls.length, 2, "re-enabling plugin must auto-recheck the cancelled press with the same change-id");
+  assert.equal(
+    seen.filter((c) => c.action === "workspace.hold").length,
+    holdCallsBeforeOther,
+    "another person mounting thread field and page must NEVER auto-send prior person's open press",
+  );
 
-  const p4 = kiroshi.mountPage();
-  assert.match(p4.root.textContent, /Storefront/, "figures survive plugin disable/enable");
-  assert.equal(Boolean(p4.root.querySelector('[data-focus="toast-undo"]')), true, "Undos survive plugin disable/enable");
-  await waitTick(40);
+  // Dismiss gives the record up without sending any mutation and reads overview again.
+  const overviewsBeforeDismiss = seen.filter((c) => c.action === "overview").length;
+  const dismissOther = pOther.root.querySelector(`[data-focus="dismiss-press-ws-hold-${wsId}"]`);
+  assert.ok(dismissOther, "Dismiss is available to drop the open press explicitly");
+  dismissOther.click();
+  await waitTick(50);
+  assert.equal(seen.filter((c) => c.action === "workspace.hold").length, holdCallsBeforeOther, "Dismiss must send ZERO mutations");
+  assert.equal(Boolean(pOther.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "Dismiss removes the open press");
+  assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeDismiss, "Dismiss reads overview again");
+  fieldOther.dispose();
 
   // 4. Real sign-out while page is open (`onSettingsChange(null)` while live, then dispose) -> clears presses, Undos, and cached figures!
   kiroshi.signOut();
-  kiroshi.signIn(Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }));
+  kiroshi.signIn(Object.freeze({ effective: {}, revisions: { baseRevision: 3, personalRevision: 1 } }));
   holdOverview = true;
   const pNext = kiroshi.mountPage();
   assert.doesNotMatch(pNext.root.textContent, /Storefront/, "real sign-out must clear previous person's cached figures");
   assert.equal(Boolean(pNext.root.querySelector('[data-focus="toast-undo"]')), false, "real sign-out must clear previous person's Undos");
+  pNext.dispose();
   releaseOverview?.();
   releaseOverview = null;
-  await waitTick(40);
-  pNext.dispose();
-  fieldBack.dispose();
 });
