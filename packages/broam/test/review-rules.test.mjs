@@ -37,9 +37,14 @@ function createPageEnv(onAction, { settings = Object.freeze({ test: ++envSeq }),
   const callOperation = createBackendCallOperation(onAction);
   const ac = new AbortController();
   let currentSettings = settings;
+  const settingsListeners = new Set();
   const host = {
     callOperation,
     getSettings: () => currentSettings,
+    onSettingsChange: (fn) => {
+      settingsListeners.add(fn);
+      return () => settingsListeners.delete(fn);
+    },
     openThread: () => {},
     openSettings: () => {},
     openPage: () => {},
@@ -54,15 +59,19 @@ function createPageEnv(onAction, { settings = Object.freeze({ test: ++envSeq }),
     currentVisibility = next;
     win.document.dispatchEvent(new win.Event("visibilitychange"));
   };
-  const setSettings = (next) => {
+  const setSettings = (next, { notify = false } = {}) => {
     currentSettings = next;
+    if (notify) {
+      for (const fn of [...settingsListeners]) fn(next);
+    }
   };
+  const signOut = () => setSettings(null, { notify: true });
   const cleanup = () => {
     ac.abort();
     instance.dispose();
     win.close();
   };
-  return { win, el, root, host, instance, setVisibility, setSettings, cleanup };
+  return { win, el, root, host, instance, setVisibility, setSettings, signOut, cleanup };
 }
 
 test("Rule A: open press survives leaving page, changed draft never reuses old ID, Undo retry keeps ID, new sign-in hides prior presses", async (t) => {
@@ -154,10 +163,14 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   const undoId = undoCalls1[0].payload["change-id"];
   assert.equal(undoCalls1[1].payload["change-id"], undoId);
 
-  // Sign in as a DIFFERENT person (ben): Ana's open Undo press must NOT be shown!
+  // Sign out Ana (Kiroshi clears settings to null) before Ben signs in: Ana's open Undo press must NOT be shown!
+  env2.signOut();
   env2.cleanup();
   const envBen = createPageEnv(handler, { settings: settingsBen });
-  t.after(() => envBen.cleanup());
+  t.after(() => {
+    envBen.signOut();
+    envBen.cleanup();
+  });
   await waitTick(40);
   assert.doesNotMatch(envBen.root.textContent, /Undo/, "another person must not see prior user's open press");
 });
@@ -451,7 +464,10 @@ test("Rule F: focus returns to usable control on Escape cancel and Enter save (t
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
-  t.after(() => env.cleanup());
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
   await waitTick(40);
 
   // Open Billing share input on bar, press Escape -> focus must return to bar-share-budget:billing!
@@ -486,7 +502,10 @@ test("Rule G: Undo expires exactly at Broam's undo-until (short 120ms deadline d
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
-  t.after(() => env.cleanup());
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
   await waitTick(40);
 
   env.root.querySelector('[data-focus="twist-billing"]').click();
@@ -527,4 +546,366 @@ test("Rule H: Covers shows nothing on unticked row (does not guess 'Moves to Una
   billingChk.click();
   await waitTick(15);
   assert.match(env.root.textContent, /Moves from Billing/);
+});
+
+test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only null settings or unauthenticated ends session", async (t) => {
+  const overview = makeOverview();
+  const seen = [];
+  let holdFailCount = 2;
+  let unauth = false;
+
+  const env = createPageEnv(
+    async ({ action, payload }) => {
+      seen.push({ action, payload: structuredClone(payload) });
+      if (unauth) return { error: { code: "unauthenticated", message: "Session expired." } };
+      if (action === "overview") return { result: { result: overview } };
+      if (action === "workspace.hold") {
+        if (holdFailCount > 0) {
+          holdFailCount -= 1;
+          return { error: { code: "timeout", message: "Timed out." } };
+        }
+        return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+      }
+      return { result: { refused: { code: "invalid-call", message: action } } };
+    },
+    { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) },
+  );
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
+  await waitTick(40);
+
+  const wsId = overview.workspaces[0].id;
+  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(60);
+
+  const holdCalls1 = seen.filter((c) => c.action === "workspace.hold");
+  assert.equal(holdCalls1.length, 2);
+  const firstId = holdCalls1[0].payload["change-id"];
+  assert.equal(holdCalls1[1].payload["change-id"], firstId);
+
+  // Kiroshi settings refresh replaces the snapshot with a new equal object (same signed-in person).
+  env.setSettings(Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }), { notify: false });
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+
+  // Also notify with a new non-null snapshot (e.g. a setting changed for the same person).
+  env.setSettings(Object.freeze({ effective: {}, revisions: { baseRevision: 2, personalRevision: 1 } }), { notify: true });
+  await waitTick(20);
+
+  // Open press must still be present, pressing the same action must NOT send a new ID, and Try again must resend firstId.
+  const retryBtn = env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`);
+  assert.ok(retryBtn, "open press retry must survive settings snapshot replacement");
+
+  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(40);
+  assert.equal(seen.filter((c) => c.action === "workspace.hold").length, 2, "must not send a new ID while press is open");
+
+  holdFailCount = 0;
+  retryBtn.click();
+  await waitTick(60);
+  const holdCallsAfter = seen.filter((c) => c.action === "workspace.hold");
+  assert.equal(holdCallsAfter.length, 3);
+  assert.equal(holdCallsAfter[2].payload["change-id"], firstId, "retry after settings refresh must keep original change-id");
+
+  // Trigger another open press, then verify unauthenticated ends the session and clears it.
+  holdFailCount = 2;
+  env.root.querySelector(`[data-focus="ws-hold-${wsId}"]`).click();
+  await waitTick(60);
+  assert.ok(env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`));
+
+  unauth = true;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  assert.equal(Boolean(env.root.querySelector(`[data-focus="retry-press-ws-hold-${wsId}"]`)), false, "unauthenticated must clear prior session presses");
+});
+
+test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable; preview never clears or sets enforcement state", async (t) => {
+  const overview = makeOverview();
+  let overviewDown = false;
+  let previewDown = false;
+  let shareSaves = 0;
+  let addSaves = 0;
+  let editSaves = 0;
+  let capSaves = 0;
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    if (action === "overview") {
+      if (overviewDown) return { error: { code: "unavailable", message: "Overview unreachable." } };
+      return { result: { result: overview } };
+    }
+    if (action === "shares.preview") {
+      if (previewDown) return { error: { code: "unavailable", message: "Preview timed out." } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+    }
+    if (action === "budget.preview") {
+      return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+    }
+    if (action === "shares.save") {
+      if (payload.changes?.[0]?.target?.kind === "type-cap") capSaves += 1;
+      else shareSaves += 1;
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+    }
+    if (action === "budget.add") {
+      addSaves += 1;
+      return { result: { result: { budget: "docs", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+    }
+    if (action === "budget.edit") {
+      editSaves += 1;
+      return { result: { result: { budget: payload.budget, "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
+  await waitTick(40);
+
+  // 1. Open share input, get a valid preview, then let overview fail -> Enter in still-open input must NOT send shares.save!
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp.value = "18";
+  inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+
+  overviewDown = true;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  assert.match(env.root.textContent, /Broam can’t be reached\./);
+
+  const openInp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  openInp.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(40);
+  assert.equal(shareSaves, 0, "Enter in open share editor must not send shares.save while unreachable");
+  assert.equal(env.root.querySelector('[data-focus="save-shares-btn"]').disabled, true, "Save button must be disabled while unreachable");
+
+  // 2. While overview is still unreachable, let a preview finish -> must NOT clear unreachable banner or promote cached holds!
+  openInp.value = "19";
+  openInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  assert.match(env.root.textContent, /Broam can’t be reached\./, "shares.preview reply must NOT clear unreachable enforcement banner");
+  assert.equal(env.root.querySelector("#environments").querySelectorAll(".b-success").length, 0, "shares.preview reply must NOT promote cached agent holds to confirmed");
+
+  // 3. Recover overview -> failing shares.preview alone must NOT claim Broam overview is unreachable!
+  overviewDown = false;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  assert.doesNotMatch(env.root.textContent, /Broam can’t be reached\./);
+
+  previewDown = true;
+  const openInp2 = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  openInp2.value = "17";
+  openInp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  assert.doesNotMatch(env.root.textContent, /Broam can’t be reached\./, "failed preview must not change enforcement state");
+  assert.ok(env.root.querySelector('[data-focus="retry-shares-preview-btn"]'));
+
+  // 4. Open Add budget, Edit budget, and Cap edit while reachable, then make overview fail -> none can submit!
+  previewDown = false;
+  env.root.querySelector('[data-focus="cancel-shares-btn"]').click();
+  await waitTick(20);
+  env.root.querySelector('[data-focus="add-budget-btn"]').click();
+  await waitTick(20);
+  env.root.querySelector("#af-name").value = "Docs";
+  env.root.querySelector("#af-name").dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  env.root.querySelector("#af-share").value = "10";
+  env.root.querySelector("#af-share").dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  env.root.querySelector('[data-focus="add-cov-chk-pr:2f9d1c52-0b1f-4a37-9f1d-8b7a6c5d4e3f/project-docs"]').click();
+  await waitTick(200);
+
+  overviewDown = true;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, true, "Add budget submit must disable while unreachable");
+  env.root.querySelector("form.b-place").dispatchEvent(new env.win.Event("submit", { bubbles: true, cancelable: true }));
+  await waitTick(30);
+  assert.equal(addSaves, 0, "Add budget handler must not send while unreachable");
+
+  // Edit budget open while unreachable
+  overviewDown = false;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  env.root.querySelector("form.b-place button.b-ghost").click();
+  await waitTick(15);
+  env.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(15);
+  env.root.querySelector('[data-focus="edit-btn-billing"]').click();
+  await waitTick(15);
+  overviewDown = true;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Edit budget submit must disable while unreachable");
+  env.root.querySelector("form.b-detail").dispatchEvent(new env.win.Event("submit", { bubbles: true, cancelable: true }));
+  await waitTick(30);
+  assert.equal(editSaves, 0, "Edit budget handler must not send while unreachable");
+
+  // Cap edit open while unreachable
+  overviewDown = false;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
+  await waitTick(30);
+  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
+  capInp.value = "12";
+  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  overviewDown = true;
+  env.setVisibility("hidden");
+  env.setVisibility("visible");
+  await waitTick(40);
+  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(30);
+  assert.equal(capSaves, 0, "Cap edit Enter must not send while unreachable");
+});
+
+test("Round 2 Rule 3: delayed async reply never steals focus moved outside the plugin or to another control inside it", async (t) => {
+  const overview = makeOverview();
+  let releaseSave = null;
+
+  const env = createPageEnv(async ({ action }) => {
+    if (action === "overview") return { result: { result: overview } };
+    if (action === "shares.preview") {
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+    }
+    if (action === "shares.save") {
+      await new Promise((resolve) => {
+        releaseSave = resolve;
+      });
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
+  await waitTick(40);
+
+  // Outside input in the host page (outside shadow DOM).
+  const outsideInput = env.win.document.createElement("input");
+  outsideInput.id = "outside-input";
+  env.win.document.body.append(outsideInput);
+
+  // Part A: hold save reply, move focus outside the plugin, release reply -> focus must stay on outsideInput!
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp.value = "18";
+  inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  inp.focus();
+  inp.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(20);
+  assert.ok(releaseSave, "save should be in flight");
+
+  outsideInput.focus();
+  assert.equal(env.win.document.activeElement?.id, "outside-input");
+  assert.equal(Boolean(env.root.activeElement), false);
+
+  releaseSave();
+  releaseSave = null;
+  await waitTick(60);
+  assert.equal(env.win.document.activeElement?.id, "outside-input", "delayed reply must not steal focus from outside the plugin");
+  assert.equal(Boolean(env.root.activeElement), false, "shadow root must not take focus when user focused outside");
+
+  // Part B: hold save reply, move focus to ANOTHER control inside the plugin, release reply -> focus stays there!
+  env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
+  await waitTick(15);
+  const inp2 = env.root.querySelector('[data-focus="bar-share-budget:billing-input"]');
+  inp2.value = "19";
+  inp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
+  await waitTick(180);
+  inp2.focus();
+  inp2.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitTick(20);
+  assert.ok(releaseSave, "second save should be in flight");
+
+  const storefrontTwist = env.root.querySelector('[data-focus="twist-storefront"]');
+  storefrontTwist.focus();
+  assert.equal(env.root.activeElement?.dataset?.focus, "twist-storefront");
+
+  releaseSave();
+  releaseSave = null;
+  await waitTick(60);
+  assert.equal(env.root.activeElement?.dataset?.focus, "twist-storefront", "delayed reply must not move focus away from another control the user moved to");
+});
+
+test("Round 2 Rule 4: each Undo lives independently until its own undo-until across refusals, other presses, and retries", async (t) => {
+  const overview = makeOverview();
+  const seen = [];
+  let holdChangeId = null;
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return { result: { result: overview } };
+    if (action === "workspace.hold") {
+      holdChangeId = payload["change-id"];
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+    }
+    if (action === "workspace.remove") {
+      return { result: { refused: { code: "still-running", message: "Workspace has active threads." } } };
+    }
+    if (action === "lending.save") {
+      return { result: { result: { "undo-until": new Date(Date.now() + 180).toISOString() } } };
+    }
+    if (action === "change.undo") {
+      return { result: { result: { undone: payload.undo } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => {
+    env.signOut();
+    env.cleanup();
+  });
+  await waitTick(40);
+
+  const ws1 = overview.workspaces[0].id;
+  const ws2 = overview.workspaces[1].id;
+
+  // 1. Save a workspace hold with 10 minutes to undo it.
+  env.root.querySelector(`[data-focus="ws-hold-${ws1}"]`).click();
+  await waitTick(50);
+  assert.ok(holdChangeId);
+  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "first Undo must appear");
+
+  // 2. Try removing another workspace -> refused! First Undo MUST remain available!
+  env.root.querySelector(`[data-focus="ws-rm-${ws2}"]`).click();
+  await waitTick(50);
+  assert.match(env.root.textContent, /Workspace has active threads\./, "refusal notice must show");
+  assert.ok(env.root.querySelector('[data-focus="toast-undo"]'), "refusal of another action must NOT remove the first Undo");
+
+  // 3. Save a second action (lending) with a short 180ms undo-until -> newest shown, earlier still in reach!
+  env.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(15);
+  env.root.querySelector('[data-focus="lends-billing"]').click();
+  await waitTick(50);
+  assert.match(env.root.textContent, /Billing:/, "newest Undo must be shown");
+  const moreBtn = env.root.querySelector('[data-focus="toast-undo-more"]');
+  assert.ok(moreBtn, "earlier still-valid Undo must be reachable via compact toggle");
+  moreBtn.click();
+  await waitTick(15);
+  const olderUndoBtn = env.root.querySelector(`[data-focus="toast-undo-${holdChangeId}"]`);
+  assert.ok(olderUndoBtn, "expanding must expose the earlier workspace hold Undo");
+
+  // 4. Wait for only the short lending Undo to expire -> workspace hold Undo stays and still works!
+  await waitTick(200);
+  assert.equal(Boolean(env.root.querySelector('[data-focus="toast-undo-more"]')), false, "toggle disappears once only one Undo remains");
+  const survivingUndo = env.root.querySelector('[data-focus="toast-undo"]');
+  assert.ok(survivingUndo, "first Undo with 10m deadline must still be visible after shorter Undo expires");
+  survivingUndo.click();
+  await waitTick(50);
+  const undoCalls = seen.filter((c) => c.action === "change.undo");
+  assert.equal(undoCalls.length, 1);
+  assert.equal(undoCalls[0].payload.undo, holdChangeId, "surviving Undo must undo the workspace hold change-id");
 });

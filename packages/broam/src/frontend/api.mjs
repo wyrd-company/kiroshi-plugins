@@ -4,6 +4,39 @@ import { CALL_OPERATION, MAX_PAYLOAD_BYTES, MAX_THREADS_PER_CALL, PLUGIN_ID } fr
 import { newChangeId, utf8Bytes } from "./format.mjs";
 
 const PREFIX = `${PLUGIN_ID}/`;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function scheduleUntilDeadline(deadlineMs, fn) {
+  let timer = null;
+  let cancelled = false;
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      timer = null;
+      fn();
+      return;
+    }
+    if (remaining > MAX_TIMEOUT_MS) {
+      timer = setTimeout(arm, MAX_TIMEOUT_MS);
+      timer?.unref?.();
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (!cancelled) fn();
+    }, remaining);
+    timer?.unref?.();
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+}
 
 export function normalizeErrorCode(error) {
   const raw = typeof error?.code === "string" ? error.code : "";
@@ -51,7 +84,9 @@ export async function callBroam(host, action, payload, { signal } = {}) {
     }
     return { ok: false, kind: "unreachable", code: "invalid_reply", message: "Broam returned an unexpected response." };
   } catch (error) {
-    return classifyTransportError(error);
+    const classified = classifyTransportError(error);
+    if (classified.kind === "unauthenticated") broamStore.endSession();
+    return classified;
   }
 }
 
@@ -145,23 +180,74 @@ export async function fetchThreads(host, threads, { signal } = {}) {
 
 /**
  * Session-scoped store shared between the budget page and thread fields (and future details/composer).
- * Holds immutable open press records (action, exact payload, change-id, session) so each press
- * outlasts draft edits, closed forms, and leaving the page until its outcome is known, and resets
- * completely when another person signs in.
+ * Holds immutable open press records (action, exact payload, change-id, sessionId) and independent
+ * Undo entries (each alive until its own `undo-until`) so they outlast draft edits, closed forms,
+ * settings refreshes, and leaving the page.
+ *
+ * A session ends only on Kiroshi's certain sign-out signals: `onSettingsChange(null)` / `getSettings()`
+ * becoming `null` after settings were present, or an `unauthenticated` response from `callOperation`.
  */
 export const broamStore = {
-  session: undefined,
+  sessionId: 0,
+  hasSeenSettings: false,
+  callerKey: null, // Reserved for an opaque caller key when Broam's overview carries one.
   overview: null,
   presses: new Map(),
+  undos: [],
   listeners: new Set(),
 
-  syncSession(host) {
-    const snapshot = typeof host?.getSettings === "function" ? host.getSettings() : undefined;
-    if (snapshot !== undefined && snapshot !== this.session) {
-      this.overview = null;
-      this.presses.clear();
-      this.session = snapshot;
+  _clearAllUndos() {
+    for (const entry of this.undos) entry.cancelTimer?.();
+    this.undos = [];
+  },
+
+  endSession() {
+    this.sessionId += 1;
+    this.hasSeenSettings = false;
+    this.callerKey = null;
+    this.overview = null;
+    this.presses.clear();
+    this._clearAllUndos();
+    this.notify("session");
+  },
+
+  // Reserved hook for a future opaque caller key on Broam's overview; no-op while absent.
+  syncCaller(callerKey) {
+    if (typeof callerKey !== "string" || !callerKey) return;
+    if (this.callerKey !== null && this.callerKey !== callerKey) {
+      this.endSession();
     }
+    this.callerKey = callerKey;
+  },
+
+  observeSettings(snapshot) {
+    if (snapshot === null) {
+      if (this.hasSeenSettings) this.endSession();
+    } else if (snapshot !== undefined) {
+      this.hasSeenSettings = true;
+    }
+  },
+
+  syncSession(host) {
+    if (typeof host?.getSettings === "function") {
+      this.observeSettings(host.getSettings());
+    }
+  },
+
+  subscribeHost(host, signal) {
+    this.syncSession(host);
+    if (typeof host?.onSettingsChange !== "function") return () => {};
+    let active = true;
+    const unsub = host.onSettingsChange((next) => {
+      if (active) this.observeSettings(next);
+    });
+    const cleanup = () => {
+      if (!active) return;
+      active = false;
+      if (typeof unsub === "function") unsub();
+    };
+    signal?.addEventListener("abort", cleanup, { once: true });
+    return cleanup;
   },
 
   setOverview(overview) {
@@ -171,17 +257,65 @@ export const broamStore = {
 
   getPresses(host) {
     if (host) this.syncSession(host);
-    return [...this.presses.values()].filter((press) => press.session === this.session);
+    return [...this.presses.values()].filter((press) => press.sessionId === this.sessionId);
   },
 
   getPress(scopeKey, host) {
     if (host) this.syncSession(host);
     const press = this.presses.get(scopeKey) ?? null;
-    return press && press.session === this.session ? press : null;
+    return press && press.sessionId === this.sessionId ? press : null;
   },
 
   hasOpenPress(scopeKey, host) {
     return Boolean(this.getPress(scopeKey, host));
+  },
+
+  getUndos(host) {
+    if (host) this.syncSession(host);
+    const now = Date.now();
+    let pruned = false;
+    const kept = [];
+    for (const entry of this.undos) {
+      if (entry.sessionId !== this.sessionId || entry.undoUntilMs <= now) {
+        entry.cancelTimer?.();
+        pruned = true;
+      } else {
+        kept.push(entry);
+      }
+    }
+    if (pruned) this.undos = kept;
+    return [...this.undos];
+  },
+
+  addUndo({ changeId, text, undoUntil }) {
+    const undoUntilMs = undoUntil ? Date.parse(undoUntil) : NaN;
+    if (!changeId || !Number.isFinite(undoUntilMs) || undoUntilMs <= Date.now()) return false;
+    this.removeUndo(changeId, { silent: true });
+    const sessionAtAdd = this.sessionId;
+    const entry = {
+      changeId,
+      text,
+      undoUntil,
+      undoUntilMs,
+      sessionId: sessionAtAdd,
+      cancelTimer: null,
+    };
+    entry.cancelTimer = scheduleUntilDeadline(undoUntilMs, () => {
+      if (this.sessionId !== sessionAtAdd) return;
+      this.removeUndo(changeId);
+    });
+    this.undos = [entry, ...this.undos];
+    this.notify("undo");
+    return true;
+  },
+
+  removeUndo(changeId, { silent = false } = {}) {
+    const idx = this.undos.findIndex((entry) => entry.changeId === changeId);
+    if (idx === -1) return false;
+    const [removed] = this.undos.splice(idx, 1);
+    removed.cancelTimer?.();
+    if (!silent) this.notify("undo");
+    return true;
   },
 
   async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null }) {
@@ -197,7 +331,7 @@ export const broamStore = {
       payload: structuredClone(payload),
       label,
       summary: summary ?? label,
-      session: this.session,
+      sessionId: this.sessionId,
       stage: "saving",
       error: null,
       isUndo,
@@ -224,14 +358,14 @@ export const broamStore = {
       changeId: press.id,
       signal,
       onStage: (stage) => {
-        if (this.presses.get(press.scopeKey) === press && press.session === this.session) {
+        if (this.presses.get(press.scopeKey) === press && press.sessionId === this.sessionId) {
           press.stage = stage;
           this.notify("press");
         }
       },
     });
 
-    if (press.session !== this.session) {
+    if (press.sessionId !== this.sessionId) {
       return { ok: false, kind: "session_changed", press };
     }
 

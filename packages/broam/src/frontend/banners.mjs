@@ -15,6 +15,7 @@ export function renderBanners(ctx) {
   const out = [];
   const overview = state.overview;
   const presses = getPresses();
+  const anyPressBusy = presses.some((p) => p.stage === "saving" || p.stage === "checking");
   const checkingPresses = presses.filter((p) => p.stage === "checking");
   const openPresses = presses.filter((p) => p.stage === "open");
 
@@ -70,6 +71,7 @@ export function renderBanners(ctx) {
               kind: "b-primary",
               focusId: `retry-press-${firstOpen.scopeKey}`,
               text: "Try again",
+              disabled: anyPressBusy,
               onclick: () => void retryPress(firstOpen.scopeKey),
             })
           : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
@@ -101,6 +103,7 @@ export function renderBanners(ctx) {
           kind: "b-primary",
           focusId: `retry-press-${press.scopeKey}`,
           text: "Try again",
+          disabled: anyPressBusy,
           onclick: () => void retryPress(press.scopeKey),
         }),
       ),
@@ -146,7 +149,11 @@ export function renderBanners(ctx) {
           btn({
             text: "Show",
             onclick: () => {
-              const targetEl = root.querySelector(`#env-${CSS.escape(ws.id)}`) ?? root.querySelector("#environments");
+              const targetId = `env-${ws.id}`;
+              const targetEl =
+                root.getElementById?.(targetId) ??
+                [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
+                root.querySelector("#environments");
               targetEl?.scrollIntoView?.({ block: "center" });
               focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`, `ws-hold-${ws.id}`);
             },
@@ -210,39 +217,113 @@ export function renderLoadingSkeleton(h) {
   ];
 }
 
-export function renderToast(ctx) {
-  const { doc, h, state, isUnreachable, isUndoStillValid, getPress, runUndo, dismissToast } = ctx;
-  const toast = state.toast;
-  if (!toast) return null;
+export function renderToasts(ctx) {
+  const { doc, h, state, canSendChange, getPress, getUndos, runUndo, dismissNotice, toggleUndoMore } = ctx;
+  const undos = getUndos();
+  const notice = state.notice;
+  if (undos.length === 0 && !notice) return null;
   const btn = (opts) => createButton(doc, h, opts);
-  const undoPress = toast.undoChangeId ? getPress(`undo:${toast.undoChangeId}`) : null;
-  const undoBusy = undoPress?.stage === "saving" || undoPress?.stage === "checking";
-  const canUndo = !toast.isError && isUndoStillValid(toast) && !undoPress;
+  const items = [];
+
+  if (notice) {
+    items.push(
+      h(
+        "div",
+        { class: `b-toast${notice.isError ? " b-toast-error" : ""}`, role: notice.isError ? "alert" : "status" },
+        createIcon(doc, notice.isError ? "circle-alert" : "circle-check"),
+        h("span", null, notice.text),
+        notice.isError
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "b-btn b-ghost b-square",
+                "aria-label": "Dismiss",
+                onclick: dismissNotice,
+              },
+              createIcon(doc, "x"),
+            )
+          : null,
+      ),
+    );
+  }
+
+  if (undos.length > 0) {
+    const newest = undos[0];
+    const older = undos.slice(1);
+    const newestPress = getPress(`undo:${newest.changeId}`);
+    const newestBusy = newestPress?.stage === "saving" || newestPress?.stage === "checking";
+    items.push(
+      h(
+        "div",
+        { class: "b-toast", role: "status" },
+        createIcon(doc, "circle-check"),
+        h("span", null, newest.text),
+        btn({
+          kind: "b-ghost",
+          iconName: newestBusy ? "loader-circle" : "undo-2",
+          text: newestBusy ? "Undoing…" : "Undo",
+          focusId: "toast-undo",
+          ariaLabel: `Undo ${newest.text}`,
+          disabled: newestBusy || Boolean(newestPress) || !canSendChange(),
+          onclick: () => void runUndo(newest.changeId),
+        }),
+        older.length > 0
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "b-btn b-ghost",
+                "data-focus": "toast-undo-more",
+                "aria-expanded": String(Boolean(state.undoExpanded)),
+                "aria-controls": "b-undo-more",
+                onclick: () => toggleUndoMore(),
+              },
+              state.undoExpanded ? "Hide" : `+${older.length} more`,
+            )
+          : null,
+      ),
+    );
+
+    if (older.length > 0 && state.undoExpanded) {
+      items.push(
+        h(
+          "ul",
+          { id: "b-undo-more", class: "b-toast-list", "aria-label": "Earlier changes that can be undone" },
+          older.map((entry) => {
+            const entryPress = getPress(`undo:${entry.changeId}`);
+            const entryBusy = entryPress?.stage === "saving" || entryPress?.stage === "checking";
+            return h(
+              "li",
+              null,
+              h("span", null, entry.text),
+              btn({
+                kind: "b-ghost",
+                iconName: entryBusy ? "loader-circle" : "undo-2",
+                text: entryBusy ? "Undoing…" : "Undo",
+                focusId: `toast-undo-${entry.changeId}`,
+                ariaLabel: `Undo ${entry.text}`,
+                disabled: entryBusy || Boolean(entryPress) || !canSendChange(),
+                onclick: () => void runUndo(entry.changeId),
+              }),
+            );
+          }),
+        ),
+      );
+    }
+  }
+
   return h(
     "div",
-    { class: `b-toast${toast.isError ? " b-toast-err" : ""}`, role: toast.isError ? "alert" : "status" },
-    h("span", null, toast.text),
-    canUndo || undoBusy
-      ? btn({
-          kind: "b-ghost",
-          iconName: undoBusy ? "loader-circle" : "undo-2",
-          text: undoBusy ? "Undoing…" : "Undo",
-          focusId: "toast-undo",
-          disabled: undoBusy || isUnreachable(),
-          onclick: () => void runUndo(),
-        })
-      : null,
-    toast.isError
-      ? h(
-          "button",
-          {
-            type: "button",
-            class: "b-btn b-ghost b-square",
-            "aria-label": "Dismiss",
-            onclick: dismissToast,
-          },
-          createIcon(doc, "x"),
-        )
-      : null,
+    {
+      class: "b-toasts",
+      onkeydown: (e) => {
+        if (e.key === "Escape" && state.undoExpanded) {
+          e.preventDefault();
+          toggleUndoMore(false);
+        }
+      },
+    },
+    items,
   );
 }

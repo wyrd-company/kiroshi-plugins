@@ -46,7 +46,7 @@ export function renderHeldNow(ctx) {
 }
 
 export function renderReady(ctx) {
-  const { doc, h, state, features, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
+  const { doc, h, state, features, canSendChange, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   if (isFeatureHidden("ready-work", features)) return null;
   const btn = (opts) => createButton(doc, h, opts);
   const ready = state.overview.ready ?? [];
@@ -121,11 +121,13 @@ export function renderReady(ctx) {
               onkeydown: (e) => {
                 if (e.key === "Escape") {
                   state.readyForm = null;
+                  setPendingFocus("add-ready-btn");
                   render();
                 }
               },
               onsubmit: (e) => {
                 e.preventDefault();
+                if (!canSendChange()) return;
                 const chosen = candidates.find((c) => c.key === readyForm.choiceKey);
                 if (!chosen) return;
                 state.readyForm = null;
@@ -151,12 +153,13 @@ export function renderReady(ctx) {
               },
               candidates.map((c) => h("option", { value: c.key }, c.label)),
             ),
-            h("button", { type: "submit", class: "b-btn b-primary", disabled: !readyForm.choiceKey }, "Add"),
+            h("button", { type: "submit", class: "b-btn b-primary", disabled: !canSendChange() || !readyForm.choiceKey }, "Add"),
             btn({
               kind: "b-ghost",
               text: "Cancel",
               onclick: () => {
                 state.readyForm = null;
+                setPendingFocus("add-ready-btn");
                 render();
               },
             }),

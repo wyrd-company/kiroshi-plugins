@@ -72,7 +72,7 @@ export function renderWeekBar(ctx, pool, division) {
 }
 
 export function renderPromotion(ctx, pool) {
-  const { doc, h, state, features, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
+  const { doc, h, state, features, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   if (isFeatureHidden("promotions", features)) return null;
   const btn = (opts) => createButton(doc, h, opts);
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
@@ -104,7 +104,7 @@ export function renderPromotion(ctx, pool) {
 
   const savePromo = async (event) => {
     event.preventDefault();
-    if (hasOpenPress(promoScope)) return;
+    if (!canSendChange() || hasOpenPress(promoScope)) return;
     const factor = Number(promo.factor);
     const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
     if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
@@ -120,7 +120,7 @@ export function renderPromotion(ctx, pool) {
       payload: { pool: pool.id, promotion: { factor, until: untilIso } },
       label,
       summary: label,
-      onOk: () => setPendingFocus(`promo-btn-${pool.id}`),
+      okFocus: () => [`promo-btn-${pool.id}`],
       onRefused: (refused) => {
         if (state.promoForm === promo) promo.error = refused.message;
       },
@@ -180,7 +180,7 @@ export function renderPromotion(ctx, pool) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promoPress) },
+        { type: "submit", class: "b-btn b-primary", disabled: !canSendChange() || Boolean(promoPress) },
         promoBusy ? createIcon(doc, "loader-circle", "spin") : null,
         promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
       ),
@@ -198,8 +198,9 @@ export function renderPromotion(ctx, pool) {
         ? btn({
             kind: "b-ghost b-danger",
             text: "Remove",
-            disabled: Boolean(promoPress),
+            disabled: !canSendChange() || Boolean(promoPress),
             onclick: () => {
+              if (!canSendChange()) return;
               state.promoForm = null;
               void runAction({
                 key: `promo-rm-${pool.id}`,

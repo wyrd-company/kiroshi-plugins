@@ -45,15 +45,20 @@ const HOST_HTML = `<!doctype html>
 <body>
   <main>
     <h1>Budget</h1>
+    <input id="outside-host-input" type="text" aria-label="Outside plugin input" />
     <div id="mount" style="display: contents"></div>
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
-    const ac = new AbortController();
     const openedThreads = [];
-    const settings = Object.freeze({});
+    let currentSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+    const settingsListeners = new Set();
     const host = {
-      getSettings: () => settings,
+      getSettings: () => currentSettings,
+      onSettingsChange: (fn) => {
+        settingsListeners.add(fn);
+        return () => settingsListeners.delete(fn);
+      },
       openThread: (ref) => openedThreads.push(ref),
       openSettings: () => {},
       openPage: () => {},
@@ -89,6 +94,12 @@ const HOST_HTML = `<!doctype html>
         ac,
         openedThreads,
         getRoot: () => el.shadowRoot,
+        setSettings: (next, notify = false) => {
+          currentSettings = next;
+          if (notify) {
+            for (const fn of [...settingsListeners]) fn(next);
+          }
+        },
         remount: () => {
           ac.abort();
           instance.dispose();
@@ -463,4 +474,172 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
   const unreachText = await page.evaluate('window.__broamTest.getRoot().textContent');
   assert.match(unreachText, /Budgets may not be applied\./u);
   assert.doesNotMatch(unreachText, /15 seconds/u);
+});
+
+test("Chromium browser test: round 2 rules (settings refresh, unreachable guard + preview isolation, non-stealing async focus, independent Undo stack)", async (t) => {
+  const overview = makeOverview();
+  const recorded = [];
+  let overviewDown = false;
+  let holdFails = 0;
+  let releaseDelayedSave = null;
+  let holdChangeId = null;
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (overviewDown) return { error: { code: "unavailable", message: "Unreachable." } };
+      return { result: { result: overview } };
+    }
+    if (action === "shares.preview") {
+      return {
+        result: {
+          result: {
+            division: overview.division,
+            budget: null,
+            changes: payload.changes.map((c) => ({ target: c.target, pool: c.pool, from: 15, to: c.share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 17 } })),
+            notes: [],
+            opens: [],
+            closes: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      if (releaseDelayedSave === "hold") {
+        await new Promise((resolve) => {
+          releaseDelayedSave = resolve;
+        });
+      }
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    if (action === "workspace.hold") {
+      if (holdFails > 0) {
+        holdFails -= 1;
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      holdChangeId = payload["change-id"];
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    if (action === "workspace.remove") {
+      return { result: { refused: { code: "still-running", message: "Workspace has active threads." } } };
+    }
+    if (action === "lending.save") {
+      return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+    }
+    if (action === "change.undo") {
+      return { result: { result: { undone: payload.undo } } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+
+  const ws1 = overview.workspaces[0].id;
+  const ws2 = overview.workspaces[1].id;
+
+  // 1. Rule 1 in real Chromium: settings snapshot replacement keeps open press and same change-id.
+  holdFails = 2;
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-hold-${ws1}"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]') !== null`);
+  const holdCalls1 = recorded.filter((r) => r.action === "workspace.hold");
+  assert.equal(holdCalls1.length, 2);
+  const firstHoldId = holdCalls1[0].payload["change-id"];
+
+  await page.evaluate(`(() => {
+    window.__broamTest.setSettings(Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }), false);
+    document.dispatchEvent(new Event("visibilitychange"));
+  })()`);
+  await new Promise((r) => setTimeout(r, 120));
+  const retryStillThere = await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]') !== null`);
+  assert.equal(retryStillThere, true, "open press retry must survive settings snapshot replacement in Chromium");
+
+  holdFails = 0;
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="retry-press-ws-hold-${ws1}"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  const holdCalls2 = recorded.filter((r) => r.action === "workspace.hold");
+  assert.equal(holdCalls2.length, 3);
+  assert.equal(holdCalls2[2].payload["change-id"], firstHoldId);
+  assert.equal(holdChangeId, firstHoldId);
+
+  // 2. Rule 4 in real Chromium: refusal of another action keeps workspace hold Undo, and a second Undo stacks with +1 more.
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="ws-rm-${ws2}"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Workspace has active threads.")');
+  const firstUndoSurvived = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  assert.equal(firstUndoSurvived, true, "first Undo survives refusal of a second action");
+
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"lends-billing\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="lends-billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo-more\\"]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-${holdChangeId}"]') !== null`);
+  const stackOverflow = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth");
+  assert.equal(stackOverflow, false, "expanded Undo stack causes no horizontal overflow");
+
+  // 3. Rule 3 in real Chromium: delayed save reply never steals focus from outside input!
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") !== null');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.value = "18";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+  releaseDelayedSave = "hold";
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.focus();
+    inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === true');
+  await page.evaluate(`document.getElementById("outside-host-input").focus()`);
+  assert.equal(await page.evaluate("document.activeElement?.id"), "outside-host-input");
+  assert.equal(typeof releaseDelayedSave, "function");
+  releaseDelayedSave();
+  releaseDelayedSave = null;
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") === null');
+  assert.equal(await page.evaluate("document.activeElement?.id"), "outside-host-input", "delayed save reply must not steal focus from outside the plugin in Chromium");
+
+  // 4. Rule 2 in real Chromium: Enter on open share input while unreachable does not save, and preview does not clear unreachable.
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:billing-input\\"]") !== null');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.value = "17";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]")?.disabled === false');
+
+  overviewDown = true;
+  await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Broam can’t be reached.")');
+  const savesBefore = recorded.filter((r) => r.action === "shares.save").length;
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.focus();
+    inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(recorded.filter((r) => r.action === "shares.save").length, savesBefore, "Enter must not save while unreachable in Chromium");
+
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:billing-input"]');
+    inp.value = "16";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 200));
+  const stillUnreachable = await page.evaluate('window.__broamTest.getRoot().textContent.includes("Broam can’t be reached.")');
+  assert.equal(stillUnreachable, true, "preview finishing while unreachable must not clear unreachable banner in Chromium");
 });

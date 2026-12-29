@@ -194,3 +194,37 @@ test("fields fail cleanly when connection is denied (no address configured)", as
   assert.equal(failures.length, 1);
   assert.match(failures[0], /No address is configured/u);
 });
+
+test("thread-field observer subscribes to onSettingsChange and clears session state on null settings", async () => {
+  const { broamStore } = await import("../src/frontend/api.mjs");
+  const { createThreadFieldContributions } = await import("../src/frontend/fields.mjs");
+  const listeners = new Set();
+  const snap = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+  const ac = new AbortController();
+  const budgetField = createThreadFieldContributions().find((c) => c.id === "thread-budget");
+  const callOperation = createBackendCallOperation(async () => ({
+    result: { result: { threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": [] } },
+  }));
+
+  budgetField.observe({
+    threads: [],
+    signal: ac.signal,
+    callOperation,
+    getSettings: () => snap,
+    onSettingsChange: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    sink: { setChoices: () => {}, set: () => {}, fail: () => {} },
+  });
+  await settle();
+  assert.equal(listeners.size, 1, "thread-field observer must subscribe to onSettingsChange");
+
+  // Non-null refresh keeps session alive; null clears it cleanly.
+  const idBefore = broamStore.sessionId;
+  for (const fn of [...listeners]) fn(Object.freeze({ effective: {}, revisions: { baseRevision: 2, personalRevision: 1 } }));
+  assert.equal(broamStore.sessionId, idBefore);
+  for (const fn of [...listeners]) fn(null);
+  assert.notEqual(broamStore.sessionId, idBefore);
+  ac.abort();
+});

@@ -5,7 +5,7 @@ import { createButton, createIcon, createProviderMark } from "./dom.mjs";
 import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
-export function createLimitsController({ host, signal, state, hasOpenPress, startPress, setPendingFocus, render }) {
+export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -132,7 +132,7 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
   }
 
   function canSaveCap(cap = state.capEdit) {
-    if (!cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
+    if (!canSendChange() || !cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
     const built = buildCapChanges(cap);
     if (!built.ok || hasOpenPress(`cap:${built.workType}`)) return false;
     return cap.previewedKey === payloadSignature({ changes: built.changes });
@@ -308,10 +308,10 @@ export function renderLimits(ctx, division) {
         "div",
         { class: "b-acts" },
         primary,
-        capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: previewCapClear }) : null,
+        capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear }) : null,
         btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
         existingCap && !capEdit.poolId && !capEdit.clear
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: previewCapClear })
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear })
           : null,
       ),
     );

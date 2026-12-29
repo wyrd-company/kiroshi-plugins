@@ -340,13 +340,9 @@ test("unreachable state keeps last figures with age and disables changes; denied
   assert.match(view.text(), /Storefront/u);
 
   down = true;
-  // Trigger a refresh via a share click -> actually trigger retry or wait; easiest is update() after failure, or call a save that fails.
-  view.root.querySelector('[data-focus="row-share-budget:billing"]').click();
-  await settle();
-  const input = view.root.querySelector('[data-focus="row-share-budget:billing-input"]');
-  input.value = "20";
-  input.dispatchEvent(new view.win.Event("input", { bubbles: true }));
-  await settle(180);
+  // Trigger an overview refresh via visibilitychange: only overview changes enforcement state.
+  view.win.document.dispatchEvent(new view.win.Event("visibilitychange"));
+  await settle(60);
 
   assert.match(view.text(), /Broam can’t be reached\./u);
   assert.match(view.text(), /Budgets may not be applied\./u);

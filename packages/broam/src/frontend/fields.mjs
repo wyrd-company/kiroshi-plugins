@@ -142,14 +142,17 @@ const fieldCoordinator = {
       threads: context.threads,
       callOperation: context.callOperation,
       getSettings: context.getSettings,
+      onSettingsChange: context.onSettingsChange,
       signal: context.signal,
       lastChoices: null,
     };
     this.observers.set(fieldId, obs);
+    const unsubSettings = broamStore.subscribeHost(obs, context.signal);
     const unsubStore = broamStore.subscribe(context.signal, (reason) => {
       if (reason === "change") this.scheduleRefresh();
     });
     const cleanup = () => {
+      unsubSettings();
       unsubStore();
       if (this.observers.get(fieldId) === obs) this.observers.delete(fieldId);
       if (this.observers.size === 0) {

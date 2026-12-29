@@ -6,7 +6,7 @@ import { renderCovers } from "./covers.mjs";
 import { createButton, createIcon } from "./dom.mjs";
 import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
 
-export function createFormsController({ host, signal, state, clearDraft, hasOpenPress, startPress, setPendingFocus, render }) {
+export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, setPendingFocus, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
 
@@ -138,7 +138,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
   }
 
   function canSubmitAddForm(form = state.addForm) {
-    if (!form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
+    if (!canSendChange() || !form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     if (!form.name.trim()) return false;
     if (!isEpic && form.covers.length === 0) return false;
@@ -149,7 +149,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
 
   async function submitAddForm() {
     const form = state.addForm;
-    if (!form || hasOpenPress("budget.add")) return;
+    if (!canSendChange() || !form || hasOpenPress("budget.add")) return;
     form.tried = true;
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
@@ -183,7 +183,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       payload: { budget: built.budget },
       label: `Add ${addedName}`,
       summary: `${addedName} added, ${pct(addedShare)}`,
-      onOk: (result) => setPendingFocus(`twist-${result.budget}`),
+      okFocus: (result) => [`twist-${result.budget}`],
       onRefused: (refused) => {
         if (state.addForm === form) {
           form.refusal = refused;
@@ -214,7 +214,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
     const form = state.editForm;
     const budget = state.overview?.division?.budgets.find((b) => b.id === form?.budgetId);
     const scopeKey = budget ? `budget.edit:${budget.id}` : null;
-    if (!form || !budget || !scopeKey || hasOpenPress(scopeKey)) return;
+    if (!canSendChange() || !form || !budget || !scopeKey || hasOpenPress(scopeKey)) return;
     form.tried = true;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) {
@@ -236,7 +236,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       payload: { budget: budget.id, name: savedName, covers: form.covers },
       label: `Save ${savedName}`,
       summary: `${savedName} saved`,
-      onOk: () => setPendingFocus(`edit-btn-${budget.id}`),
+      okFocus: () => [`edit-btn-${budget.id}`],
       onRefused: (refused) => {
         if (state.editForm === form) form.error = refused.message;
       },
@@ -392,7 +392,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
       "div",
       { class: "b-acts" },
       primaryBtn,
-      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(sharePress), onclick: resetOne }) : null,
+      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(sharePress), onclick: resetOne }) : null,
       btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: shareBusy, onclick: clearDraft }),
     ),
   );
@@ -803,7 +803,7 @@ export function renderAddBudget(ctx) {
 }
 
 export function renderEditBudget(ctx, budget) {
-  const { doc, h, state, getPress, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+  const { doc, h, state, canSendChange, getPress, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
@@ -881,7 +881,7 @@ export function renderEditBudget(ctx, budget) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editPress) },
+        { type: "submit", class: "b-btn b-primary", disabled: !canSendChange() || Boolean(editPress) },
         editBusy ? createIcon(doc, "loader-circle", "spin") : null,
         editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
       ),
@@ -901,6 +901,7 @@ export function renderEditBudget(ctx, budget) {
         text: "Remove budget",
         disabled: Boolean(editPress) || mutationsDisabled(),
         onclick: () => {
+          if (!canSendChange()) return;
           state.openedBudgetId = null;
           state.editForm = null;
           void runAction({

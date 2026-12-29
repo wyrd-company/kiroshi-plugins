@@ -2,7 +2,7 @@
 // Holds top-level overview, share-draft, action, and undo state, and composes the focused section modules:
 // banners.mjs, week.mjs, forms.mjs, budgets.mjs, limits.mjs, lists.mjs, and environments.mjs.
 import { broamStore, callBroam } from "./api.mjs";
-import { renderBanners, renderLoadingSkeleton, renderToast } from "./banners.mjs";
+import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mjs";
 import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
@@ -16,8 +16,7 @@ import { renderFirstRun, renderOtherWindows, renderPoolHead } from "./week.mjs";
 
 const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
-const TOAST_MS = 8_000;
-const MAX_TIMEOUT_MS = 2_147_483_647;
+const NOTICE_MS = 8_000;
 
 export function mountBudgetPage({ element, host, signal, features = null }) {
   const doc = element.ownerDocument;
@@ -27,7 +26,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   const shell = h("div", { class: "broam" });
   root.append(shell);
 
-  broamStore.syncSession(host);
+  const unsubSettings = broamStore.subscribeHost(host, signal);
 
   const measureWidth = () =>
     shell.getBoundingClientRect?.().width ||
@@ -50,20 +49,23 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     capEdit: null,
     promoForm: null,
     readyForm: null,
-    toast: null,
+    notice: null,
+    undoExpanded: false,
     copiedKey: null,
   };
 
   let overviewController = null;
   let previewController = null;
   let previewTimer = null;
-  let toastTimer = null;
+  let noticeTimer = null;
   let copyTimer = null;
   let refreshInterval = null;
   let pendingFocusKeys = [];
+  let pendingAllowFocusEntry = false;
   let cancelActiveDragFn = null;
   let lastShareReturnFocus = null;
   let lastActionReturnFocus = null;
+  const activePressFocus = new Map();
 
   const registerActiveDrag = (cancelFn) => {
     if (cancelFn && cancelActiveDragFn && cancelActiveDragFn !== cancelFn) {
@@ -85,71 +87,39 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   const getPresses = () => broamStore.getPresses(host);
   const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
   const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
+  const getUndos = () => broamStore.getUndos(host);
   const getEnforcementMode = () => enforcementMode(state);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const isPageVisible = () => doc.visibilityState !== "hidden";
-  const mutationsDisabled = () =>
-    state.loading ||
-    Boolean(state.transport) ||
-    getPresses().some((p) => p.stage === "saving" || p.stage === "checking");
+
+  /** Single mutation guard: decides whether a new change may be sent now from what the last overview established. */
+  const canSendChange = () =>
+    !state.loading &&
+    Boolean(state.overview) &&
+    !state.transport &&
+    !getPresses().some((p) => p.stage === "saving" || p.stage === "checking");
+  const mutationsDisabled = () => !canSendChange();
 
   const clearTimer = (id) => {
     if (id !== null) clearTimeout(id);
     return null;
   };
 
-  function scheduleUntil(deadlineMs, fn) {
-    const remaining = deadlineMs - Date.now();
-    if (remaining <= 0) {
-      fn();
-      return null;
-    }
-    if (remaining > MAX_TIMEOUT_MS) {
-      return setTimeout(() => {
-        toastTimer = scheduleUntil(deadlineMs, fn);
-      }, MAX_TIMEOUT_MS);
-    }
-    return setTimeout(fn, remaining);
+  function clearNotice() {
+    noticeTimer = clearTimer(noticeTimer);
+    state.notice = null;
   }
 
-  function clearToast() {
-    toastTimer = clearTimer(toastTimer);
-    state.toast = null;
-  }
-
-  function isUndoStillValid(toast) {
-    if (!toast?.undoChangeId || !toast.undoUntil) return false;
-    const until = Date.parse(toast.undoUntil);
-    return Number.isFinite(until) && until > Date.now();
-  }
-
-  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
-    toastTimer = clearTimer(toastTimer);
-    const untilMs = undoUntil ? Date.parse(undoUntil) : NaN;
-    const validUndo = !isError && Boolean(undoChangeId) && Number.isFinite(untilMs) && untilMs > Date.now();
-    state.toast = {
-      text,
-      undoChangeId: validUndo ? undoChangeId : null,
-      undoUntil: validUndo ? undoUntil : null,
-      isError,
-    };
+  function showNotice({ text, isError = false, renderNow = true }) {
+    noticeTimer = clearTimer(noticeTimer);
+    state.notice = { text, isError };
     if (!isError) {
-      if (validUndo) {
-        toastTimer = scheduleUntil(untilMs, () => {
-          const activeUndo = state.toast?.undoChangeId ? getPress(`undo:${state.toast.undoChangeId}`) : null;
-          if (!activeUndo) {
-            state.toast = null;
-            render();
-          }
-        });
-      } else {
-        toastTimer = setTimeout(() => {
-          state.toast = null;
-          render();
-        }, TOAST_MS);
-      }
+      noticeTimer = setTimeout(() => {
+        state.notice = null;
+        render();
+      }, NOTICE_MS);
     }
-    render();
+    if (renderNow) render();
   }
 
   function copyCommand(text, copyId) {
@@ -163,7 +133,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     render();
   }
 
-  async function loadOverview({ silent = false } = {}) {
+  async function loadOverview({ silent = false, renderAfter = true } = {}) {
     broamStore.syncSession(host);
     overviewController?.abort();
     const controller = new AbortController();
@@ -192,7 +162,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
     }
-    render();
+    if (renderAfter) render();
   }
 
   function ensureDraft(poolId) {
@@ -286,7 +256,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         draft.previewedKey = sig;
         draft.previewError = null;
         draft.refusal = null;
-        state.transport = null;
       } else if (answer.kind === "refused") {
         draft.effect = null;
         draft.previewedKey = null;
@@ -295,9 +264,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         draft.effect = null;
         draft.previewedKey = null;
         draft.previewError = answer.message;
-        if (answer.kind === "unreachable") {
-          state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-        }
       }
       render();
     };
@@ -311,7 +277,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function canSaveDraft(draft = state.draft) {
-    if (!draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
+    if (!canSendChange() || !draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
     const { changes, parseErrors } = buildShareChanges(draft);
     if (changes.length === 0 || parseErrors.size > 0) return false;
     return draft.previewedKey === payloadSignature({ changes });
@@ -378,63 +344,98 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     }
   }
 
-  async function settlePressOutcome(answer, { onOk, onRefused, onLocalError } = {}) {
-    if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") return answer;
+  function isFocusStillAtPress(scopeKey) {
+    const origin = activePressFocus.get(scopeKey);
+    activePressFocus.delete(scopeKey);
+    if (!origin?.key) return false;
+    const current = captureFocus(root);
+    return Boolean(current?.key && current.key === origin.key);
+  }
+
+  async function settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError } = {}) {
+    if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") {
+      if (answer.press?.scopeKey) activePressFocus.delete(answer.press.scopeKey);
+      return answer;
+    }
     const press = answer.press;
 
     if (answer.ok) {
-      state.transport = null;
+      await loadOverview({ silent: true, renderAfter: false });
+      if (signal?.aborted) {
+        activePressFocus.delete(press.scopeKey);
+        return answer;
+      }
+      const focusStillHere = isFocusStillAtPress(press.scopeKey);
       applyPressCleanup(press);
       onOk?.(answer.result, press);
       const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
-      await loadOverview({ silent: true });
       broamStore.notify("change");
-      const undoUntil = press.isUndo ? null : (answer.result?.["undo-until"] ?? null);
-      const hasUndo = Boolean(!press.isUndo && undoUntil && Number.isFinite(Date.parse(undoUntil)) && Date.parse(undoUntil) > Date.now());
-      if (hasUndo) {
-        setPendingFocus("toast-undo", ...pendingFocusKeys, lastActionReturnFocus, "add-budget-btn");
-      } else if (pendingFocusKeys.length === 0) {
-        setPendingFocus(lastActionReturnFocus, "add-budget-btn");
+
+      let addedUndo = false;
+      if (press.isUndo && press.undoTargetId) {
+        broamStore.removeUndo(press.undoTargetId, { silent: true });
+        if (getUndos().length <= 1) state.undoExpanded = false;
+        showNotice({ text: toastText, isError: false, renderNow: false });
+      } else {
+        const undoUntil = answer.result?.["undo-until"] ?? null;
+        addedUndo = broamStore.addUndo({ changeId: answer.changeId, text: toastText, undoUntil });
+        if (!addedUndo) showNotice({ text: toastText, isError: false, renderNow: false });
       }
-      showToast({
-        text: toastText,
-        undoChangeId: press.isUndo ? null : answer.changeId,
-        undoUntil,
-      });
+
+      if (focusStillHere) {
+        const extraTargets = okFocus ? okFocus(answer.result, press) : [];
+        if (addedUndo) {
+          setAsyncFocus("toast-undo", ...extraTargets, lastActionReturnFocus, "add-budget-btn");
+        } else {
+          setAsyncFocus(...extraTargets, lastActionReturnFocus, "add-budget-btn");
+        }
+      }
+      render();
       return answer;
     }
 
     if (answer.kind === "refused") {
-      await loadOverview({ silent: true });
+      await loadOverview({ silent: true, renderAfter: false });
+      if (signal?.aborted) {
+        activePressFocus.delete(press.scopeKey);
+        return answer;
+      }
+      const focusStillHere = isFocusStillAtPress(press.scopeKey);
       if (onRefused) {
         onRefused(answer.refused, press);
+        if (focusStillHere && refusedFocus) {
+          setAsyncFocus(...refusedFocus(answer.refused, press));
+        }
         render();
       } else {
-        showToast({ text: answer.refused.message, isError: true });
+        showNotice({ text: answer.refused.message, isError: true });
       }
       return answer;
     }
 
     if (answer.kind === "payload_too_large") {
+      activePressFocus.delete(press.scopeKey);
       if (onLocalError) {
         onLocalError(answer.message, press);
         render();
       } else {
-        showToast({ text: answer.message, isError: true });
+        showNotice({ text: answer.message, isError: true });
       }
       return answer;
     }
 
-    if (answer.kind === "unreachable") {
-      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    activePressFocus.delete(press.scopeKey);
+    if (answer.kind === "unauthenticated") {
+      state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
     }
     render();
     return answer;
   }
 
-  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, onRefused, onLocalError }) {
-    if (hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
-    clearToast();
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, onRefused, refusedFocus, onLocalError }) {
+    if (!canSendChange() || hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
+    const origin = captureFocus(root);
+    activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
     const answer = await broamStore.startPress({
       host,
       scopeKey,
@@ -447,11 +448,15 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       isUndo,
       undoTargetId,
     });
-    return settlePressOutcome(answer, { onOk, onRefused, onLocalError });
+    return settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError });
   }
 
   async function retryPress(scopeKey) {
-    clearToast();
+    // Retrying an already-open press record is the one exception to the reachability guard,
+    // because retrying the immutable record is how its outcome is discovered.
+    if (getPresses().some((p) => p.stage === "saving" || p.stage === "checking")) return { ok: false, kind: "blocked" };
+    const origin = captureFocus(root);
+    activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
     const answer = await broamStore.retryPress(scopeKey, host, { signal });
     return settlePressOutcome(answer, {
       onRefused: (refused, press) => {
@@ -459,7 +464,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
         else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
         else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
-        else showToast({ text: refused.message, isError: true });
+        else showNotice({ text: refused.message, isError: true, renderNow: false });
       },
     });
   }
@@ -484,16 +489,16 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       summary: label,
       onOk: () => {
         lastShareReturnFocus = null;
-        setPendingFocus("toast-undo", returnKey, "add-budget-btn");
       },
+      okFocus: () => [returnKey, "add-budget-btn"],
       onRefused: (refused) => {
         if (state.draft === draft) {
           draft.refusal = refused;
           draft.effect = null;
           draft.previewedKey = null;
-          setPendingFocus(refused.limit ? "use-limit-btn" : returnKey, "cancel-shares-btn");
         }
       },
+      refusedFocus: (refused) => [refused.limit ? "use-limit-btn" : returnKey, "cancel-shares-btn"],
       onLocalError: (message) => {
         if (state.draft === draft) draft.saveError = message;
       },
@@ -512,29 +517,35 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  async function runUndo() {
-    const toast = state.toast;
-    if (!toast || !isUndoStillValid(toast)) return;
-    const targetId = toast.undoChangeId;
-    const scopeKey = `undo:${targetId}`;
+  async function runUndo(changeId) {
+    if (!canSendChange()) return;
+    const target = getUndos().find((entry) => entry.changeId === changeId);
+    if (!target) return;
+    const scopeKey = `undo:${target.changeId}`;
     if (hasOpenPress(scopeKey)) return;
     await startPress({
       scopeKey,
       action: "change.undo",
-      payload: { undo: targetId },
-      label: `Undo ${toast.text}`,
+      payload: { undo: target.changeId },
+      label: `Undo ${target.text}`,
       summary: "Undone.",
       isUndo: true,
-      undoTargetId: targetId,
+      undoTargetId: target.changeId,
     });
   }
 
   const setPendingFocus = (...keys) => {
     pendingFocusKeys = keys.flat().filter(Boolean);
+    pendingAllowFocusEntry = pendingFocusKeys.length > 0;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, getPress, hasOpenPress, startPress, setPendingFocus, render });
-  const limits = createLimitsController({ host, signal, win, state, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const setAsyncFocus = (...keys) => {
+    pendingFocusKeys = keys.flat().filter(Boolean);
+    pendingAllowFocusEntry = false;
+  };
+
+  const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, setPendingFocus, render });
 
   const ctx = {
     doc,
@@ -550,16 +561,22 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     getPresses,
     getPress,
     hasOpenPress,
+    getUndos,
     getEnforcementMode,
     isUnreachable,
+    canSendChange,
     mutationsDisabled,
-    isUndoStillValid,
     setPendingFocus,
     render,
     loadOverview,
-    showToast,
-    dismissToast: () => {
-      clearToast();
+    dismissNotice: () => {
+      clearNotice();
+      render();
+    },
+    toggleUndoMore: (force) => {
+      const next = typeof force === "boolean" ? force : !state.undoExpanded;
+      state.undoExpanded = next;
+      if (!next) setPendingFocus("toast-undo-more", "toast-undo");
       render();
     },
     copyCommand,
@@ -583,9 +600,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       cancelActiveDrag();
       state.drag = null;
     }
+    if (state.undoExpanded && getUndos().length <= 1) {
+      state.undoExpanded = false;
+    }
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
+    const allowFocusEntry = pendingAllowFocusEntry;
     pendingFocusKeys = [];
+    pendingAllowFocusEntry = false;
 
     const overview = state.overview;
     const children = [...renderBanners(ctx)];
@@ -674,11 +696,18 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       }
     }
 
-    const toastNode = renderToast(ctx);
-    if (toastNode) children.push(toastNode);
+    const toastsNode = renderToasts(ctx);
+    if (toastsNode) children.push(toastsNode);
 
     shell.replaceChildren(...children.flat().filter(Boolean));
-    restoreFocus(root, savedFocus, explicitFocus);
+    const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+    if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
+      // If an in-flight press's originating control disabled/vanished during the saving render,
+      // track the resting control so completion knows whether the user stayed put or moved away.
+      for (const entry of activePressFocus.values()) {
+        if (entry?.key === savedFocus.key) entry.key = focusedKey;
+      }
+    }
   }
 
   let resizeObserver = null;
@@ -696,7 +725,20 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   const unsubStore = broamStore.subscribe(signal, (reason) => {
-    if (reason === "press" && !signal?.aborted) render();
+    if (signal?.aborted) return;
+    if (reason === "session") {
+      clearNotice();
+      activePressFocus.clear();
+      state.overview = null;
+      state.draft = null;
+      state.addForm = null;
+      state.editForm = null;
+      state.capEdit = null;
+      state.promoForm = null;
+      state.readyForm = null;
+      state.undoExpanded = false;
+    }
+    if (reason === "press" || reason === "undo" || reason === "session") render();
   });
 
   const onVisibilityChange = () => {
@@ -711,6 +753,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
 
   const dispose = () => {
     cancelActiveDrag();
+    unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     overviewController?.abort();
@@ -718,7 +761,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     forms.dispose();
     limits.dispose();
     previewTimer = clearTimer(previewTimer);
-    toastTimer = clearTimer(toastTimer);
+    noticeTimer = clearTimer(noticeTimer);
     copyTimer = clearTimer(copyTimer);
     if (refreshInterval !== null) {
       clearInterval(refreshInterval);

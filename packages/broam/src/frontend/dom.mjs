@@ -205,7 +205,7 @@ function replacementFocusKeys(key) {
     return pool === "all" ? [`cap-share-${wt}`, "add-limit-btn"] : [`cap-cell-${wt}-${pool}`, `cap-share-${wt}`, "add-limit-btn"];
   }
   if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
-  if (key === "toast-undo") return ["add-budget-btn"];
+  if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
   return [];
 }
 
@@ -245,27 +245,33 @@ function findFocusNode(root, key, byId = false) {
   return findById(root, key);
 }
 
+function nodeFocusKey(node) {
+  return node?.dataset?.focus ?? node?.id ?? null;
+}
+
 /**
  * Restores focus after a render using one rule:
- * 1. Explicit target keys from an action (e.g., Undo after save, button replaced by Cancel).
- * 2. Exact previously focused control (preserving text selection while typing/refreshing).
- * 3. What took that control's place (`replacements`).
- * 4. First usable control in the same row, then the same section, then the page.
- * Never steals focus if focus was outside the plugin and no explicit keys were requested.
+ * - Never steals focus from outside the plugin unless `allowFocusEntry` is explicitly set by a
+ *   synchronous user-driven UI transition (opening a form or inline input).
+ * - Otherwise follows: explicit target keys -> exact previously focused control (preserving text
+ *   selection) -> replacement control -> same row -> same section -> page fallback.
+ * Returns the focus key of the element that ended up focused (or null if focus was not moved).
  */
-export function restoreFocus(root, saved, explicitKeys = []) {
+export function restoreFocus(root, saved, explicitKeys = [], { allowFocusEntry = false } = {}) {
   const explicit = Array.isArray(explicitKeys) ? explicitKeys.filter(Boolean) : explicitKeys ? [explicitKeys] : [];
-  if (!saved && explicit.length === 0) return;
+  if (!saved && (!allowFocusEntry || explicit.length === 0)) return null;
 
   for (const key of explicit) {
     const target = findFocusNode(root, key, false);
     if (isUsableFocusable(target)) {
       target.focus();
-      return;
+      return nodeFocusKey(target);
     }
   }
 
-  if (saved?.key) {
+  if (!saved) return null;
+
+  if (saved.key) {
     const exact = findFocusNode(root, saved.key, saved.byId);
     if (isUsableFocusable(exact)) {
       exact.focus();
@@ -276,44 +282,52 @@ export function restoreFocus(root, saved, explicitKeys = []) {
           // Some input types do not support selection ranges.
         }
       }
-      return;
+      return nodeFocusKey(exact);
     }
     for (const key of saved.replacements ?? []) {
       const replacement = findFocusNode(root, key, false);
       if (isUsableFocusable(replacement)) {
         replacement.focus();
-        return;
+        return nodeFocusKey(replacement);
       }
     }
   }
 
-  if (saved?.rowId) {
+  if (saved.rowId) {
     const row = findById(root, saved.rowId);
     const rowControl = row?.querySelector(FOCUSABLE_SELECTOR);
     if (isUsableFocusable(rowControl)) {
       rowControl.focus();
-      return;
+      return nodeFocusKey(rowControl);
     }
   }
 
-  if (saved?.sectionId) {
+  if (saved.sectionId) {
     const section = findById(root, saved.sectionId);
     const sectionControl = section?.querySelector(FOCUSABLE_SELECTOR);
     if (isUsableFocusable(sectionControl)) {
       sectionControl.focus();
-      return;
+      return nodeFocusKey(sectionControl);
     }
   }
 
   // Last resort when focus was inside the plugin and its row/section vanished or became disabled.
-  if (saved) {
-    const retryPress = root.querySelector('[data-focus^="retry-press-"]');
-    if (isUsableFocusable(retryPress)) {
-      retryPress.focus();
-      return;
-    }
-    if (focusByKey(root, "retry-overview-btn", "open-settings-btn", "toast-undo", "add-budget-btn")) return;
-    const anyControl = root.querySelector(FOCUSABLE_SELECTOR);
-    if (isUsableFocusable(anyControl)) anyControl.focus();
+  const retryPress = root.querySelector('[data-focus^="retry-press-"]');
+  if (isUsableFocusable(retryPress)) {
+    retryPress.focus();
+    return nodeFocusKey(retryPress);
   }
+  for (const key of ["retry-overview-btn", "open-settings-btn", "toast-undo", "add-budget-btn"]) {
+    const fallback = findFocusNode(root, key, false);
+    if (isUsableFocusable(fallback)) {
+      fallback.focus();
+      return nodeFocusKey(fallback);
+    }
+  }
+  const anyControl = root.querySelector(FOCUSABLE_SELECTOR);
+  if (isUsableFocusable(anyControl)) {
+    anyControl.focus();
+    return nodeFocusKey(anyControl);
+  }
+  return null;
 }
