@@ -2,13 +2,22 @@
 // Kiroshi frontend contract 1.3. Self-contained ES module with zero runtime imports.
 
 // === constants.mjs ===
-// Shared constants, Lucide icons (ISC License), and provider marks for the Broam Kiroshi plugin.
+// Shared constants, feature gates, Lucide icons (ISC License), and T3 Code provider marks.
 
 const PLUGIN_ID = "wyrd.broam";
 const CALL_OPERATION = `${PLUGIN_ID}/v1/call`;
 const MAX_PAYLOAD_BYTES = 60_000;
 const MAX_THREADS_PER_CALL = 100;
 const MAX_FIELD_CHOICES = 50;
+
+/**
+ * Parts of the budget page that are built and tested here, but hidden from the screen until
+ * Broam implements their actions (task 22). Remove an entry from this list to turn it on.
+ */
+const HIDDEN_FEATURES = Object.freeze(["ready-work", "promotions"]);
+
+const isFeatureHidden = (feature, overrides = null) =>
+  overrides && Object.hasOwn(overrides, feature) ? Boolean(overrides[feature]) : HIDDEN_FEATURES.includes(feature);
 
 // Standalone SVGs for Kiroshi contract 1.3 contributions (drawn in one color by the host).
 const standaloneSvg = (inner) =>
@@ -55,20 +64,25 @@ const SIDEBAR_PAGE_ICON = standaloneSvg(ICONS["chart-pie"]);
 const BUDGET_FIELD_ICON = standaloneSvg(ICONS["chart-pie"]);
 const WORK_TYPE_FIELD_ICON = standaloneSvg(ICONS.tag);
 
-// Provider marks as T3 Code draws them.
+// Provider marks as T3 Code draws them (with their brand colours).
 const CLAUDE_PATH =
   "m50.228 170.321 50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758 7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42 0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426 5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157-3.434 4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z";
 
 const OPENAI_PATH =
   "M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z";
 
-const ANTIGRAVITY_PATH =
-  "M12 2.5C9.4 2.5 7.4 4.2 6.5 6.8L2.6 18.6c-.4 1.3.8 2.4 2 1.8l5-2.6c1.5-.8 3.3-.8 4.8 0l5 2.6c1.2.6 2.4-.5 2-1.8L17.5 6.8C16.6 4.2 14.6 2.5 12 2.5Zm0 4.6 3.5 9.1c-1.1-.4-2.3-.7-3.5-.7s-2.4.2-3.5.7L12 7.1Z";
+const CURSOR_PATH =
+  "M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z";
+
+const ANTIGRAVITY_ICON_URI =
+  "data:image/png;base64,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";
 
 const PROVIDER_MARKS = Object.freeze({
   claude: { viewBox: "0 0 256 257", fill: "#d97757", path: CLAUDE_PATH },
   codex: { viewBox: "100 100 411 411", fill: "currentColor", path: OPENAI_PATH },
-  antigravity: { viewBox: "0 0 24 24", fill: "#4285f4", path: ANTIGRAVITY_PATH },
+  antigravity: { img: ANTIGRAVITY_ICON_URI },
+  gemini: { img: ANTIGRAVITY_ICON_URI },
+  cursor: { viewBox: "0 0 467 512", fill: "currentColor", path: CURSOR_PATH },
 });
 
 const FALLBACK_WORK_TYPE_CHOICES = Object.freeze([
@@ -247,6 +261,57 @@ function describeCovers(covers, overview) {
   return andList(parts);
 }
 
+/** Parses a percentage input (tenths supported) within [0, 100]. */
+function parsePercentInput(raw) {
+  const cleaned = String(raw ?? "").trim().replace(/%$/u, "").trim();
+  if (cleaned === "") return { ok: false, message: "Enter a number." };
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return { ok: false, message: "Not a number." };
+  if (value < 0 || value > 100) return { ok: false, message: "0% to 100%." };
+  return { ok: true, value: round1(value) };
+}
+
+function noteText(division, note) {
+  const poolName = poolNameById(division, note.pool);
+  if (note.kind === "less") return `${poolName}: ${pct(note.share)} (all that is left there)`;
+  if (note.kind === "more") return `${poolName}: ${pct(note.share)} (its epics need that much)`;
+  if (note.kind === "keeps") return `${poolName}: keeps ${pct(note.share)}`;
+  if (note.kind === "follows") return `${poolName}: ${pct(note.share)} (follows its product)`;
+  return `${poolName}: ${pct(note.share)}`;
+}
+
+function renderEffectLines({ h, division, effect, primaryTargetKey = null }) {
+  const nodes = [];
+  for (const note of effect.notes ?? []) {
+    nodes.push(h("span", { class: "b-dim" }, `${noteText(division, note)}. `));
+  }
+  const groupGates = (items) => {
+    const byTarget = new Map();
+    for (const item of items ?? []) {
+      const k = targetKey(item.target);
+      if (!byTarget.has(k)) byTarget.set(k, { target: item.target, entries: [] });
+      byTarget.get(k).entries.push(item);
+    }
+    return [...byTarget.values()];
+  };
+  for (const group of groupGates(effect.opens)) {
+    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
+    const pools = andList(group.entries.map((e) => poolNameById(division, e.pool)));
+    nodes.push(h("span", { class: "b-success" }, `Opens ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
+  }
+  for (const group of groupGates(effect.closes)) {
+    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
+    const pools = andList(
+      group.entries.map((e) => {
+        const name = poolNameById(division, e.pool);
+        return e.until ? `${name} until ${formatReopens(e.until)}` : name;
+      }),
+    );
+    nodes.push(h("span", { class: "b-warning" }, `Closes ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
+  }
+  return nodes;
+}
+
 // === api.mjs ===
 // Broam RPC client, lost-answer retry with the same change-id, chunked thread list loading,
 // and session-scoped state shared across contributions in this plugin.
@@ -389,7 +454,7 @@ const broamStore = {
 };
 
 // === dom.mjs ===
-// Shadow DOM root, safe element builders, Lucide icons, provider marks, and focus preservation.
+// Shadow DOM root, safe element builders, Lucide icons, T3 Code provider marks, and focus preservation.
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function createRoot(element, styles) {
@@ -471,6 +536,16 @@ function createProviderMark(document, provider, size = 16) {
     fallback.style.flex = "none";
     return fallback;
   }
+  if (mark.img) {
+    const img = document.createElement("img");
+    img.src = mark.img;
+    img.width = size;
+    img.height = size;
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    img.style.flex = "none";
+    return img;
+  }
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", mark.viewBox);
   svg.setAttribute("width", String(size));
@@ -484,6 +559,50 @@ function createProviderMark(document, provider, size = 16) {
   path.setAttribute("d", mark.path);
   svg.append(path);
   return svg;
+}
+
+function createButton(doc, h, { kind = "", iconName = null, text, disabled = false, focusId = null, ariaLabel = null, type = "button", onclick }) {
+  return h(
+    "button",
+    {
+      type,
+      class: `b-btn ${kind}`.trim(),
+      disabled,
+      "data-focus": focusId,
+      "aria-label": ariaLabel,
+      onclick,
+    },
+    iconName ? createIcon(doc, iconName) : null,
+    text,
+  );
+}
+
+function renderSection(h, { id, title, action = null, children }) {
+  return h(
+    "section",
+    { class: "b-section", id, "aria-labelledby": `${id}-t` },
+    h("header", null, h("h2", { id: `${id}-t` }, title), action),
+    children,
+  );
+}
+
+function renderCopyCommand(doc, h, { text, copyId, copied, onCopy }) {
+  return h(
+    "span",
+    { class: "b-code" },
+    h("code", null, text),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "b-btn b-ghost b-square",
+        "data-focus": `copy-${copyId}`,
+        "aria-label": copied ? "Copied" : "Copy the command",
+        onclick: () => onCopy(text, copyId),
+      },
+      createIcon(doc, copied ? "check" : "copy"),
+    ),
+  );
 }
 
 function safeActiveElement(root) {
@@ -1026,16 +1145,37 @@ input, select, textarea { font: inherit; color: inherit; }
 
 // === covers.mjs ===
 // Approved Covers checklist: environments with nested projects, and thread groups.
-function renderCovers({ doc, h, overview, value, onChange, selfId = null, epic = false, wrong = false, query = "", onQueryChange, idPrefix = "cov" }) {
+// Never shows explanatory copy before anything is ticked; reports consequences only when
+// a tick or untick would move coverage (and how much use moves when Broam's preview says so).
+function renderCovers({
+  doc,
+  h,
+  overview,
+  value,
+  initialCovers = [],
+  movedUseText = null,
+  onChange,
+  selfId = null,
+  parentName = null,
+  epic = false,
+  wrong = false,
+  query = "",
+  onQueryChange,
+  idPrefix = "cov",
+}) {
   const budgets = overview?.division?.budgets ?? [];
   const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? id;
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);
   const has = (source) => value.some((item) => sameSource(item, source));
+  const was = (source) => initialCovers.some((item) => sameSource(item, source));
   const flip = (source) => {
     const next = has(source) ? value.filter((item) => !sameSource(item, source)) : [...value, source];
     onChange(next);
   };
+
+  let movesAny = false;
+  const untickDest = parentName ?? "Unassigned";
 
   const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
     const key = sourceKey(source);
@@ -1073,23 +1213,41 @@ function renderCovers({ doc, h, overview, value, onChange, selfId = null, epic =
   for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
+    const wsWas = was(wsSource);
     const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
-    const wsNote = wsOther ? (wsTicked ? `Moves from ${wsOther}` : `In ${wsOther}`) : wsTicked ? "Incl. new projects" : null;
-    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: Boolean(wsOther && wsTicked) }));
+    const wsMovesOut = Boolean(selfId && wsWas && !wsTicked);
+    const wsMovesIn = Boolean(wsOther && wsTicked);
+    if (wsMovesIn || wsMovesOut) movesAny = true;
+    const wsNote = wsOther
+      ? wsTicked
+        ? `Moves from ${wsOther}`
+        : `In ${wsOther}`
+      : wsMovesOut
+        ? `Moves to ${untickDest}`
+        : wsTicked
+          ? "Incl. new projects"
+          : null;
+    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn || wsMovesOut }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
+      const projWas = was(projSource);
       const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
       const inherited = wsTicked && !projTicked && !projOther;
+      const projMovesOut = Boolean(selfId && projWas && !projTicked && !inherited);
+      const projMovesIn = Boolean(projOther && projTicked);
+      if (projMovesIn || projMovesOut) movesAny = true;
       const projNote = projOther
         ? projTicked
           ? `Moves from ${projOther}`
           : wsTicked
             ? `Stays in ${projOther}`
             : `In ${projOther}`
-        : null;
-      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: Boolean(projOther && projTicked) }));
+        : projMovesOut
+          ? `Moves to ${untickDest}`
+          : null;
+      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn || projMovesOut }));
     }
   }
 
@@ -1098,9 +1256,13 @@ function renderCovers({ doc, h, overview, value, onChange, selfId = null, epic =
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
+      const tgWas = was(tgSource);
       const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
-      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : null;
-      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: Boolean(tgOther && tgTicked) }));
+      const tgMovesOut = Boolean(selfId && tgWas && !tgTicked);
+      const tgMovesIn = Boolean(tgOther && tgTicked);
+      if (tgMovesIn || tgMovesOut) movesAny = true;
+      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : tgMovesOut ? `Moves to ${untickDest}` : null;
+      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn || tgMovesOut }));
     }
   }
 
@@ -1124,17 +1286,24 @@ function renderCovers({ doc, h, overview, value, onChange, selfId = null, epic =
     },
   });
 
+  // Only show a consequence line once a tick or untick actually moves coverage/use.
+  const moveConsequence = movedUseText
+    ? `Moves ${movedUseText} this week.`
+    : movesAny
+      ? "This week’s use moves with it."
+      : null;
+
   return h(
     "fieldset",
     { class: "b-f v-wrap" },
     h("legend", null, "Covers", epic ? h("span", { class: "b-dim" }, " (optional)") : null),
-    h("span", { class: "b-hint" }, "This week’s use moves with it."),
     h(
       "div",
       { class: `v-box${wrong ? " v-wrong" : ""}` },
       h("div", { class: "v-find" }, createIcon(doc, "search", "b-dim"), searchInput),
       h("ul", { class: "v-list", tabindex: "-1" }, items),
     ),
+    moveConsequence ? h("span", { class: "b-hint", role: "status", "aria-live": "polite" }, moveConsequence) : null,
     wrong ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Nothing covered") : null,
   );
 }
@@ -1525,397 +1694,797 @@ function renderProviderTabs({ doc, h, division, selectedPoolId, onSelect }) {
   return h("div", { class: "d-where", role: "group", "aria-label": "Divide" }, buttons);
 }
 
-// === page.mjs ===
-// The Budget page (`sidebar-page` contribution for `wyrd.broam`).
-// Displays Broam's overview, sends every action through Broam's Controller connection,
-// previews share/budget changes via Broam (`shares.preview`, `budget.preview`), and never
-// duplicates Broam's rules locally. Everything opens in place with no dialogs.
-const NARROW_BREAKPOINT = 720;
-const REFRESH_INTERVAL_MS = 30_000;
-const TOAST_MS = 8_000;
-
-function parsePercentInput(raw) {
-  const cleaned = String(raw ?? "").trim().replace(/%$/u, "").trim();
-  if (cleaned === "") return { ok: false, message: "Enter a number." };
-  const value = Number(cleaned);
-  if (!Number.isFinite(value)) return { ok: false, message: "Not a number." };
-  if (value < 0 || value > 100) return { ok: false, message: "0% to 100%." };
-  return { ok: true, value: round1(value) };
+// === banners.mjs ===
+// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
+// loading skeleton, and Undo toast for the Broam budget page.
+function formatAccountsLeftOut(entries) {
+  const parts = entries.map((entry) => `${entry.accounts} more ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
+  const singular = entries.length === 1 && entries[0].accounts === 1;
+  return `${andList(parts)} ${singular ? "was" : "were"} used this week and ${singular ? "is" : "are"} not in these figures.`;
 }
 
-function poolOutlook(pool) {
-  if (pool["began-at"] === null) return { tone: "muted", icon: "circle-dashed", text: "Week not begun" };
-  if (pool.estimated) {
-    const readText = pool["read-at"] ? `Estimated, last read ${formatClockTime(pool["read-at"])}` : "Estimated";
-    return { tone: "muted", icon: "clock", text: readText };
-  }
-  if (pool.forecast === null) return { tone: "muted", icon: "clock", text: "Not enough data" };
-  if (pool["reaches-reserve-at"]) {
-    return { tone: "warning", icon: "triangle-alert", text: `Reaches its reserve ${formatLongTime(pool["reaches-reserve-at"])}` };
-  }
-  const above = pool["above-reserve"];
-  if (above !== null && above >= 5) {
-    return { tone: "info", icon: "hourglass", text: `${pct(Math.round(above))} would go unused` };
-  }
-  if (above !== null && above < -2) {
-    return { tone: "warning", icon: "triangle-alert", text: `${pct(Math.round(-above))} into the reserve` };
-  }
-  return { tone: "success", icon: "circle-check", text: `Lands at ${pct(Math.round(pool.forecast))}` };
-}
+function renderBanners(ctx) {
+  const { doc, h, root, host, state, mutationsDisabled, loadOverview, runAction, openAddForm, clearPendingAction } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const out = [];
+  const overview = state.overview;
 
-function noteText(division, note) {
-  const pool = poolNameById(division, note.pool);
-  if (note.kind === "less") return `${pct(note.share)} on ${pool}, all that is left.`;
-  if (note.kind === "more") return `${pct(note.share)} on ${pool}, for its epics.`;
-  if (note.kind === "keeps") return `Stays ${pct(note.share)} on ${pool}.`;
-  return `${pct(note.share)} on ${pool}.`;
-}
-
-function renderEffectLines({ h, division, effect, primaryTargetKey = null }) {
-  const nodes = [];
-  if (effect.notes?.length) {
-    for (const note of effect.notes) {
-      nodes.push(h("span", null, `${noteText(division, note)} `));
-    }
-  }
-  const groupByTarget = (items) => {
-    const map = new Map();
-    for (const item of items ?? []) {
-      const k = targetKey(item.target);
-      const list = map.get(k) ?? { target: item.target, items: [] };
-      list.items.push(item);
-      map.set(k, list);
-    }
-    return [...map.values()];
-  };
-  for (const group of groupByTarget(effect.opens)) {
-    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
-    const pools = andList(group.items.map((item) => poolNameById(division, item.pool)));
-    nodes.push(h("span", { class: "b-success" }, `Opens ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
-  }
-  for (const group of groupByTarget(effect.closes)) {
-    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
-    const pools = andList(
-      group.items.map((item) => {
-        const name = poolNameById(division, item.pool);
-        return item.until ? `${name} until ${formatReopens(item.until)}` : name;
-      }),
+  if (state.transport?.kind === "denied") {
+    const detail =
+      state.transport.message && state.transport.message.trim().toLowerCase() !== "broam is not connected."
+        ? state.transport.message
+        : "Set Broam’s address in Settings → Plugins.";
+    out.push(
+      h(
+        "div",
+        { class: "b-alert", role: "alert" },
+        createIcon(doc, "plug-zap"),
+        h("p", null, h("b", null, "Broam is not connected. "), detail),
+        typeof host.openSettings === "function" ? btn({ text: "Open settings", focusId: "open-settings-btn", onclick: () => host.openSettings() }) : null,
+        btn({ kind: "b-ghost", iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+      ),
     );
-    nodes.push(h("span", { class: "b-warning" }, `Closes ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
+  } else if (state.transport?.kind === "unauthenticated") {
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-alert-error", role: "alert" },
+        createIcon(doc, "circle-alert"),
+        h("p", null, h("b", null, "Sign-in ended. "), state.transport.message),
+        btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+      ),
+    );
+  } else if (state.transport?.kind === "refused") {
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-alert-error", role: "alert" },
+        createIcon(doc, "circle-alert"),
+        h("p", null, state.transport.message),
+        btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+      ),
+    );
+  } else if (state.transport?.kind === "unreachable") {
+    // One box, one button, one age: if a single-press change failed because Broam is unreachable,
+    // its retry button lives here (reusing the same change-id) rather than in a duplicate alert box.
+    const failedPending = state.pendingAction?.stage === "failed" ? state.pendingAction : null;
+    const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
+    out.push(
+      h(
+        "div",
+        { class: "b-alert", role: "status" },
+        createIcon(doc, "wifi-off"),
+        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age),
+        failedPending
+          ? btn({
+              kind: "b-primary",
+              focusId: "retry-overview-btn",
+              text: "Try again",
+              onclick: () => void runAction({ ...failedPending, existingChangeId: failedPending.changeId }),
+            })
+          : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
+      ),
+    );
   }
-  return nodes;
+
+  if (state.pendingAction?.stage === "checking") {
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-plan", role: "status" },
+        createIcon(doc, "loader-circle", "spin"),
+        h("p", null, "Checking whether the last change was saved…"),
+      ),
+    );
+  } else if (state.pendingAction?.stage === "failed" && state.transport?.kind !== "unreachable") {
+    const pending = state.pendingAction;
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-alert-error", role: "alert" },
+        createIcon(doc, "circle-alert"),
+        h("p", null, pending.error),
+        btn({
+          kind: "b-primary",
+          text: "Try again",
+          onclick: () => void runAction({ ...pending, existingChangeId: pending.changeId }),
+        }),
+        btn({ kind: "b-ghost", text: "Dismiss", onclick: clearPendingAction }),
+      ),
+    );
+  }
+
+  if (!overview) return out;
+
+  if (overview["xolotl-silent-since"]) {
+    out.push(
+      h(
+        "div",
+        { class: "b-alert", role: "status" },
+        createIcon(doc, "wifi-off"),
+        h("p", null, h("b", null, "Xolotl isn’t answering. "), `No reading since ${formatShortTime(overview["xolotl-silent-since"])}. Budgets not applied.`),
+      ),
+    );
+  }
+
+  if (overview["accounts-left-out"]?.length > 0) {
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-plan", role: "status" },
+        createIcon(doc, "info"),
+        h("p", null, h("b", null, "Other accounts not measured. "), formatAccountsLeftOut(overview["accounts-left-out"])),
+      ),
+    );
+  }
+
+  for (const ws of overview.workspaces ?? []) {
+    if (!ws.held) continue;
+    for (const agent of ws["coding-agents"] ?? []) {
+      if (agent.state !== "not-asking") continue;
+      const turns = agent["turns-without-asking"];
+      const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
+      out.push(
+        h(
+          "div",
+          { class: "b-alert", role: "status" },
+          createIcon(doc, "triangle-alert"),
+          h("p", null, h("b", null, `${agent.name} on ${ws.name} isn’t held. `), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking.`),
+          btn({
+            text: "Show",
+            onclick: () => {
+              const targetEl = root.querySelector(`#env-${CSS.escape(ws.id)}`) ?? root.querySelector("#environments");
+              targetEl?.scrollIntoView?.({ block: "center" });
+              focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`, `ws-hold-${ws.id}`);
+            },
+          }),
+        ),
+      );
+    }
+  }
+
+  for (const plan of overview.planned ?? []) {
+    if (state.addForm?.key === `plan:${plan.owner}`) continue;
+    const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
+    out.push(
+      h(
+        "div",
+        { class: "b-alert b-plan" },
+        createIcon(doc, "target"),
+        h("p", null, h("b", null, `${plan.name}: planned, no budget. `), estList ? `Estimate ${estList}.` : null),
+        btn({
+          text: "Add budget",
+          disabled: mutationsDisabled(),
+          onclick: () =>
+            openAddForm({
+              key: `plan:${plan.owner}`,
+              name: plan.name,
+              owner: plan.owner,
+              shareText: plan.estimate?.["offers-share"] ?? "",
+              plan,
+              first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
+            }),
+        }),
+      ),
+    );
+  }
+
+  return out;
 }
 
-function defaultPromotionUntilIso() {
-  const d = new Date(Date.now() + 7 * 86_400_000);
-  return d.toISOString().slice(0, 10);
+function renderLoadingSkeleton(h) {
+  const skelPools = [0, 1, 2].map(() =>
+    h(
+      "div",
+      { class: "b-pool" },
+      h("div", { class: "b-pool-top" }, h("i", { class: "b-skel", style: "inline-size:80px" }), h("i", { class: "b-skel b-end", style: "inline-size:60px" })),
+      h("i", { class: "b-skel b-skel-bar" }),
+      h("i", { class: "b-skel", style: "inline-size:70%" }),
+    ),
+  );
+  return [
+    h(
+      "div",
+      { "aria-busy": "true", "aria-label": "Loading budgets" },
+      h("section", { class: "d-wrap" }, h("header", null, h("h2", null, "Shares")), h("i", { class: "b-skel", style: "block-size:76px;border-radius:10px" })),
+      h("div", { class: "b-pools", style: "--cols:3" }, skelPools),
+      h(
+        "div",
+        { class: "b-fields", style: "margin-block-start:16px" },
+        [0, 1, 2, 3].map(() => h("i", { class: "b-skel", style: "block-size:28px" })),
+      ),
+    ),
+  ];
 }
 
-function mountBudgetPage({ element, host, signal }) {
-  const doc = element.ownerDocument;
-  const win = doc.defaultView;
-  const root = createRoot(element, STYLES);
-  const h = createElements(doc);
-  const shell = h("div", { class: "broam" });
-  root.append(shell);
+function renderToast(ctx) {
+  const { doc, h, state, isUnreachable, isUndoStillValid, runUndo, dismissToast } = ctx;
+  const toast = state.toast;
+  if (!toast) return null;
+  const btn = (opts) => createButton(doc, h, opts);
+  const canUndo = !toast.isError && isUndoStillValid(toast);
+  return h(
+    "div",
+    { class: `b-toast${toast.isError ? " b-toast-err" : ""}`, role: toast.isError ? "alert" : "status" },
+    h("span", null, toast.text),
+    canUndo
+      ? btn({
+          kind: "b-ghost",
+          iconName: toast.busy ? "loader-circle" : "undo-2",
+          text: toast.busy ? "Undoing…" : "Undo",
+          focusId: "toast-undo",
+          disabled: toast.busy || isUnreachable(),
+          onclick: () => void runUndo(),
+        })
+      : null,
+    toast.isError
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "b-btn b-ghost b-square",
+            "aria-label": "Dismiss",
+            onclick: dismissToast,
+          },
+          createIcon(doc, "x"),
+        )
+      : null,
+  );
+}
 
-  broamStore.syncSession(host);
+// === lists.mjs ===
+// Lower lists on the budget page: Held threads, Ready work (feature-gated for task 22),
+// Resets to claim (shown only when present), Overrides this week (shown only when present),
+// By person, and Models.
+function renderHeldList(ctx, heldThreads) {
+  const { doc, h, host } = ctx;
+  return h(
+    "ul",
+    { class: "b-list" },
+    heldThreads.map((item) => {
+      const needsPerson = item.state === "needs-person";
+      const why = needsPerson ? "Waiting for a person to continue" : item.reasons.map((r) => r.text).join(" · ");
+      return h(
+        "li",
+        null,
+        h(
+          "button",
+          {
+            type: "button",
+            class: "b-line-btn",
+            "data-focus": `held-${item.thread.workspace}-${item.thread.thread}`,
+            onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
+          },
+          createProviderMark(doc, item.pool.provider, 16),
+          h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, why)),
+          item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
+          needsPerson
+            ? h("span", { class: "b-state b-warning" }, createIcon(doc, "hand"), "Needs a person")
+            : item.reopens
+              ? h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Until ${formatReopens(item.reopens)}`)
+              : null,
+          createIcon(doc, "chevron-right", "b-dim"),
+        ),
+      );
+    }),
+  );
+}
 
-  const state = {
-    overview: broamStore.overview,
-    loading: broamStore.overview === null,
-    transport: null, // { kind: "denied"|"unauthenticated"|"unreachable"|"refused", code, message }
-    narrow: (element.getBoundingClientRect?.().width || win?.innerWidth || 1280) <= NARROW_BREAKPOINT,
-    selectedPoolId: null,
-    drag: null, // { key, target, value }
-    draft: null, // { poolId, entries: Map<key, { target, text, clear?: boolean }>, typing, previewing, effect, refusal, parseErrors: Map, savingStage, pendingChangeId, saveError }
-    openedBudgetId: null,
-    editForm: null, // { budgetId, name, covers, query, tried, savingStage, pendingChangeId, error }
-    addForm: null, // { key, name, product, owner, shareText, reserveText, exceptions, covers, query, first, tried, previewing, effect, refusal, savingStage, pendingChangeId, error }
-    capEdit: null, // { workType, selectedType, customType, poolId, text, previewing, effect, refusal, parseError, savingStage, pendingChangeId, error }
-    promoForm: null, // { poolId, factor, untilDate, savingStage, pendingChangeId, error }
-    readyForm: null, // { choiceKey, savingStage, pendingChangeId, error }
-    pendingAction: null, // { key, stage: "saving"|"checking"|"failed", changeId, action, payload, summary, error }
-    toast: null, // { text, undoChangeId, undoUntil, isError, busy, pendingUndoId }
-    copiedKey: null,
+function renderHeldNow(ctx) {
+  const { h, state, budgetsNotApplied } = ctx;
+  const held = state.overview["held-threads"] ?? [];
+  if (held.length === 0 || budgetsNotApplied()) return null;
+  return renderSection(h, { id: "held", title: `Held threads, ${held.length}`, children: renderHeldList(ctx, held) });
+}
+
+function renderReady(ctx) {
+  const { doc, h, state, features, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
+  if (isFeatureHidden("ready-work", features)) return null;
+  const btn = (opts) => createButton(doc, h, opts);
+  const ready = state.overview.ready ?? [];
+  const division = state.overview.division;
+  const readyForm = state.readyForm;
+
+  const existingOwnerIds = new Set(ready.filter((r) => r.item.kind === "owner").map((r) => r.item.owner));
+  const existingWfKeys = new Set(ready.filter((r) => r.item.kind === "workflow").map((r) => `${r.item.workspace}/${r.item.workflow}`));
+
+  const candidates = [
+    ...division.budgets
+      .filter((b) => b.id !== "unassigned" && !existingOwnerIds.has(b.id))
+      .map((b) => ({ key: `owner:${b.id}`, label: b.name, item: { kind: "owner", owner: b.id } })),
+    ...(state.overview.workflows ?? [])
+      .filter((w) => !existingWfKeys.has(`${w.workspace.id}/${w.workflow}`))
+      .map((w) => ({
+        key: `wf:${w.workspace.id}/${w.workflow}`,
+        label: `${w.workflow} (${w.workspace.name})`,
+        item: { kind: "workflow", workspace: w.workspace.id, workflow: w.workflow },
+      })),
+  ];
+
+  const moveReady = (index, delta) => {
+    const ids = ready.map((r) => r.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(index + delta, 0, moved);
+    void runAction({ key: `ready-order-${moved}`, action: "ready.order", payload: { items: ids }, summary: "Ready work order updated" });
   };
 
-  let overviewController = null;
-  let previewController = null;
-  let previewTimer = null;
+  const describeReadyState = (entry) => {
+    const poolName = entry.release ? poolNameById(division, entry.release.pool) : "";
+    if (entry.state === "not-picked-up") {
+      const at = entry.release?.at ? ` at ${formatClockTime(entry.release.at)}` : "";
+      const next = entry["next-try-at"] ? `. Next try ${formatClockTime(entry["next-try-at"])}` : "";
+      return h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `Not picked up${at}${next}`);
+    }
+    if (entry.state === "running" && entry.release) {
+      return h(
+        "span",
+        { class: "b-state b-info" },
+        createIcon(doc, "hourglass"),
+        `Running on ${poolName} since ${formatClockTime(entry.release.at)}. ${round1(entry.release.used)} of ${pct(entry.release.amount)} used`,
+      );
+    }
+    if (entry.state === "released" && entry.release) {
+      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Released on ${poolName}`);
+    }
+    if (entry.state === "next") return h("span", { class: "b-dim" }, "Next");
+    return null;
+  };
+
+  return renderSection(h, {
+    id: "ready",
+    title: "Ready work",
+    action: btn({
+      iconName: "plus",
+      text: "Add work",
+      focusId: "add-ready-btn",
+      disabled: mutationsDisabled() || candidates.length === 0,
+      onclick: () => {
+        state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
+        setPendingFocus("ready-select");
+        render();
+      },
+    }),
+    children: [
+      readyForm
+        ? h(
+            "form",
+            {
+              class: "b-place b-inline",
+              onkeydown: (e) => {
+                if (e.key === "Escape") {
+                  state.readyForm = null;
+                  render();
+                }
+              },
+              onsubmit: (e) => {
+                e.preventDefault();
+                const chosen = candidates.find((c) => c.key === readyForm.choiceKey);
+                if (!chosen) return;
+                state.readyForm = null;
+                void runAction({
+                  key: `ready-add-${chosen.key}`,
+                  action: "ready.add",
+                  payload: { item: chosen.item },
+                  summary: `${chosen.label}: ready`,
+                });
+              },
+            },
+            h(
+              "select",
+              {
+                class: "b-input",
+                "data-focus": "ready-select",
+                "aria-label": "Budget or workflow",
+                value: readyForm.choiceKey,
+                onchange: (e) => {
+                  readyForm.choiceKey = e.currentTarget.value;
+                  render();
+                },
+              },
+              candidates.map((c) => h("option", { value: c.key }, c.label)),
+            ),
+            h("button", { type: "submit", class: "b-btn b-primary", disabled: !readyForm.choiceKey }, "Add"),
+            btn({
+              kind: "b-ghost",
+              text: "Cancel",
+              onclick: () => {
+                state.readyForm = null;
+                render();
+              },
+            }),
+          )
+        : null,
+      ready.length > 0
+        ? h(
+            "ol",
+            { class: "b-list b-ready" },
+            ready.map((entry, idx) =>
+              h(
+                "li",
+                null,
+                h("span", { class: "b-order" }, String(idx + 1)),
+                h(
+                  "span",
+                  { class: "b-grow" },
+                  h("b", null, entry.name),
+                  entry.providers?.length ? h("span", { class: "b-dim" }, entry.providers.map((p) => p.name).join(", ")) : null,
+                  describeReadyState(entry),
+                ),
+                h(
+                  "span",
+                  { class: "b-tools" },
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "b-btn b-ghost b-square",
+                      "aria-label": `Move ${entry.name} up`,
+                      disabled: idx === 0 || mutationsDisabled(),
+                      onclick: () => moveReady(idx, -1),
+                    },
+                    createIcon(doc, "chevron-up"),
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "b-btn b-ghost b-square",
+                      "aria-label": `Move ${entry.name} down`,
+                      disabled: idx === ready.length - 1 || mutationsDisabled(),
+                      onclick: () => moveReady(idx, 1),
+                    },
+                    createIcon(doc, "chevron-down"),
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "b-btn b-ghost b-square",
+                      "aria-label": `Take ${entry.name} out`,
+                      disabled: mutationsDisabled(),
+                      onclick: () =>
+                        void runAction({
+                          key: `ready-rm-${entry.id}`,
+                          action: "ready.remove",
+                          payload: { item: entry.id },
+                          summary: `${entry.name}: removed from ready work`,
+                        }),
+                    },
+                    createIcon(doc, "x"),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : h("p", { class: "b-empty" }, "None"),
+    ],
+  });
+}
+
+function renderResets(ctx) {
+  const { doc, h, state } = ctx;
+  const resets = state.overview.resets ?? [];
+  if (resets.length === 0) return null;
+  const division = state.overview.division;
+  return renderSection(h, {
+    id: "resets",
+    title: "Resets to claim",
+    children: h(
+      "ul",
+      { class: "b-list" },
+      resets.map((reset) => {
+        const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
+        const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
+        const claimText = reset["claim-by"]
+          ? reset.because === "runs-out" && reset.pool
+            ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
+            : `Claim by ${formatLongTime(reset["claim-by"])}`
+          : null;
+        return h(
+          "li",
+          null,
+          createProviderMark(doc, reset.provider.id, 16),
+          h(
+            "span",
+            { class: "b-grow" },
+            h("b", null, label),
+            h("span", { class: "b-dim" }, expiry),
+            claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
+          ),
+        );
+      }),
+    ),
+  });
+}
+
+function renderOverrides(ctx) {
+  const { doc, h, state, mutationsDisabled, runAction } = ctx;
+  const overrides = state.overview.overrides ?? [];
+  if (overrides.length === 0) return null;
+  const btn = (opts) => createButton(doc, h, opts);
+  return renderSection(h, {
+    id: "overrides",
+    title: "Overrides this week",
+    children: h(
+      "ul",
+      { class: "b-list" },
+      overrides.map((ov) => {
+        const poolNames = andList(ov.pools.map((p) => p.pool.name));
+        const amountLabel = ov.amount === "no-limit" ? `No limit on ${poolNames}` : `${pct(ov.amount)} of ${poolNames}`;
+        const usedSummary =
+          ov.state === "used"
+            ? "All used"
+            : ov.state === "withdrawn"
+              ? "Withdrawn"
+              : ov.state === "ended"
+                ? "Ended"
+                : ov.pools.every((p) => p.used === 0)
+                  ? "None used"
+                  : ov.pools.map((p) => `${pct(p.used)} used`).join(", ");
+        return h(
+          "li",
+          null,
+          createIcon(doc, "lock-open", "b-dim"),
+          h(
+            "span",
+            { class: "b-grow" },
+            h("b", null, `${ov.by}, ${amountLabel}`),
+            h("span", { class: "b-dim" }, `${ov.title ?? "Draft"}, in ${ov.budget.name}. ${formatShortTime(ov.at)}`),
+          ),
+          h("span", { class: "b-dim" }, usedSummary),
+          ov.state === "open"
+            ? btn({
+                text: "Withdraw",
+                disabled: mutationsDisabled(),
+                onclick: () =>
+                  void runAction({
+                    key: `withdraw-${ov.id}`,
+                    action: "override.withdraw",
+                    payload: { override: ov.id },
+                    summary: `Override for ${ov.title ?? "thread"} withdrawn`,
+                  }),
+              })
+            : null,
+        );
+      }),
+    ),
+  });
+}
+
+function renderPeople(ctx) {
+  const { doc, h, state } = ctx;
+  const operators = state.overview.operators ?? [];
+  const pools = state.overview.division.pools ?? [];
+  return renderSection(h, {
+    id: "people",
+    title: "By person",
+    children:
+      operators.length > 0
+        ? h(
+            "table",
+            { class: "b-small" },
+            h(
+              "thead",
+              null,
+              h(
+                "tr",
+                null,
+                h("th", { scope: "col" }, "Person"),
+                pools.map((pool) => h("th", { scope: "col" }, createProviderMark(doc, pool.provider, 14), pool.name)),
+              ),
+            ),
+            h(
+              "tbody",
+              null,
+              operators.map((op) =>
+                h(
+                  "tr",
+                  null,
+                  h("th", { scope: "row" }, op.operator ?? "No person set"),
+                  pools.map((pool) => {
+                    const entry = op.used.find((u) => u.pool === pool.id);
+                    return h("td", null, entry && entry.used > 0 ? pct(entry.used) : "–");
+                  }),
+                ),
+              ),
+            ),
+          )
+        : h("p", { class: "b-empty" }, "None"),
+  });
+}
+
+function renderModels(ctx) {
+  const { h, state } = ctx;
+  const models = state.overview.models ?? [];
+  if (models.length === 0) return null;
+  return renderSection(h, {
+    id: "models",
+    title: "Models",
+    children: h(
+      "ul",
+      { class: "b-list" },
+      models.map((m) => {
+        const notes = [];
+        if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
+        if (!m["has-a-price"]) notes.push("Unpriced");
+        return h(
+          "li",
+          null,
+          h("span", { class: "b-grow" }, h("b", null, m.model), h("span", { class: "b-dim" }, notes.join(" · "))),
+          h("span", { class: "b-dim b-num" }, `${m.requests} requests`),
+        );
+      }),
+    ),
+  });
+}
+
+// === environments.mjs ===
+// Environments section: joined workspaces, coding-agent hold states, join/repair commands,
+// hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
+function renderAgentState(ctx, agent, ws, firstRun) {
+  const { doc, h, state, budgetsNotApplied, copyCommand } = ctx;
+  const lead = [createProviderMark(doc, agent.provider, 14), h("span", null, agent.name)];
+  if (budgetsNotApplied()) {
+    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied"));
+  }
+  if (agent.state === "not-asking") {
+    const turns = agent["turns-without-asking"];
+    const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
+    const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
+    return h(
+      "li",
+      null,
+      lead,
+      h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`),
+      h(
+        "div",
+        { class: "b-todo" },
+        `Run again on ${ws.name}:`,
+        renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
+        agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
+      ),
+    );
+  }
+  if (agent.state === "waiting") {
+    return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), "No message yet"));
+  }
+  return h("li", null, lead, h("span", { class: "b-state b-success" }, createIcon(doc, "circle-check"), firstRun ? "Asks before each turn" : "Held to budgets"));
+}
+
+function renderEnvironments(ctx, firstRun = false) {
+  const { doc, h, state, budgetsNotApplied, mutationsDisabled, runAction } = ctx;
+  const workspaces = state.overview.workspaces ?? [];
+  const unjoined = state.overview.unjoined ?? [];
+  const pools = state.overview.division.pools ?? [];
+  const notApplied = budgetsNotApplied();
+
+  return renderSection(h, {
+    id: "environments",
+    title: "Environments",
+    children: [
+      workspaces.length > 0
+        ? h(
+            "ul",
+            { class: "b-list b-envs" },
+            workspaces.map((ws) => {
+              const keysText = ws["client-ids"]?.length ? `, Xolotl key ${ws["client-ids"].join(", ")}` : "";
+              return h(
+                "li",
+                { id: `env-${ws.id}` },
+                createIcon(doc, "server", "b-dim"),
+                h(
+                  "div",
+                  { class: "b-grow" },
+                  h("b", null, ws.name),
+                  h("span", { class: "b-dim" }, `T3 Code ${ws.address}${keysText}`),
+                  ws["unreachable-since"]
+                    ? h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Unreachable since ${formatShortTime(ws["unreachable-since"])}, new turns go ahead`)
+                    : null,
+                  ws.held
+                    ? ws["coding-agents"]?.length
+                      ? h("ul", { class: "b-agents", "aria-label": `Coding agents on ${ws.name}` }, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)))
+                      : notApplied
+                        ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
+                        : h("span", { class: "b-dim" }, "Held to budgets")
+                    : h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"),
+                  h(
+                    "span",
+                    { class: "b-links" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "b-link",
+                        disabled: mutationsDisabled(),
+                        "data-focus": `ws-hold-${ws.id}`,
+                        "aria-label": ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
+                        onclick: () =>
+                          void runAction({
+                            key: `ws-hold-${ws.id}`,
+                            action: "workspace.hold",
+                            payload: { workspace: ws.id, held: !ws.held },
+                            summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
+                          }),
+                      },
+                      ws.held ? "Only measure" : "Hold to budgets",
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "b-link",
+                        disabled: mutationsDisabled(),
+                        "data-focus": `ws-rm-${ws.id}`,
+                        "aria-label": `Remove ${ws.name}`,
+                        onclick: () =>
+                          void runAction({
+                            key: `ws-rm-${ws.id}`,
+                            action: "workspace.remove",
+                            payload: { workspace: ws.id },
+                            summary: `${ws.name} removed`,
+                          }),
+                      },
+                      "Remove",
+                    ),
+                  ),
+                ),
+              );
+            }),
+          )
+        : h("p", { class: "b-empty" }, "None"),
+      unjoined.length > 0
+        ? h(
+            "ul",
+            { class: "b-list" },
+            unjoined.map((item) =>
+              h(
+                "li",
+                null,
+                h("span", { class: "b-grow" }, h("b", null, item["client-id"]), h("span", { class: "b-dim" }, "Not joined, counted in Unassigned")),
+                h(
+                  "span",
+                  { class: "b-uses" },
+                  pools.map((pool) => {
+                    const u = item.used.find((x) => x.pool === pool.id)?.used ?? 0;
+                    return h("span", null, createProviderMark(doc, pool.provider, 14), u > 0 ? pct(u) : "–");
+                  }),
+                ),
+              ),
+            ),
+          )
+        : null,
+    ],
+  });
+}
+
+// === forms.mjs ===
+// Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
+// along with the add/edit form preview and save controller.
+function createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
-  let capPreviewController = null;
-  let capPreviewTimer = null;
-  let toastTimer = null;
-  let copyTimer = null;
-  let refreshInterval = null;
-  let pendingFocusKey = null;
 
-  const isUnreachable = () => state.transport?.kind === "unreachable";
-  const mutationsDisabled = () => state.loading || Boolean(state.transport) || state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking";
-
-  function clearTimer(id) {
-    if (id !== null) clearTimeout(id);
-    return null;
-  }
-
-  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
-    toastTimer = clearTimer(toastTimer);
-    state.toast = { text, undoChangeId, undoUntil, isError, busy: false, pendingUndoId: null };
-    if (!isError) {
-      const remaining = undoUntil ? Math.max(TOAST_MS, Math.min(60_000, Date.parse(undoUntil) - Date.now())) : TOAST_MS;
-      toastTimer = setTimeout(() => {
-        if (state.toast && !state.toast.busy) {
-          state.toast = null;
-          render();
-        }
-      }, remaining);
-    }
-    render();
-  }
-
-  function isUndoStillValid(toast) {
-    if (!toast?.undoChangeId || !toast.undoUntil) return false;
-    const until = Date.parse(toast.undoUntil);
-    return Number.isFinite(until) && until > Date.now();
-  }
-
-  async function loadOverview({ silent = false } = {}) {
-    broamStore.syncSession(host);
-    overviewController?.abort();
-    const controller = new AbortController();
-    overviewController = controller;
-    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    if (!silent && !state.overview) {
-      state.loading = true;
-      render();
-    }
-    const answer = await callBroam(host, "overview", {}, { signal: combined });
-    if (signal?.aborted || controller.signal.aborted) return;
-
-    state.loading = false;
-    if (answer.ok) {
-      state.overview = answer.result;
-      state.transport = null;
-      broamStore.setOverview(answer.result);
-      // If selected pool no longer exists, reset to Every provider.
-      if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
-        state.selectedPoolId = null;
-      }
-      if (state.openedBudgetId && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
-        state.openedBudgetId = null;
-        state.editForm = null;
-      }
-    } else if (answer.kind === "refused") {
-      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
-    } else if (answer.kind !== "cancelled") {
-      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
-  }
-
-  // ---- Share draft (bar + table cells) ---------------------------------------------------------------
-
-  function ensureDraft(poolId) {
-    if (!state.draft || state.draft.poolId !== poolId) {
-      previewController?.abort();
-      previewTimer = clearTimer(previewTimer);
-      state.draft = {
-        poolId,
-        entries: new Map(),
-        typing: null,
-        previewing: false,
-        effect: null,
-        refusal: null,
-        parseErrors: new Map(),
-        savingStage: null,
-        pendingChangeId: null,
-        saveError: null,
-      };
-    }
-    return state.draft;
-  }
-
-  function clearDraft() {
-    previewController?.abort();
-    previewTimer = clearTimer(previewTimer);
-    state.draft = null;
-    state.drag = null;
-    render();
-  }
-
-  function buildShareChanges(draft) {
-    const changes = [];
-    const parseErrors = new Map();
-    for (const [key, entry] of draft.entries.entries()) {
-      if (entry.clear) {
-        changes.push({ target: entry.target, pool: draft.poolId, share: null });
-        continue;
-      }
-      const parsed = parsePercentInput(entry.text);
-      if (!parsed.ok) {
-        parseErrors.set(key, parsed.message);
-      } else {
-        changes.push({ target: entry.target, pool: draft.poolId, share: parsed.value });
-      }
-    }
-    return { changes, parseErrors };
-  }
-
-  function scheduleDraftPreview(immediate = false) {
-    const draft = state.draft;
-    if (!draft) return;
-    previewController?.abort();
-    previewTimer = clearTimer(previewTimer);
-    draft.saveError = null;
-    draft.pendingChangeId = null;
-
-    const { changes, parseErrors } = buildShareChanges(draft);
-    draft.parseErrors = parseErrors;
-    if (changes.length === 0 || parseErrors.size > 0) {
-      draft.previewing = false;
-      draft.effect = null;
-      draft.refusal = null;
-      render();
-      return;
-    }
-
-    const run = async () => {
-      const controller = new AbortController();
-      previewController = controller;
-      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      draft.previewing = true;
-      draft.refusal = null;
-      render();
-      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
-      if (signal?.aborted || controller.signal.aborted || state.draft !== draft) return;
-      draft.previewing = false;
-      if (answer.ok) {
-        draft.effect = answer.result;
-        draft.refusal = null;
-        state.transport = null;
-      } else if (answer.kind === "refused") {
-        draft.effect = null;
-        draft.refusal = answer.refused;
-      } else if (answer.kind !== "cancelled") {
-        draft.effect = null;
-        draft.saveError = answer.message;
-        if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-      }
-      render();
-    };
-
-    if (immediate) void run();
-    else {
-      draft.previewing = true;
-      render();
-      previewTimer = setTimeout(() => void run(), 120);
-    }
-  }
-
-  function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
-    const draft = ensureDraft(poolId);
-    const key = targetKey(target);
-    draft.entries.set(key, { target, text, clear });
-    scheduleDraftPreview(immediate);
-  }
-
-  function startTypingShare(target, at, poolId, initialText) {
-    const draft = ensureDraft(poolId);
-    const key = targetKey(target);
-    draft.typing = { key, target, at, poolId };
-    if (initialText !== undefined) {
-      draft.entries.set(key, { target, text: String(initialText), clear: false });
-      scheduleDraftPreview(true);
-    } else {
-      render();
-    }
-    const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
-    pendingFocusKey = `${focusPrefix}-input`;
-    render();
-  }
-
-  async function saveDraft(explicitChanges = null, summaryText = null) {
-    const draft = state.draft;
-    if (!draft && !explicitChanges) return;
-    if (draft?.savingStage) return;
-
-    const changes = explicitChanges ?? buildShareChanges(draft).changes;
-    if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
-
-    const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
-    const division = activeDraft.effect?.division ?? state.overview?.division;
-    const poolId = activeDraft.poolId;
-    const changeId = activeDraft.pendingChangeId ?? newChangeId(win);
-    activeDraft.pendingChangeId = changeId;
-    activeDraft.saveError = null;
-    activeDraft.savingStage = "saving";
-    render();
-
-    const answer = await submitChange(
-      host,
-      "shares.save",
-      { changes },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.draft === activeDraft) {
-            activeDraft.savingStage = stage;
-            render();
-          }
-        },
-      },
-    );
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const label =
-        summaryText ??
-        `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
-      state.draft = null;
-      state.transport = null;
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    activeDraft.savingStage = null;
-    if (answer.kind === "refused") {
-      activeDraft.refusal = answer.refused;
-      activeDraft.pendingChangeId = null;
-      await loadOverview({ silent: true });
-    } else if (answer.kind !== "cancelled") {
-      // Keep activeDraft.pendingChangeId so "Try again" sends the exact same change-id.
-      activeDraft.saveError = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
-  }
-
-  // ---- Add budget form -------------------------------------------------------------------------------
+  const clearAddTimer = () => {
+    if (addPreviewTimer !== null) clearTimeout(addPreviewTimer);
+    addPreviewTimer = null;
+  };
 
   function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
-    clearDraft();
-    state.selectedPoolId = null;
     addPreviewController?.abort();
-    addPreviewTimer = clearTimer(addPreviewTimer);
-    const defaultReserve = state.overview?.division?.reserve?.share ?? 10;
+    clearAddTimer();
+    clearDraft();
     state.addForm = {
       key,
       name,
       product,
       owner,
-      plan,
-      shareText: shareText !== null && shareText !== undefined ? String(shareText) : "",
-      reserveText: String(defaultReserve),
+      shareText: String(shareText ?? ""),
+      reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [],
       covers: [...covers],
       query: "",
       first,
+      plan,
       tried: false,
       previewing: false,
       effect: null,
@@ -1924,16 +2493,16 @@ function mountBudgetPage({ element, host, signal }) {
       pendingChangeId: null,
       error: null,
     };
-    pendingFocusKey = plan || key.startsWith("project:") ? "af-share" : "af-name";
+    setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
   }
 
   function closeAddForm() {
     addPreviewController?.abort();
-    addPreviewTimer = clearTimer(addPreviewTimer);
+    clearAddTimer();
     state.addForm = null;
-    pendingFocusKey = "add-budget-btn";
+    setPendingFocus("add-budget-btn");
     render();
   }
 
@@ -1960,13 +2529,14 @@ function mountBudgetPage({ element, host, signal }) {
     const form = state.addForm;
     if (!form) return;
     addPreviewController?.abort();
-    addPreviewTimer = clearTimer(addPreviewTimer);
+    clearAddTimer();
     form.error = null;
     form.pendingChangeId = null;
+    // Clear stale preview immediately so bar and table always show all of a preview or none of it.
+    form.effect = null;
 
     if (form.shareText.trim() === "") {
       form.previewing = false;
-      form.effect = null;
       form.refusal = null;
       render();
       return;
@@ -1975,7 +2545,6 @@ function mountBudgetPage({ element, host, signal }) {
     const built = buildNewBudgetPayload(form);
     if (!built.ok) {
       form.previewing = false;
-      form.effect = null;
       form.refusal = null;
       render();
       return;
@@ -2019,17 +2588,17 @@ function mountBudgetPage({ element, host, signal }) {
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
     if (!form.name.trim()) {
-      pendingFocusKey = "af-name";
+      setPendingFocus("af-name");
       render();
       return;
     }
     if (!built.ok || form.refusal) {
-      pendingFocusKey = built.reserveError ? "af-res" : "af-share";
+      setPendingFocus(built.reserveError ? "af-res" : "af-share");
       render();
       return;
     }
     if (!isEpic && form.covers.length === 0) {
-      pendingFocusKey = "add-cov-search";
+      setPendingFocus("add-cov-search");
       render();
       return;
     }
@@ -2038,24 +2607,20 @@ function mountBudgetPage({ element, host, signal }) {
     form.pendingChangeId = changeId;
     form.savingStage = "saving";
     form.error = null;
+    clearToast();
     render();
 
-    const answer = await submitChange(
-      host,
-      "budget.add",
-      { budget: built.budget },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.addForm === form) {
-            form.savingStage = stage;
-            render();
-          }
-        },
+    const answer = await submitChange(host, "budget.add", { budget: built.budget }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.addForm === form) {
+          form.savingStage = stage;
+          render();
+        }
       },
-    );
+    });
     if (signal?.aborted) return;
 
     if (answer.ok) {
@@ -2063,7 +2628,7 @@ function mountBudgetPage({ element, host, signal }) {
       const addedShare = built.budget.share;
       const addedId = answer.result.budget;
       state.addForm = null;
-      pendingFocusKey = `twist-${addedId}`;
+      setPendingFocus(`twist-${addedId}`);
       await loadOverview({ silent: true });
       broamStore.notify("change");
       showToast({ text: `${addedName} added, ${pct(addedShare)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
@@ -2082,8 +2647,6 @@ function mountBudgetPage({ element, host, signal }) {
     render();
   }
 
-  // ---- Edit budget form ------------------------------------------------------------------------------
-
   function openEditForm(budget) {
     state.editForm = {
       budgetId: budget.id,
@@ -2095,7 +2658,7 @@ function mountBudgetPage({ element, host, signal }) {
       pendingChangeId: null,
       error: null,
     };
-    pendingFocusKey = `ef-name-${budget.id}`;
+    setPendingFocus(`ef-name-${budget.id}`);
     render();
   }
 
@@ -2106,12 +2669,12 @@ function mountBudgetPage({ element, host, signal }) {
     form.tried = true;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) {
-      pendingFocusKey = `ef-name-${budget.id}`;
+      setPendingFocus(`ef-name-${budget.id}`);
       render();
       return;
     }
     if (!isEpic && form.covers.length === 0) {
-      pendingFocusKey = `edit-${budget.id}-search`;
+      setPendingFocus(`edit-${budget.id}-search`);
       render();
       return;
     }
@@ -2120,30 +2683,26 @@ function mountBudgetPage({ element, host, signal }) {
     form.pendingChangeId = changeId;
     form.savingStage = "saving";
     form.error = null;
+    clearToast();
     render();
 
-    const answer = await submitChange(
-      host,
-      "budget.edit",
-      { budget: budget.id, name: form.name.trim(), covers: form.covers },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.editForm === form) {
-            form.savingStage = stage;
-            render();
-          }
-        },
+    const answer = await submitChange(host, "budget.edit", { budget: budget.id, name: form.name.trim(), covers: form.covers }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.editForm === form) {
+          form.savingStage = stage;
+          render();
+        }
       },
-    );
+    });
     if (signal?.aborted) return;
 
     if (answer.ok) {
       const savedName = form.name.trim();
       state.editForm = null;
-      pendingFocusKey = `edit-btn-${budget.id}`;
+      setPendingFocus(`edit-btn-${budget.id}`);
       await loadOverview({ silent: true });
       broamStore.notify("change");
       showToast({ text: `${savedName} saved`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
@@ -2161,11 +2720,1291 @@ function mountBudgetPage({ element, host, signal }) {
     render();
   }
 
-  // ---- Type cap editor -------------------------------------------------------------------------------
+  function dispose() {
+    addPreviewController?.abort();
+    clearAddTimer();
+  }
+
+  return { openAddForm, closeAddForm, scheduleAddPreview, submitAddForm, openEditForm, submitEditForm, dispose };
+}
+
+/** Summarises how much of this week's use Broam's preview shows moving into the new budget. */
+function movedUseTextFromPreview(effect) {
+  if (!effect?.budget || !effect.division) return null;
+  const created = effect.division.budgets.find((b) => b.id === effect.budget);
+  if (!created) return null;
+  const parts = [];
+  for (const bp of created.pools ?? []) {
+    if (bp.used > 0) parts.push(`${pct(bp.used)} of ${poolNameById(effect.division, bp.pool)}`);
+  }
+  return parts.length > 0 ? andList(parts) : null;
+}
+
+function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
+  const { doc, h, state, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const draft = state.draft;
+  const poolId = draft ? draft.poolId : state.selectedPoolId;
+  const hasChanges = Boolean(draft && draft.entries.size > 0);
+
+  const canResetTarget = (() => {
+    if (!target || !poolId) return false;
+    if (target.kind === "reserve") return Boolean(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs);
+    if (target.kind === "budget") {
+      return Boolean(baseDivision.budgets.find((b) => b.id === target.budget)?.pools.find((bp) => bp.pool === poolId)?.differs);
+    }
+    return false;
+  })();
+
+  const commonShareText = (() => {
+    if (!target) return "";
+    if (target.kind === "reserve") return pct(baseDivision.reserve.share);
+    const b = baseDivision.budgets.find((x) => x.id === target.budget);
+    return b ? pct(b.share) : "";
+  })();
+
+  const resetOne = () => {
+    if (!target || !poolId) return;
+    void saveDraft([{ target, pool: poolId, share: null }], `${targetName(baseDivision, target)} same as everywhere on ${poolNameById(baseDivision, poolId)}`);
+  };
+
+  if (!hasChanges) {
+    return h(
+      "div",
+      { class: "d-says" },
+      hint ? h("p", { class: "b-dim" }, hint) : null,
+      target
+        ? h(
+            "div",
+            { class: "b-acts" },
+            canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
+            btn({ kind: "b-ghost", text: "Cancel", onclick: clearDraft }),
+          )
+        : extra,
+    );
+  }
+
+  const activeDivision = draft.effect?.division ?? baseDivision;
+  const lines = [];
+
+  if (draft.parseErrors.size > 0) {
+    for (const [key, message] of draft.parseErrors.entries()) {
+      const entry = draft.entries.get(key);
+      lines.push(h("p", { class: "b-error" }, h("b", null, `${targetName(baseDivision, entry.target)}: `), message));
+    }
+  } else if (draft.refusal) {
+    lines.push(h("p", { class: "b-error" }, draft.refusal.message));
+  } else if (draft.effect) {
+    const changes = draft.effect.changes ?? [];
+    const effectExtras = renderEffectLines({ h, division: activeDivision, effect: draft.effect, primaryTargetKey: changes.length === 1 ? targetKey(changes[0].target) : null });
+    changes.forEach((ch, idx) => {
+      const name = targetName(activeDivision, ch.target);
+      const where = ch.pool ? ` on ${poolNameById(activeDivision, ch.pool)}` : "";
+      const leftText = idx === changes.length - 1 && ch.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}${where}.` : null;
+      lines.push(
+        h(
+          "p",
+          null,
+          h("b", null, `${name}${where}`),
+          " ",
+          h("span", { class: "b-num" }, ch.from !== null ? pct(ch.from) : "–", " ", h("span", { "aria-hidden": "true" }, "→"), h("span", { class: "b-sr" }, "to"), " ", h("b", null, ch.to !== null ? pct(ch.to) : "none")),
+          ". ",
+          idx === changes.length - 1 ? effectExtras : null,
+          leftText,
+        ),
+      );
+    });
+  } else if (draft.previewing) {
+    lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  }
+
+  if (draft.savingStage === "checking") {
+    lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
+  } else if (draft.saveError) {
+    lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
+  }
+
+  const limit = draft.refusal?.limit;
+  const primaryBtn = limit
+    ? btn({
+        kind: "b-primary",
+        focusId: "use-limit-btn",
+        text: `Use ${pct(limit.share)}`,
+        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+      })
+    : btn({
+        kind: "b-primary",
+        focusId: "save-shares-btn",
+        iconName: draft.savingStage ? "loader-circle" : null,
+        text: draft.savingStage === "checking" ? "Checking…" : draft.savingStage === "saving" ? "Saving…" : draft.pendingChangeId && draft.saveError ? "Try again" : "Save",
+        disabled: Boolean(draft.savingStage) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || (!draft.effect && !draft.pendingChangeId),
+        onclick: () => void saveDraft(),
+      });
+
+  if (draft.savingStage && primaryBtn.querySelector("svg")) {
+    primaryBtn.querySelector("svg").classList.add("spin");
+  }
+
+  return h(
+    "div",
+    { class: "d-says" },
+    h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
+    h(
+      "div",
+      { class: "b-acts" },
+      primaryBtn,
+      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(draft.savingStage), onclick: resetOne }) : null,
+      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: Boolean(draft.savingStage), onclick: clearDraft }),
+    ),
+  );
+}
+
+function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
+  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, saveDraft, clearDraft, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
+  const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
+  const differingTargets = poolId
+    ? [
+        ...(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs ? [{ kind: "reserve" }] : []),
+        ...baseDivision.budgets.filter((b) => b.pools.find((bp) => bp.pool === poolId)?.differs).map((b) => ({ kind: "budget", budget: b.id })),
+      ]
+    : [];
+
+  const resetPool = () => {
+    if (!poolId || differingTargets.length === 0) return;
+    const changes = differingTargets.map((target) => ({ target, pool: poolId, share: null }));
+    void saveDraft(changes, `${poolNameById(baseDivision, poolId)}: same as everywhere`);
+  };
+
+  const texts = {};
+  const badKeys = [];
+  if (state.draft) {
+    for (const [k, entry] of state.draft.entries.entries()) texts[k] = entry.text;
+    for (const k of state.draft.parseErrors.keys()) badKeys.push(k);
+    if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
+  }
+
+  return h(
+    "section",
+    { class: "d-wrap", "aria-labelledby": "divide-t" },
+    h(
+      "header",
+      null,
+      h("h2", { id: "divide-t" }, "Shares"),
+      hasNamedBudgets && !state.loading && !state.addForm
+        ? renderProviderTabs({
+            doc,
+            h,
+            division: baseDivision,
+            selectedPoolId: poolId,
+            onSelect: (nextPoolId) => {
+              state.selectedPoolId = nextPoolId;
+              clearDraft();
+            },
+          })
+        : null,
+      action,
+    ),
+    state.loading
+      ? h("i", { class: "b-skel", style: "block-size:76px" })
+      : renderBar({
+          h,
+          division: displayDivision,
+          poolId,
+          vertical: state.narrow,
+          typing: state.draft?.typing ?? null,
+          texts,
+          badKeys,
+          disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
+          freshBudgetId,
+          dragState: state.drag,
+          onDragLive: (nextDrag) => {
+            state.drag = nextDrag;
+            render();
+          },
+          onDragCommit: (target, value, targetPoolId) => {
+            setDraftEntry(target, String(value), targetPoolId, { immediate: true });
+          },
+          onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
+          onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
+          onSave: () => void saveDraft(),
+          onCancel: clearDraft,
+        }),
+    !state.loading && !isUnreachable() && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+      ? renderSays(ctx, {
+          baseDivision,
+          target: state.draft?.typing?.target ?? null,
+          hint: !poolId
+            ? null
+            : differingTargets.length > 0
+              ? `Differs: ${andList(differingTargets.map((t) => targetName(baseDivision, t)))}`
+              : "Same as everywhere",
+          extra:
+            poolId && differingTargets.length > 0
+              ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
+              : null,
+        })
+      : null,
+  );
+}
+
+function renderAddBudget(ctx) {
+  const { doc, h, state, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const form = state.addForm;
+  const overview = state.overview;
+  if (!form || !overview) return null;
+  const baseDivision = overview.division;
+  const displayDivision = form.effect?.division ?? baseDivision;
+  const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+  const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+  const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
+  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
+  const coversWrong = form.tried && !isEpic && form.covers.length === 0;
+
+  const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
+  const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
+  const movedUseText = form.covers.length > 0 ? movedUseTextFromPreview(form.effect) : null;
+
+  const saysNodes = [];
+  if (form.plan?.estimate?.pools?.length) {
+    const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
+    const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
+    saysNodes.push(
+      h(
+        "p",
+        null,
+        `Estimate ${estList}. `,
+        shareParsed?.ok && !form.refusal
+          ? shortPools.length > 0
+            ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)
+            : h("span", { class: "b-success" }, "Covered.")
+          : null,
+      ),
+    );
+  }
+
+  if (form.shareText.trim() === "" && !form.tried) {
+    saysNodes.push(h("p", { class: "b-dim" }, `${pct(roomValue)} free`));
+  } else if (form.shareText.trim() === "" && form.tried) {
+    saysNodes.push(h("p", { class: "b-error" }, "Enter a share."));
+  } else if (shareParsed && !shareParsed.ok) {
+    saysNodes.push(h("p", { class: "b-error" }, shareParsed.message));
+  } else if (form.refusal) {
+    const limit = form.refusal.limit;
+    saysNodes.push(
+      h(
+        "p",
+        { class: "b-error" },
+        form.refusal.message,
+        limit
+          ? [
+              " ",
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "b-link b-strong",
+                  onclick: () => {
+                    form.shareText = String(limit.share);
+                    scheduleAddPreview(true);
+                  },
+                },
+                `Use ${pct(limit.share)}`,
+              ),
+            ]
+          : null,
+      ),
+    );
+  } else if (form.effect) {
+    const ch = form.effect.changes?.[0];
+    const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
+    const lines = renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null });
+    saysNodes.push(h("p", null, lines, leftText));
+
+    for (const offer of form.effect.offers ?? []) {
+      const poolName = poolNameById(displayDivision, offer.pool);
+      saysNodes.push(
+        h(
+          "p",
+          { class: "b-info" },
+          `To keep open on ${poolName}: `,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "b-link b-strong",
+              onclick: () => {
+                form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
+                scheduleAddPreview(true);
+              },
+            },
+            `${pct(offer.share)} on ${poolName}`,
+          ),
+        ),
+      );
+    }
+    for (const ex of form.exceptions) {
+      const poolName = poolNameById(displayDivision, ex.pool);
+      saysNodes.push(
+        h(
+          "p",
+          { class: "b-info" },
+          `${pct(ex.share)} on ${poolName}. `,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "b-link b-strong",
+              onclick: () => {
+                form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
+                scheduleAddPreview(true);
+              },
+            },
+            "Same as everywhere",
+          ),
+        ),
+      );
+    }
+  } else if (form.previewing) {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  }
+
+  if (form.savingStage === "checking") {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+  } else if (form.error) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
+  }
+
+  return h(
+    "form",
+    {
+      class: "b-place",
+      "aria-label": "Add a budget",
+      novalidate: true,
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeAddForm();
+        }
+      },
+      onsubmit: (e) => {
+        e.preventDefault();
+        void submitAddForm();
+      },
+    },
+    h(
+      "div",
+      { class: "b-place-grid" },
+      h(
+        "div",
+        { class: "b-fields" },
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "af-name" }, "Name"),
+          h("input", {
+            id: "af-name",
+            "data-focus": "af-name",
+            class: "b-input",
+            value: form.name,
+            maxlength: "100",
+            "aria-invalid": form.tried && !form.name.trim() ? "true" : null,
+            oninput: (e) => {
+              form.name = e.currentTarget.value;
+              scheduleAddPreview(false);
+            },
+          }),
+          form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+        ),
+        !form.first && !form.owner
+          ? h(
+              "div",
+              { class: "b-f" },
+              h("label", { for: "af-in" }, "Part of"),
+              h(
+                "select",
+                {
+                  id: "af-in",
+                  "data-focus": "af-in",
+                  class: "b-input",
+                  value: form.product ?? "",
+                  onchange: (e) => {
+                    form.product = e.currentTarget.value || null;
+                    scheduleAddPreview(true);
+                  },
+                },
+                h("option", { value: "" }, "None"),
+                products.map((prod) => h("option", { value: prod.id }, prod.name)),
+              ),
+            )
+          : null,
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "af-share" }, "Share"),
+          h(
+            "div",
+            { class: "b-share-line" },
+            h(
+              "span",
+              { class: "b-field" },
+              h("input", {
+                id: "af-share",
+                "data-focus": "af-share",
+                type: "text",
+                inputmode: "decimal",
+                autocomplete: "off",
+                value: form.shareText,
+                "aria-describedby": "af-says",
+                "aria-invalid": shareInvalid ? "true" : null,
+                oninput: (e) => {
+                  form.shareText = e.currentTarget.value;
+                  scheduleAddPreview(false);
+                },
+              }),
+              h("span", null, "%"),
+            ),
+            h("span", { class: "b-dim" }, "of every provider’s week"),
+          ),
+          renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }),
+          h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }, saysNodes),
+        ),
+        form.first
+          ? h(
+              "div",
+              { class: "b-f" },
+              h("label", { for: "af-res" }, "Reserve"),
+              h(
+                "div",
+                { class: "b-share-line" },
+                h(
+                  "span",
+                  { class: "b-field" },
+                  h("input", {
+                    id: "af-res",
+                    "data-focus": "af-res",
+                    type: "text",
+                    inputmode: "decimal",
+                    autocomplete: "off",
+                    value: form.reserveText,
+                    oninput: (e) => {
+                      form.reserveText = e.currentTarget.value;
+                      scheduleAddPreview(false);
+                    },
+                  }),
+                  h("span", null, "%"),
+                ),
+                h("span", { class: "b-dim" }, "of every provider’s week"),
+              ),
+            )
+          : null,
+      ),
+      renderCovers({
+        doc,
+        h,
+        overview,
+        value: form.covers,
+        movedUseText,
+        onChange: (next) => {
+          form.covers = next;
+          scheduleAddPreview(true);
+        },
+        epic: isEpic,
+        wrong: coversWrong,
+        query: form.query,
+        onQueryChange: (q) => {
+          form.query = q;
+          render();
+        },
+        idPrefix: "add-cov",
+      }),
+    ),
+    h(
+      "footer",
+      { class: "b-acts" },
+      h(
+        "button",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(form.savingStage) || form.previewing },
+        form.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
+        form.savingStage === "checking" ? "Checking…" : form.savingStage === "saving" ? "Adding…" : form.pendingChangeId && form.error ? "Try again" : "Add budget",
+      ),
+      btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(form.savingStage), onclick: closeAddForm }),
+    ),
+  );
+}
+
+function renderEditBudget(ctx, budget, division) {
+  const { doc, h, state, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const overview = state.overview;
+  const editing = state.editForm;
+  const isEpic = Boolean(budget.product || budget.id.includes("/"));
+  const parentName = budget.product ? division.budgets.find((b) => b.id === budget.product)?.name ?? null : null;
+  const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
+
+  return h(
+    "form",
+    {
+      class: "b-detail",
+      "aria-label": `Edit ${budget.name}`,
+      novalidate: true,
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          state.editForm = null;
+          setPendingFocus(`edit-btn-${budget.id}`);
+          render();
+        }
+      },
+      onsubmit: (e) => {
+        e.preventDefault();
+        void submitEditForm();
+      },
+    },
+    h(
+      "div",
+      { class: "b-place-grid" },
+      h(
+        "div",
+        { class: "b-fields" },
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: `ef-${budget.id}` }, "Name"),
+          h("input", {
+            id: `ef-${budget.id}`,
+            "data-focus": `ef-name-${budget.id}`,
+            class: "b-input",
+            value: editing.name,
+            maxlength: "100",
+            "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
+            oninput: (e) => {
+              editing.name = e.currentTarget.value;
+            },
+          }),
+          editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+        ),
+        editing.savingStage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
+        editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
+      ),
+      renderCovers({
+        doc,
+        h,
+        overview,
+        value: editing.covers,
+        initialCovers: budget.covers ?? [],
+        parentName,
+        onChange: (next) => {
+          editing.covers = next;
+          render();
+        },
+        selfId: budget.id,
+        epic: isEpic,
+        wrong: coversWrong,
+        query: editing.query,
+        onQueryChange: (q) => {
+          editing.query = q;
+          render();
+        },
+        idPrefix: `edit-${budget.id}`,
+      }),
+    ),
+    h(
+      "footer",
+      { class: "b-acts" },
+      h(
+        "button",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editing.savingStage) },
+        editing.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
+        editing.savingStage === "checking" ? "Checking…" : editing.pendingChangeId && editing.error ? "Try again" : "Save",
+      ),
+      btn({
+        kind: "b-ghost",
+        text: "Cancel",
+        disabled: Boolean(editing.savingStage),
+        onclick: () => {
+          state.editForm = null;
+          setPendingFocus(`edit-btn-${budget.id}`);
+          render();
+        },
+      }),
+      btn({
+        kind: "b-ghost b-danger b-end",
+        iconName: "trash-2",
+        text: "Remove budget",
+        disabled: Boolean(editing.savingStage) || mutationsDisabled(),
+        onclick: () => {
+          state.openedBudgetId = null;
+          state.editForm = null;
+          void runAction({
+            key: `rm-budget-${budget.id}`,
+            action: "budget.remove",
+            payload: { budget: budget.id },
+            summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+          });
+        },
+      }),
+    ),
+  );
+}
+
+// === budgets.mjs ===
+// Table and phone cards of budgets, provider cells, mini bars, expanded budget details
+// (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
+function renderMini(h, { used, share, forecast, line, borrowed }) {
+  const widthPct = (value) => (share > 0 ? Math.min(100, (100 * value) / share) : value > 0 ? 100 : 0);
+  return h(
+    "span",
+    { class: "b-mini" },
+    forecast !== null && forecast !== undefined ? h("i", { class: "b-mini-f", style: `inline-size:${widthPct(forecast)}%` }) : null,
+    h("i", { style: `inline-size:${widthPct(used)}%` }),
+    line !== null && line !== undefined && share > 0
+      ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, (100 * line) / share)}%, calc(100% - 1px))` })
+      : null,
+    borrowed > 0 && share > 0 ? h("u", { style: `inline-size:max(5px, ${(100 * borrowed) / share}%)` }) : null,
+  );
+}
+
+function renderSliceStatus(ctx, slice) {
+  const { doc, h, budgetsNotApplied } = ctx;
+  if (!slice || (slice.share === 0 && slice.used === 0)) return null;
+  const notApplied = budgetsNotApplied();
+  if (slice.state === "closed") {
+    if (notApplied) return h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied");
+    const until = slice.reopens ? ` until ${formatReopens(slice.reopens)}` : "";
+    return h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${until}`);
+  }
+  if (notApplied) return null;
+  if (slice.state === "narrowed") return h("span", { class: "b-state b-warning" }, createIcon(doc, "gauge"), "One at a time");
+  if (slice.loan && slice.loan.borrowed > 0) {
+    return h("span", { class: "b-state b-info" }, createIcon(doc, "arrow-right", "b-in"), `Borrowed ${pct(slice.loan.borrowed)}`);
+  }
+  if (slice["runs-out-at"]) {
+    return h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), `Runs out ${formatShortTime(slice["runs-out-at"])}`);
+  }
+  if (slice.lent > 0) return h("span", { class: "b-state b-muted" }, createIcon(doc, "arrow-right"), `Lent ${pct(slice.lent)}`);
+  return null;
+}
+
+function spokenSlice(slice) {
+  const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
+  if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
+  if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
+  if (slice.loan?.borrowed > 0) parts.push(`${pct(slice.loan.borrowed)} borrowed`);
+  if (slice.lent > 0) parts.push(`${pct(slice.lent)} lent`);
+  if (slice["runs-out-at"]) parts.push(`runs out ${formatShortTime(slice["runs-out-at"])}`);
+  if (slice.state === "closed" && slice.reopens) parts.push(`closed until ${formatReopens(slice.reopens)}`);
+  return parts.join(", ");
+}
+
+function renderCourse(ctx, budget, division) {
+  const { doc, h, mutationsDisabled, startTypingShare } = ctx;
+  const pools = division.pools ?? [];
+  const estimate = budget.estimate;
+  const entries = pools.map((pool) => {
+    const bp = budget.pools.find((x) => x.pool === pool.id);
+    const estPool = estimate?.pools.find((ep) => ep.pool === pool.id) ?? null;
+    return { pool, bp, slice: bp?.own, estPool };
+  });
+
+  const maxScale =
+    Math.max(
+      1,
+      ...entries.map(({ slice, estPool }) => {
+        if (!slice) return 1;
+        const heading = estPool ? Math.max(slice.used + estPool["still-needs"], estPool.estimated) : slice.forecast ?? slice.used;
+        return Math.max(slice.share, slice.used, Math.min(heading, Math.max(slice.share * 1.5, slice.used)));
+      }),
+    ) * 1.02;
+  const widthOf = (n) => `${Math.min(100, (100 * Math.max(0, n)) / maxScale)}%`;
+  const budgetNameById = (id) => division.budgets.find((b) => b.id === id)?.name ?? id;
+
+  const nodes = [];
+  if (estimate) {
+    const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
+    const offer = estimate["offers-share"];
+    if (tasksText || offer !== null) {
+      nodes.push(
+        h(
+          "p",
+          { class: "b-inline" },
+          tasksText ? h("span", null, tasksText) : null,
+          offer !== null
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "b-link b-strong",
+                  disabled: mutationsDisabled(),
+                  onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
+                },
+                `Raise to ${pct(offer)}`,
+              )
+            : null,
+        ),
+      );
+    }
+  }
+
+  for (const { pool, slice, estPool } of entries) {
+    if (!slice) continue;
+    const nowSummary = (() => {
+      if (estPool) {
+        const base = slice.used > 0 ? `Needs ${pct(estPool.needs)}` : `Estimate ${pct(estPool.estimated)}`;
+        return slice.used > 0 && estPool.estimated !== estPool.needs ? `${base}, estimate ${pct(estPool.estimated)}` : base;
+      }
+      if (slice.forecast === null) return null;
+      if (slice["runs-out-at"]) return `Runs out ${formatShortTime(slice["runs-out-at"])}`;
+      if (slice.state === "closed") return null;
+      if (slice.leaves !== null && slice.leaves > 0) return `Leaves ${pct(Math.round(slice.leaves))}`;
+      return null;
+    })();
+
+    const loanParts = [];
+    if (slice.loan) {
+      if (slice.loan.borrowed > 0) {
+        if (slice.loan.from?.length > 0) {
+          const fromText = andList(slice.loan.from.map((f) => `${budgetNameById(f.budget)} ${pct(f.lent)}`));
+          loanParts.push(`Borrowed ${pct(slice.loan.borrowed)}: ${fromText}`);
+        } else {
+          loanParts.push(`Borrowed ${pct(slice.loan.borrowed)}`);
+        }
+      }
+      if (slice.loan["open-now"] > 0 || slice.loan["by-the-reset"] > 0) {
+        const resetDay = pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "reset";
+        loanParts.push(`${pct(slice.loan["open-now"])} open now, about ${pct(slice.loan["by-the-reset"])} by ${resetDay}`);
+      }
+    }
+    if (slice.lent > 0) loanParts.push(`Lent ${pct(slice.lent)}`);
+    if (slice["back-from-reserve"] > 0 && slice["runs-out-at"]) {
+      loanParts.push(`Reserve covers ${pct(slice["back-from-reserve"])}`);
+    }
+
+    const workParts = estPool?.used?.length ? estPool.used : null;
+    const forecastExtra = estPool ? estPool["still-needs"] : slice.forecast !== null && slice.forecast > slice.used ? Math.min(slice.forecast, maxScale) - slice.used : 0;
+
+    nodes.push(
+      h(
+        "div",
+        { class: "b-est" },
+        h(
+          "div",
+          { class: "b-est-top" },
+          createProviderMark(doc, pool.provider, 16),
+          h("b", null, pool.name),
+          h("span", { class: "b-num" }, `${round1(slice.used)} of ${pct(slice.share)}`),
+          nowSummary ? h("span", { class: "b-dim" }, nowSummary) : null,
+          slice.state === "closed" || slice.state === "narrowed" ? renderSliceStatus(ctx, slice) : null,
+        ),
+        h(
+          "div",
+          {
+            class: "b-est-bar",
+            role: "img",
+            "aria-label": `${pool.name}: ${spokenSlice(slice)}`,
+            title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
+          },
+          h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
+          workParts
+            ? workParts.map((part, idx) =>
+                h("i", { class: `b-p${Math.min(idx + 1, 3)}`, style: `inline-size:${widthOf(part.used)}`, title: `${workTypeLabel(part["work-type"])} ${pct(part.used)}` }),
+              )
+            : h("i", { class: "b-p1", style: `inline-size:${widthOf(slice.used)}` }),
+          forecastExtra > 0 ? h("i", { class: "b-p4", style: `inline-size:${widthOf(forecastExtra)}` }) : null,
+          slice.line !== null ? h("b", { style: `inset-inline-start:max(1px, ${widthOf(slice.line)})` }) : null,
+          h("s", { style: `inset-inline-start:${widthOf(slice.share)}` }),
+        ),
+        workParts
+          ? h(
+              "ul",
+              { class: "b-key" },
+              workParts.map((part, idx) => h("li", null, h("i", { class: `b-p${Math.min(idx + 1, 3)}` }), `${workTypeLabel(part["work-type"])} `, h("b", null, pct(part.used)))),
+              estPool["still-needs"] > 0 ? h("li", null, h("i", { class: "b-p4" }), "Still needed ", h("b", null, pct(estPool["still-needs"]))) : null,
+            )
+          : null,
+        loanParts.length > 0 ? h("p", { class: "b-loan" }, loanParts.map((text) => h("span", null, text))) : null,
+      ),
+    );
+  }
+  return h("div", { class: "b-course" }, nodes);
+}
+
+function renderLendsSwitch(ctx, budget) {
+  const { h, state, mutationsDisabled, runAction } = ctx;
+  const busy = state.pendingAction?.key === `lends-${budget.id}`;
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "b-switch",
+      role: "switch",
+      "data-focus": `lends-${budget.id}`,
+      "aria-checked": String(Boolean(budget.lends)),
+      disabled: mutationsDisabled() || busy,
+      onclick: () => {
+        const next = !budget.lends;
+        void runAction({
+          key: `lends-${budget.id}`,
+          action: "lending.save",
+          payload: { budget: budget.id, lends: next },
+          summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+        });
+      },
+    },
+    h("i"),
+    "Lends unused share",
+  );
+}
+
+function renderDetail(ctx, budget, division) {
+  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openEditForm } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const overview = state.overview;
+  if (state.editForm?.budgetId === budget.id) {
+    return renderEditBudget(ctx, budget, division);
+  }
+
+  const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
+  const coversWords = describeCovers(budget.covers, overview);
+  const narrowedPools = budgetsNotApplied()
+    ? []
+    : division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed");
+  const hasEpics = division.budgets.some((b) => b.product === budget.id);
+  const held = budgetsNotApplied() ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
+
+  return h(
+    "div",
+    { class: "b-detail" },
+    h(
+      "div",
+      { class: "b-detail-top" },
+      h("p", { class: "b-dim" }, parent ? `In ${parent.name}. ` : null, coversWords ? `Covers ${coversWords}` : null),
+      h(
+        "div",
+        { class: "b-acts" },
+        renderLendsSwitch(ctx, budget),
+        btn({
+          iconName: "pencil",
+          text: "Edit budget",
+          focusId: `edit-btn-${budget.id}`,
+          disabled: mutationsDisabled(),
+          onclick: () => openEditForm(budget),
+        }),
+      ),
+    ),
+    narrowedPools.length > 0
+      ? h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span", null, `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`))
+      : null,
+    !hasEpics ? renderCourse(ctx, budget, division) : null,
+    held.length > 0 ? h("div", null, h("h3", null, "Held"), renderHeldList(ctx, held)) : null,
+  );
+}
+
+function renderProjectRow(ctx, ws, project, firstRun) {
+  const { doc, h, state, mutationsDisabled, openAddForm } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const key = `project:${ws.id}/${project.id}`;
+  if (state.addForm?.key === key) {
+    return h("li", { class: "b-adding" }, renderAddBudget(ctx));
+  }
+  const pools = state.overview.division.pools;
+  const usedOn = (poolId) => project.used.find((u) => u.pool === poolId)?.used ?? 0;
+  return h(
+    "li",
+    null,
+    h("span", { class: "b-grow" }, h("b", null, project.name), h("span", { class: "b-dim" }, `on ${ws.name}`)),
+    h(
+      "span",
+      { class: "b-uses" },
+      pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
+    ),
+    btn({
+      text: "Add budget",
+      disabled: mutationsDisabled(),
+      ariaLabel: `Add a budget for ${project.name}`,
+      focusId: `add-proj-${ws.id}-${project.id}`,
+      onclick: () =>
+        openAddForm({
+          key,
+          name: project.name,
+          covers: [{ kind: "project", workspace: ws.id, project: project.id }],
+          first: firstRun,
+        }),
+    }),
+  );
+}
+
+function renderLoose(ctx, unassignedBudget) {
+  const { h, state } = ctx;
+  const workspaces = state.overview?.workspaces ?? [];
+  const looseProjects = [];
+  for (const ws of workspaces) {
+    if (ws["covered-by"]) continue;
+    for (const proj of ws.projects ?? []) {
+      if (!proj["covered-by"]) looseProjects.push({ ws, proj });
+    }
+  }
+  return [
+    h("div", { class: "b-detail b-loose" }, h("div", { class: "b-detail-top" }, h("span"), renderLendsSwitch(ctx, unassignedBudget))),
+    looseProjects.length > 0
+      ? h("ul", { class: "b-list b-projects b-nest" }, looseProjects.map(({ ws, proj }) => renderProjectRow(ctx, ws, proj, false)))
+      : h("p", { class: "b-empty b-nest" }, "No uncovered projects"),
+  ];
+}
+
+function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = false }) {
+  const { doc, h, state, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const target = { kind: "budget", budget: budget.id };
+  const key = targetKey(target);
+  const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === key && state.draft.typing.poolId === pool.id;
+  const rowShare = budget.share;
+  const cellShare = wholeRow ? bp.share : slice.share;
+  const cellUsed = wholeRow ? bp.used : slice.used;
+  const differs = editable && bp.differs;
+  const showOf = cellShare !== rowShare || isTyping;
+
+  const numberLine = h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
+  // Broam's `BudgetOnPool` has no whole-product `line` (only `own.line` for Everything else).
+  const mini = renderMini(h, {
+    used: cellUsed,
+    share: cellShare,
+    forecast: wholeRow ? bp.forecast : slice.forecast,
+    line: wholeRow ? null : slice.line,
+    borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
+  });
+  const status = wholeRow ? null : renderSliceStatus(ctx, slice);
+  const differsTag = differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
+
+  if (isTyping) {
+    return h(
+      "div",
+      { class: "b-cell b-still b-typing" },
+      h(
+        "span",
+        { class: "b-inline" },
+        numberLine,
+        renderShareControl({
+          h,
+          focusId: `cell-share-${key}-${pool.id}`,
+          name: budget.name,
+          label: `${budget.name}’s share of ${pool.name}, in percent`,
+          value: cellShare,
+          text: state.draft.entries.get(key)?.text,
+          typing: true,
+          bad: state.draft.parseErrors.has(key) || (state.draft.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key),
+          onText: (t) => setDraftEntry(target, t, pool.id),
+          onSave: () => void saveDraft(),
+          onCancel: clearDraft,
+        }),
+      ),
+      mini,
+      status,
+      differsTag,
+    );
+  }
+
+  if (!editable) {
+    return h("div", { class: "b-cell b-still" }, numberLine, mini, status, differsTag);
+  }
+
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "b-cell",
+      disabled: mutationsDisabled(),
+      "data-focus": `cell-${key}-${pool.id}`,
+      "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice)}. Change for ${pool.name} only`,
+      onclick: () => startTypingShare(target, "row", pool.id),
+    },
+    numberLine,
+    mini,
+    status,
+    differsTag,
+    createIcon(doc, "pencil", "b-pen"),
+  );
+}
+
+function renderRows(ctx, { baseDivision, displayDivision }) {
+  const { doc, h, state, budgetsNotApplied, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, render } = ctx;
+  const pools = displayDivision.pools ?? [];
+  const cols = pools.length + 2;
+  const heldCount = (id) => (state.loading || budgetsNotApplied() ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
+  const out = [];
+
+  const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
+    const key = target ? targetKey(target) : null;
+    const typing = key && state.draft?.typing?.at === "row" && state.draft.typing.key === key ? state.draft.typing : null;
+    const open = state.openedBudgetId === id;
+
+    const labelNode = twist
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "b-name b-twist",
+            "data-focus": `twist-${id}`,
+            "aria-expanded": String(open),
+            onclick: () => {
+              state.openedBudgetId = open ? null : id;
+              state.editForm = null;
+              render();
+            },
+          },
+          createIcon(doc, open ? "chevron-down" : "chevron-right"),
+          name,
+        )
+      : h("span", { class: "b-plain", title }, name);
+
+    const shareNode =
+      shareValue === null
+        ? null
+        : state.loading
+          ? h("i", { class: "b-skel", style: "inline-size:36px" })
+          : target
+            ? renderShareControl({
+                h,
+                focusId: `row-share-${key}`,
+                name,
+                value: shareValue,
+                text: state.draft?.entries.get(key)?.text,
+                typing: Boolean(typing && typing.poolId === null),
+                disabled: mutationsDisabled(),
+                bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
+                onType: () => startTypingShare(target, "row", null),
+                onText: (t) => setDraftEntry(target, t, null),
+                onSave: () => void saveDraft(),
+                onCancel: clearDraft,
+              })
+            : h("span", { class: "d-num d-still" }, pct(shareValue));
+
+    const saysNode = typing
+      ? renderSays(ctx, {
+          baseDivision,
+          target,
+          hint: typing.poolId
+            ? `${poolNameById(baseDivision, typing.poolId)} only. Elsewhere ${
+                target.kind === "reserve"
+                  ? pct(baseDivision.reserve.share)
+                  : pct(baseDivision.budgets.find((b) => b.id === target.budget)?.share ?? 0)
+              }`
+            : null,
+        })
+      : null;
+
+    const cls = `${sub ? "b-sub-row" : ""}${dim ? " b-dim" : ""}`.trim();
+
+    if (state.narrow) {
+      out.push(
+        h(
+          "li",
+          { id: `row-${id}`, class: `c-row ${cls}`.trim() },
+          h(
+            "div",
+            { class: "c-top" },
+            labelNode,
+            keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
+            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+            h("span", { class: "b-end" }, shareNode),
+          ),
+          typing && !typing.poolId ? saysNode : null,
+          h(
+            "div",
+            { class: "c-uses" },
+            pools.map((pool) => [
+              h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14), renderCell(pool)),
+              typing?.poolId === pool.id ? saysNode : null,
+            ]),
+          ),
+          detailNode,
+        ),
+      );
+    } else {
+      out.push(
+        h(
+          "tr",
+          { id: `row-${id}`, class: open || typing ? "b-opened" : null },
+          h(
+            "th",
+            { scope: "row", class: cls || null },
+            labelNode,
+            keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
+            count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+          ),
+          h("td", { class: "b-share-cell" }, shareNode),
+          pools.map((pool) => h("td", null, renderCell(pool))),
+        ),
+      );
+      if (saysNode) out.push(h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, saysNode)));
+      if (detailNode) out.push(h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, detailNode)));
+    }
+  };
+
+  const budgets = displayDivision.budgets;
+  for (const b of budgets) {
+    if (b.id === "unassigned" || b.product !== null) continue;
+    const epics = budgets.filter((e) => e.product === b.id);
+    const hasEpics = epics.length > 0;
+    emitRow({
+      id: b.id,
+      name: b.name,
+      target: { kind: "budget", budget: b.id },
+      shareValue: b.share,
+      twist: true,
+      keeps: !b.lends,
+      count: hasEpics ? 0 : heldCount(b.id),
+      renderCell: (pool) => {
+        const bp = b.pools.find((x) => x.pool === pool.id);
+        return bp ? renderBudgetCell(ctx, { budget: b, pool, bp, slice: bp.own, editable: true, wholeRow: hasEpics }) : null;
+      },
+      detailNode: state.openedBudgetId === b.id ? renderDetail(ctx, b, displayDivision) : null,
+    });
+
+    for (const epic of epics) {
+      emitRow({
+        id: epic.id,
+        name: epic.name,
+        target: { kind: "budget", budget: epic.id },
+        sub: true,
+        shareValue: epic.share,
+        twist: true,
+        keeps: !epic.lends,
+        count: heldCount(epic.id),
+        renderCell: (pool) => {
+          const bp = epic.pools.find((x) => x.pool === pool.id);
+          return bp ? renderBudgetCell(ctx, { budget: epic, pool, bp, slice: bp.own, editable: true }) : null;
+        },
+        detailNode: state.openedBudgetId === epic.id ? renderDetail(ctx, epic, displayDivision) : null,
+      });
+    }
+
+    if (hasEpics) {
+      emitRow({
+        id: `${b.id}-rest`,
+        name: "Everything else",
+        sub: true,
+        dim: true,
+        shareValue: b["share-beside-epics"],
+        count: heldCount(b.id),
+        renderCell: (pool) => {
+          const bp = b.pools.find((x) => x.pool === pool.id);
+          return bp
+            ? renderBudgetCell(ctx, {
+                budget: { ...b, share: b["share-beside-epics"] },
+                pool,
+                bp: { ...bp, share: bp.own.share, differs: false },
+                slice: bp.own,
+                editable: false,
+              })
+            : null;
+        },
+      });
+    }
+  }
+
+  const unassigned = budgets.find((b) => b.id === "unassigned");
+  if (unassigned) {
+    emitRow({
+      id: "unassigned",
+      name: unassigned.name,
+      shareValue: unassigned.share,
+      twist: true,
+      keeps: !unassigned.lends,
+      count: heldCount("unassigned"),
+      renderCell: (pool) => {
+        const bp = unassigned.pools.find((x) => x.pool === pool.id);
+        return bp ? renderBudgetCell(ctx, { budget: unassigned, pool, bp, slice: bp.own, editable: false }) : null;
+      },
+      detailNode: state.openedBudgetId === "unassigned" ? renderLoose(ctx, unassigned) : null,
+    });
+  }
+
+  // Reserve row
+  const reserve = displayDivision.reserve;
+  emitRow({
+    id: "reserve",
+    name: "Reserve",
+    target: { kind: "reserve" },
+    shareValue: reserve.share,
+    renderCell: (pool) => {
+      const rp = reserve.pools.find((x) => x.pool === pool.id);
+      if (!rp) return null;
+      const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === "reserve" && state.draft.typing.poolId === pool.id;
+      if (isTyping) {
+        return h(
+          "div",
+          { class: "b-cell b-still b-typing" },
+          renderShareControl({
+            h,
+            focusId: `cell-share-reserve-${pool.id}`,
+            name: "Reserve",
+            label: `Reserve on ${pool.name}, in percent`,
+            value: rp.share,
+            text: state.draft.entries.get("reserve")?.text,
+            typing: true,
+            bad: state.draft.parseErrors.has("reserve") || state.draft.refusal?.limit?.target?.kind === "reserve",
+            onText: (t) => setDraftEntry({ kind: "reserve" }, t, pool.id),
+            onSave: () => void saveDraft(),
+            onCancel: clearDraft,
+          }),
+        );
+      }
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "b-cell",
+          disabled: mutationsDisabled(),
+          "data-focus": `cell-reserve-${pool.id}`,
+          "aria-label": `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`,
+          onclick: () => startTypingShare({ kind: "reserve" }, "row", pool.id),
+        },
+        h("span", { class: "b-num" }, rp.left !== null ? [pct(rp.left), " ", h("span", { class: "b-dim" }, "left")] : pct(rp.share)),
+        rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
+        createIcon(doc, "pencil", "b-pen"),
+      );
+    },
+  });
+
+  // Used elsewhere / before measuring / not divided (emitRow already adds the provider mark on phone)
+  const hasOutsideRow =
+    !state.narrow ||
+    pools.some((p) => (p.outside ?? 0) > 0 || (p["before-measuring"] ?? 0) > 0 || (p["not-divided"] ?? 0) > 0);
+  if (hasOutsideRow) {
+    emitRow({
+      id: "outside",
+      name: "Used elsewhere",
+      dim: true,
+      title: "Outside your environments",
+      renderCell: (pool) =>
+        h(
+          "div",
+          { class: "b-cell b-still" },
+          h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
+          pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
+          pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
+        ),
+    });
+  }
+
+  return out;
+}
+
+// === limits.mjs ===
+// Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
+function createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+  let capPreviewController = null;
+  let capPreviewTimer = null;
+
+  const clearCapTimer = () => {
+    if (capPreviewTimer !== null) clearTimeout(capPreviewTimer);
+    capPreviewTimer = null;
+  };
 
   function openCapEdit({ workType = null, poolId = null, text = "" }) {
     capPreviewController?.abort();
-    capPreviewTimer = clearTimer(capPreviewTimer);
+    clearCapTimer();
     const existingTypes = new Set((state.overview?.division?.caps ?? []).map((c) => c["work-type"]));
     const available = (state.overview?.["work-types"] ?? []).map((wt) => wt["work-type"]).filter((slug) => !existingTypes.has(slug));
     const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((slug) => !existingTypes.has(slug));
@@ -2184,14 +4023,14 @@ function mountBudgetPage({ element, host, signal }) {
       pendingChangeId: null,
       error: null,
     };
-    pendingFocusKey = workType ? `cap-input-${workType}-${poolId ?? "all"}` : "cap-input-new";
+    setPendingFocus(workType ? `cap-input-${workType}-${poolId ?? "all"}` : "cap-input-new");
     if (text !== "") scheduleCapPreview(true);
     render();
   }
 
   function closeCapEdit() {
     capPreviewController?.abort();
-    capPreviewTimer = clearTimer(capPreviewTimer);
+    clearCapTimer();
     state.capEdit = null;
     render();
   }
@@ -2206,14 +4045,14 @@ function mountBudgetPage({ element, host, signal }) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
-    capPreviewTimer = clearTimer(capPreviewTimer);
+    clearCapTimer();
     cap.error = null;
     cap.pendingChangeId = null;
+    cap.effect = null;
 
     const workType = resolvedCapWorkType(cap);
     if (!workType || cap.text.trim() === "") {
       cap.previewing = false;
-      cap.effect = null;
       cap.refusal = null;
       cap.parseError = null;
       render();
@@ -2222,7 +4061,6 @@ function mountBudgetPage({ element, host, signal }) {
     const parsed = parsePercentInput(cap.text);
     if (!parsed.ok) {
       cap.previewing = false;
-      cap.effect = null;
       cap.refusal = null;
       cap.parseError = parsed.message;
       render();
@@ -2279,24 +4117,20 @@ function mountBudgetPage({ element, host, signal }) {
     cap.pendingChangeId = changeId;
     cap.savingStage = "saving";
     cap.error = null;
+    clearToast();
     render();
 
-    const answer = await submitChange(
-      host,
-      "shares.save",
-      { changes },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.capEdit === cap) {
-            cap.savingStage = stage;
-            render();
-          }
-        },
+    const answer = await submitChange(host, "shares.save", { changes }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.capEdit === cap) {
+          cap.savingStage = stage;
+          render();
+        }
       },
-    );
+    });
     if (signal?.aborted) return;
 
     if (answer.ok) {
@@ -2324,12 +4158,975 @@ function mountBudgetPage({ element, host, signal }) {
     render();
   }
 
-  // ---- Generic single-press action with lost-answer retry --------------------------------------------
+  function dispose() {
+    capPreviewController?.abort();
+    clearCapTimer();
+  }
+
+  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange, dispose };
+}
+
+function renderLimits(ctx, division) {
+  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const overview = state.overview;
+  const pools = division.pools ?? [];
+  const caps = division.caps ?? [];
+  const cols = pools.length + 2;
+  const capEdit = state.capEdit;
+  const notApplied = budgetsNotApplied();
+  const heldByType = (slug) => (notApplied ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
+
+  const makeCapInput = (label, focusId) =>
+    h(
+      "span",
+      { class: "b-field d-field" },
+      h("input", {
+        type: "text",
+        inputmode: "decimal",
+        autocomplete: "off",
+        "data-focus": focusId,
+        "aria-label": label,
+        value: capEdit.text,
+        "aria-invalid": capEdit.parseError || capEdit.refusal ? "true" : null,
+        oninput: (e) => {
+          capEdit.text = e.currentTarget.value;
+          scheduleCapPreview(false);
+        },
+        onkeydown: (e) => {
+          if (e.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void submitCapChange();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            closeCapEdit();
+          }
+        },
+      }),
+      h("span", null, "%"),
+    );
+
+  const renderCapSays = (existingCap) => {
+    if (!capEdit) return null;
+    const workType = resolvedCapWorkType(capEdit);
+    const wtInfo = (overview["work-types"] ?? []).find((w) => w["work-type"] === workType);
+    const lines = [];
+    if (capEdit.parseError) {
+      lines.push(h("p", { class: "b-error" }, capEdit.parseError));
+    } else if (capEdit.refusal) {
+      lines.push(h("p", { class: "b-error" }, capEdit.refusal.message));
+    } else if (capEdit.effect) {
+      const effNodes = renderEffectLines({
+        h,
+        division: capEdit.effect.division,
+        effect: capEdit.effect,
+        primaryTargetKey: `cap:${workType}`,
+      });
+      lines.push(h("p", null, effNodes.length ? effNodes : h("span", { class: "b-dim" }, `At most ${pct(parsePercentInput(capEdit.text).value)}.`)));
+    } else if (capEdit.previewing) {
+      lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+    } else if (capEdit.poolId && existingCap) {
+      lines.push(h("p", { class: "b-dim" }, `${poolNameById(division, capEdit.poolId)} only. Elsewhere ${pct(existingCap.share)}`));
+    } else if (wtInfo?.used?.length) {
+      lines.push(h("p", { class: "b-dim" }, `Used ${andList(wtInfo.used.map((u) => `${pct(u.used)} of ${poolNameById(division, u.pool)}`))}`));
+    }
+
+    if (capEdit.savingStage === "checking") {
+      lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
+    } else if (capEdit.error) {
+      lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
+    }
+
+    const capPool = existingCap && capEdit.poolId ? existingCap.pools.find((p) => p.pool === capEdit.poolId) : null;
+    const limit = capEdit.refusal?.limit;
+    const primary = limit
+      ? btn({
+          kind: "b-primary",
+          text: `Use ${pct(limit.share)}`,
+          onclick: () => {
+            capEdit.text = String(limit.share);
+            scheduleCapPreview(true);
+          },
+        })
+      : btn({
+          kind: "b-primary",
+          text: capEdit.savingStage === "checking" ? "Checking…" : capEdit.pendingChangeId && capEdit.error ? "Try again" : existingCap ? "Save" : "Add limit",
+          disabled: Boolean(capEdit.savingStage) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || (!capEdit.effect && !capEdit.pendingChangeId),
+          onclick: () => void submitCapChange(),
+        });
+
+    return h(
+      "div",
+      { class: "d-says" },
+      h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
+      h(
+        "div",
+        { class: "b-acts" },
+        primary,
+        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) }) : null,
+        btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(capEdit.savingStage), onclick: closeCapEdit }),
+        existingCap && !capEdit.poolId
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) })
+          : null,
+      ),
+    );
+  };
+
+  const addButton = btn({
+    iconName: "plus",
+    text: "Add limit",
+    focusId: "add-limit-btn",
+    disabled: mutationsDisabled(),
+    onclick: () => openCapEdit({ workType: null }),
+  });
+
+  const newLimitForm = (() => {
+    if (!capEdit || capEdit.workType !== null) return null;
+    const capped = new Set(caps.map((c) => c["work-type"]));
+    const seen = (overview["work-types"] ?? []).map((w) => w["work-type"]).filter((s) => !capped.has(s));
+    const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((s) => !capped.has(s));
+    const options = [...new Set([...seen, ...defaults])];
+    return h(
+      "div",
+      { class: "b-place b-new-limit" },
+      h(
+        "div",
+        { class: "b-inline" },
+        h(
+          "select",
+          {
+            class: "b-input",
+            "data-focus": "cap-type-select",
+            "aria-label": "Type of work",
+            value: capEdit.selectedType,
+            onchange: (e) => {
+              capEdit.selectedType = e.currentTarget.value;
+              scheduleCapPreview(true);
+            },
+          },
+          options.map((slug) => h("option", { value: slug }, workTypeLabel(slug))),
+          h("option", { value: "__custom__" }, "Other…"),
+        ),
+        capEdit.selectedType === "__custom__"
+          ? h("input", {
+              type: "text",
+              class: "b-input",
+              "data-focus": "cap-custom-type",
+              "aria-label": "Type of work name",
+              placeholder: "e.g. testing",
+              value: capEdit.customType,
+              oninput: (e) => {
+                capEdit.customType = e.currentTarget.value;
+                scheduleCapPreview(false);
+              },
+            })
+          : null,
+        makeCapInput(`Limit for ${workTypeLabel(resolvedCapWorkType(capEdit)) || "type of work"}, in percent`, "cap-input-new"),
+      ),
+      renderCapSays(null),
+    );
+  })();
+
+  const capShareControl = (cap) => {
+    const label = workTypeLabel(cap["work-type"]);
+    if (capEdit?.workType === cap["work-type"] && capEdit.poolId === null) {
+      return makeCapInput(`Limit for ${label}, in percent`, `cap-input-${cap["work-type"]}-all`);
+    }
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "d-num",
+        disabled: mutationsDisabled(),
+        "data-focus": `cap-share-${cap["work-type"]}`,
+        "aria-label": `Limit for ${label}: ${pct(cap.share)}. Change`,
+        onclick: () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) }),
+      },
+      pct(cap.share),
+    );
+  };
+
+  const capCell = (cap, pool) => {
+    const cp = cap.pools.find((x) => x.pool === pool.id);
+    if (!cp) return null;
+    const label = workTypeLabel(cap["work-type"]);
+    const typingHere = capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id;
+    const mini = renderMini(h, { used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 });
+    const status =
+      cp.state === "closed"
+        ? notApplied
+          ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
+          : h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${cp.reopens ? ` until ${formatReopens(cp.reopens)}` : ""}`)
+        : null;
+    const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
+    if (typingHere) {
+      return h("div", { class: "b-cell b-still" }, makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag);
+    }
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "b-cell",
+        disabled: mutationsDisabled(),
+        "data-focus": `cap-cell-${cap["work-type"]}-${pool.id}`,
+        "aria-label": `${label} on ${pool.name}: ${pct(cp.used)} used of ${pct(cp.share)}. Change for ${pool.name} only`,
+        onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
+      },
+      h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
+      mini,
+      status,
+      differsTag,
+      createIcon(doc, "pencil", "b-pen"),
+    );
+  };
+
+  if (state.narrow) {
+    return h(
+      "section",
+      { class: "b-section", id: "limits", "aria-labelledby": "limits-t" },
+      h("header", null, h("h2", { id: "limits-t" }, "Limits by type of work"), addButton),
+      newLimitForm,
+      caps.length > 0
+        ? h(
+            "ul",
+            { class: "c-rows" },
+            caps.map((cap) => {
+              const count = heldByType(cap["work-type"]);
+              return h(
+                "li",
+                { class: "c-row" },
+                h(
+                  "div",
+                  { class: "c-top" },
+                  h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])),
+                  count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
+                  h("span", { class: "b-end" }, capShareControl(cap)),
+                ),
+                capEdit?.workType === cap["work-type"] && capEdit.poolId === null ? renderCapSays(cap) : null,
+                h(
+                  "div",
+                  { class: "c-uses" },
+                  pools.map((pool) => [
+                    h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14), capCell(cap, pool)),
+                    capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id ? renderCapSays(cap) : null,
+                  ]),
+                ),
+              );
+            }),
+          )
+        : newLimitForm
+          ? null
+          : h("p", { class: "b-empty" }, "None"),
+    );
+  }
+
+  return h(
+    "tbody",
+    { id: "limits" },
+    h("tr", { class: "b-divider" }, h("th", { colspan: String(cols), scope: "colgroup" }, h("span", null, "Limits by type of work"), addButton)),
+    newLimitForm ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, newLimitForm)) : null,
+    caps.map((cap) => {
+      const count = heldByType(cap["work-type"]);
+      return [
+        h(
+          "tr",
+          null,
+          h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null),
+          h("td", { class: "b-share-cell" }, capShareControl(cap)),
+          pools.map((pool) => h("td", null, capCell(cap, pool))),
+        ),
+        capEdit?.workType === cap["work-type"] ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, renderCapSays(cap))) : null,
+      ];
+    }),
+    caps.length === 0 && !newLimitForm ? h("tr", null, h("td", { colspan: String(cols), class: "b-empty" }, "None")) : null,
+  );
+}
+
+// === week.mjs ===
+// Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
+function defaultPromotionUntilIso() {
+  const d = new Date(Date.now() + 7 * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+function poolOutlook(pool) {
+  if (pool["began-at"] === null) return { tone: "muted", icon: "circle-dashed", text: "Week not begun" };
+  if (pool.estimated) {
+    const readText = pool["read-at"] ? `, last read ${formatClockTime(pool["read-at"])}` : "";
+    return { tone: "muted", icon: "clock", text: `Estimated${readText}` };
+  }
+  if (pool.forecast === null) return { tone: "muted", icon: "clock", text: "Not enough data" };
+  if (pool["reaches-reserve-at"]) {
+    return { tone: "warning", icon: "triangle-alert", text: `Reaches reserve ${formatShortTime(pool["reaches-reserve-at"])}` };
+  }
+  if (pool["above-reserve"] !== null && pool["above-reserve"] > 0) {
+    return { tone: "info", icon: "hourglass", text: `${pct(Math.round(pool["above-reserve"]))} would go unused` };
+  }
+  if (pool.forecast >= 100) return { tone: "warning", icon: "triangle-alert", text: "Forecast to run out" };
+  return { tone: "success", icon: "circle-check", text: `Lands at ${pct(Math.round(pool.forecast))}` };
+}
+
+function renderWeekBar(ctx, pool, division) {
+  const { h, state } = ctx;
+  const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
+  const reserveShare = reservePool?.share ?? division.reserve.share;
+  const reserveLeft = reservePool?.left ?? null;
+  const notBegun = pool["began-at"] === null;
+  const usedVal = pool.used;
+  const evenPace = pool["even-pace"];
+  const forecast = pool.forecast;
+
+  const summary = notBegun
+    ? "week not begun"
+    : usedVal === null
+      ? "no reading"
+      : `${pool.estimated ? "about " : ""}${pct(usedVal)} used${evenPace !== null ? `, even pace ${pct(evenPace)}` : ""}${
+          forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${pct(Math.round(forecast))}`
+        }`;
+
+  const tipItems = [
+    h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${pct(usedVal)} used`),
+    !notBegun && evenPace !== null ? h("span", null, `Even pace ${pct(evenPace)}`) : null,
+    forecast !== null ? h("span", null, `Forecast ${forecast >= 100 ? "100%" : pct(Math.round(forecast))}`) : null,
+    h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${pct(reserveLeft)} of ` : ""}${pct(reserveShare)}` : "No reserve"),
+    pool["not-divided"] > 0 ? h("span", null, `${pct(pool["not-divided"])} not divided yet`) : null,
+    !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
+  ];
+
+  return h(
+    "div",
+    { class: "b-week", role: "img", tabindex: "0", "aria-label": `${pool.name}: ${summary}` },
+    h("i", { class: "b-track" }),
+    reserveShare > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, reserveShare)}%` }) : null,
+    forecast !== null ? h("i", { class: "b-forecast", style: `inline-size:${Math.min(100, forecast)}%` }) : null,
+    usedVal !== null
+      ? h("i", {
+          class: `b-used${pool.estimated ? " b-guess" : ""}`,
+          style: `inline-size:max(${Math.min(100, usedVal)}%, ${notBegun || usedVal === 0 ? 0 : 3}px)`,
+        })
+      : null,
+    !notBegun && evenPace !== null
+      ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, evenPace)}%, calc(100% - 1px))` })
+      : null,
+    h("span", { class: "b-tip", role: "tooltip" }, tipItems),
+  );
+}
+
+function renderPromotion(ctx, pool) {
+  const { doc, h, win, host, signal, state, features, mutationsDisabled, setPendingFocus, render, loadOverview, showToast, runAction } = ctx;
+  if (isFeatureHidden("promotions", features)) return null;
+  const btn = (opts) => createButton(doc, h, opts);
+  const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
+  if (!promo) {
+    return h(
+      "button",
+      {
+        type: "button",
+        class: "b-link",
+        disabled: mutationsDisabled(),
+        "data-focus": `promo-btn-${pool.id}`,
+        onclick: () => {
+          state.promoForm = {
+            poolId: pool.id,
+            factor: String(pool.promotion?.factor ?? 2),
+            untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
+            savingStage: null,
+            pendingChangeId: null,
+            error: null,
+          };
+          setPendingFocus(`promo-factor-${pool.id}`);
+          render();
+        },
+      },
+      pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
+    );
+  }
+
+  const savePromo = async (event) => {
+    event.preventDefault();
+    if (promo.savingStage) return;
+    const factor = Number(promo.factor);
+    const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
+    if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
+      promo.error = "Enter a multiplier above 1 and an end date.";
+      render();
+      return;
+    }
+    const changeId = promo.pendingChangeId ?? newChangeId(win);
+    promo.pendingChangeId = changeId;
+    promo.savingStage = "saving";
+    promo.error = null;
+    render();
+    const answer = await submitChange(
+      host,
+      "promotion.save",
+      { pool: pool.id, promotion: { factor, until: untilIso } },
+      {
+        changeId,
+        signal,
+        win,
+        onStage: (stage) => {
+          if (state.promoForm === promo) {
+            promo.savingStage = stage;
+            render();
+          }
+        },
+      },
+    );
+    if (signal?.aborted) return;
+    if (answer.ok) {
+      state.promoForm = null;
+      setPendingFocus(`promo-btn-${pool.id}`);
+      await loadOverview({ silent: true });
+      showToast({ text: `${pool.name}: ${factor}× until ${formatDate(untilIso)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
+    } else {
+      promo.savingStage = null;
+      if (answer.kind === "refused") {
+        promo.error = answer.refused.message;
+        promo.pendingChangeId = null;
+      } else if (answer.kind !== "cancelled") {
+        promo.error = answer.message;
+      }
+      render();
+    }
+  };
+
+  return h(
+    "form",
+    {
+      class: "b-promo",
+      onsubmit: (e) => void savePromo(e),
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          state.promoForm = null;
+          setPendingFocus(`promo-btn-${pool.id}`);
+          render();
+        }
+      },
+    },
+    h(
+      "div",
+      { class: "b-inline" },
+      h(
+        "select",
+        {
+          class: "b-input",
+          "data-focus": `promo-factor-${pool.id}`,
+          "aria-label": `${pool.name}’s limit multiplier`,
+          value: promo.factor,
+          onchange: (e) => {
+            promo.factor = e.currentTarget.value;
+            render();
+          },
+        },
+        h("option", { value: "1.5" }, "1.5× limit"),
+        h("option", { value: "2" }, "2× limit"),
+        h("option", { value: "3" }, "3× limit"),
+      ),
+      h("span", null, "until"),
+      h("input", {
+        type: "date",
+        class: "b-input",
+        "data-focus": `promo-until-${pool.id}`,
+        "aria-label": "Until date",
+        value: promo.untilDate,
+        oninput: (e) => {
+          promo.untilDate = e.currentTarget.value;
+        },
+      }),
+    ),
+    promo.error ? h("span", { class: "b-error", role: "alert" }, promo.error) : null,
+    h(
+      "div",
+      { class: "b-acts" },
+      h(
+        "button",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promo.savingStage) },
+        promo.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
+        promo.savingStage === "checking" ? "Checking…" : promo.pendingChangeId && promo.error ? "Try again" : "Save",
+      ),
+      btn({
+        kind: "b-ghost",
+        text: "Cancel",
+        onclick: () => {
+          state.promoForm = null;
+          setPendingFocus(`promo-btn-${pool.id}`);
+          render();
+        },
+      }),
+      pool.promotion
+        ? btn({
+            kind: "b-ghost b-danger",
+            text: "Remove",
+            disabled: Boolean(promo.savingStage),
+            onclick: () => {
+              state.promoForm = null;
+              void runAction({
+                key: `promo-rm-${pool.id}`,
+                action: "promotion.remove",
+                payload: { pool: pool.id },
+                summary: `${pool.name}: promotion removed`,
+              });
+            },
+          })
+        : null,
+    ),
+  );
+}
+
+function renderPoolHead(ctx, pool, division, firstRun) {
+  const { doc, h } = ctx;
+  const topRight =
+    pool.used === null
+      ? h("span", { class: "b-num b-dim" }, "No reading")
+      : h("span", { class: "b-num" }, `${pool.estimated ? "about " : ""}${pct(pool.used)} used`);
+  const outlook = poolOutlook(pool);
+  const shortLines = (pool.short ?? []).map((w) => `${w.name} ${w.used === null ? "–" : `${pct(w.used)} used`}`);
+
+  return h(
+    "div",
+    { class: "b-pool" },
+    h("div", { class: "b-pool-top" }, createProviderMark(doc, pool.provider, 16), h("b", null, pool.name), topRight),
+    renderWeekBar(ctx, pool, division),
+    h("span", { class: `b-note b-${outlook.tone}` }, createIcon(doc, outlook.icon), outlook.text),
+    pool["began-at"] !== null || shortLines.length > 0
+      ? h(
+          "span",
+          { class: "b-sub" },
+          pool["began-at"] !== null && pool["resets-at"] ? `Resets ${formatLongTime(pool["resets-at"])}` : null,
+          shortLines.map((line, i) => [pool["began-at"] !== null || i > 0 ? h("br") : null, line]),
+        )
+      : null,
+    pool["has-models"] === false ? h("span", { class: "b-sub b-warning" }, `No models match ${pool.window}`) : null,
+    pool["is-new"] ? h("span", { class: "b-sub b-info" }, "New") : firstRun ? null : renderPromotion(ctx, pool),
+  );
+}
+
+function renderOtherWindows(h, division) {
+  const windows = division["other-windows"] ?? [];
+  if (windows.length === 0) return null;
+  return renderSection(h, {
+    id: "other-windows",
+    title: "Other limits",
+    children: h(
+      "ul",
+      { class: "b-list" },
+      windows.map((w) =>
+        h(
+          "li",
+          null,
+          h("span", { class: "b-grow" }, h("b", null, w.name), w["resets-at"] ? h("span", { class: "b-dim" }, `Resets ${formatLongTime(w["resets-at"])}`) : null),
+          h("span", { class: "b-num" }, w.used === null ? "No reading" : `${pct(w.used)} used`),
+        ),
+      ),
+    ),
+  });
+}
+
+function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }) {
+  const { doc, h, state, mutationsDisabled, openAddForm, copyCommand } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const overview = state.overview;
+  const division = overview.division;
+  const pools = division.pools ?? [];
+  const workspaces = overview.workspaces ?? [];
+  const joined = workspaces.length > 0;
+  const hasBefore = pools.some((p) => p["before-measuring"] > 0);
+  const hasOutside =
+    pools.some((p) => (p.outside ?? 0) > 0) ||
+    (overview.unjoined?.length ?? 0) > 0 ||
+    workspaces.some((ws) => (ws["without-thread"]?.length ?? 0) > 0);
+  const hasNotDivided = pools.some((p) => p["not-divided"] > 0);
+
+  const projectRows = [];
+  for (const ws of workspaces) {
+    for (const proj of ws.projects ?? []) {
+      projectRows.push(renderProjectRow(ctx, ws, proj, true));
+    }
+  }
+
+  const extraLine = (label, valueOf, tooltip = null) =>
+    h(
+      "li",
+      null,
+      h("span", { class: "b-grow" }, h("b", { title: tooltip }, label)),
+      h(
+        "span",
+        { class: "b-uses" },
+        pools.map((pool) => {
+          const val = valueOf(pool);
+          return h("span", null, createProviderMark(doc, pool.provider, 14), val !== null && val > 0 ? pct(val) : "–");
+        }),
+      ),
+      h("span", { class: "b-gap" }),
+    );
+
+  return h(
+    "div",
+    { class: "b-first" },
+    h("p", { class: "b-lead" }, "No budgets"),
+    joined && state.addForm?.effect
+      ? renderDivided(ctx, { baseDivision: division, displayDivision: state.addForm.effect.division, freshBudgetId: state.addForm.effect.budget, disableEditing: true })
+      : null,
+    state.addForm && !state.addForm.key.startsWith("project:") ? renderAddBudget(ctx) : null,
+    pools.length > 0
+      ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(ctx, p, division, true)))
+      : null,
+    renderOtherWindows(h, division),
+    joined
+      ? [
+          renderSection(h, {
+            id: "sofar",
+            title: "This week so far",
+            action: btn({
+              kind: "b-primary",
+              iconName: "plus",
+              text: "Add budget",
+              focusId: "add-budget-btn",
+              disabled: mutationsDisabled() || state.addForm?.key === "new",
+              onclick: () => openAddForm({ key: "new", first: true }),
+            }),
+            children: h(
+              "ul",
+              { class: "b-list b-projects" },
+              projectRows,
+              hasBefore ? extraLine("Before measuring", (p) => p["before-measuring"]) : null,
+              hasOutside
+                ? extraLine(
+                    "Used elsewhere",
+                    (p) => {
+                      const unjoinedSum = (overview.unjoined ?? []).reduce((n, u) => n + (u.used.find((x) => x.pool === p.id)?.used ?? 0), 0);
+                      const terminalSum = workspaces.reduce((n, ws) => n + (ws["without-thread"]?.find((x) => x.pool === p.id)?.used ?? 0), 0);
+                      return round1((p.outside ?? 0) + unjoinedSum + terminalSum);
+                    },
+                    "Outside your environments",
+                  )
+                : null,
+              hasNotDivided ? extraLine("Not divided yet", (p) => p["not-divided"]) : null,
+            ),
+          }),
+          renderEnvironments(ctx, true),
+        ]
+      : renderSection(h, {
+          id: "join",
+          title: "No environment has joined",
+          children: h(
+            "div",
+            { class: "b-join" },
+            h("p", null, "Run in each environment:"),
+            renderCopyCommand(doc, h, {
+              text: overview["join-command"],
+              copyId: "join-cmd",
+              copied: state.copiedKey === "join-cmd",
+              onCopy: copyCommand,
+            }),
+          ),
+        }),
+  );
+}
+
+// === page.mjs ===
+// Budget page controller (`sidebar-page` contribution for `wyrd.broam`).
+// Holds top-level overview, share-draft, action, and undo state, and composes the focused section modules:
+// banners.mjs, week.mjs, forms.mjs, budgets.mjs, limits.mjs, lists.mjs, and environments.mjs.
+const NARROW_BREAKPOINT = 720;
+const REFRESH_INTERVAL_MS = 30_000;
+const TOAST_MS = 8_000;
+
+function mountBudgetPage({ element, host, signal, features = null }) {
+  const doc = element.ownerDocument;
+  const win = doc.defaultView;
+  const root = createRoot(element, STYLES);
+  const h = createElements(doc);
+  const shell = h("div", { class: "broam" });
+  root.append(shell);
+
+  broamStore.syncSession(host);
+
+  const state = {
+    overview: broamStore.overview,
+    loading: broamStore.overview === null,
+    transport: null,
+    narrow: (element.getBoundingClientRect?.().width || win?.innerWidth || 1280) <= NARROW_BREAKPOINT,
+    selectedPoolId: null,
+    drag: null,
+    draft: null,
+    openedBudgetId: null,
+    editForm: null,
+    addForm: null,
+    capEdit: null,
+    promoForm: null,
+    readyForm: null,
+    pendingAction: null,
+    toast: null,
+    copiedKey: null,
+  };
+
+  let overviewController = null;
+  let previewController = null;
+  let previewTimer = null;
+  let toastTimer = null;
+  let copyTimer = null;
+  let refreshInterval = null;
+  let pendingFocusKey = null;
+
+  const isUnreachable = () => state.transport?.kind === "unreachable";
+  const budgetsNotApplied = () => isUnreachable() || Boolean(state.overview?.["xolotl-silent-since"]);
+  const mutationsDisabled = () =>
+    state.loading || Boolean(state.transport) || state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking";
+
+  const clearTimer = (id) => {
+    if (id !== null) clearTimeout(id);
+    return null;
+  };
+
+  function clearToast() {
+    toastTimer = clearTimer(toastTimer);
+    state.toast = null;
+  }
+
+  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
+    toastTimer = clearTimer(toastTimer);
+    state.toast = { text, undoChangeId, undoUntil, isError, busy: false, pendingUndoId: null };
+    if (!isError) {
+      const remaining = undoUntil ? Math.max(TOAST_MS, Math.min(60_000, Date.parse(undoUntil) - Date.now())) : TOAST_MS;
+      toastTimer = setTimeout(() => {
+        if (state.toast && !state.toast.busy) {
+          state.toast = null;
+          render();
+        }
+      }, remaining);
+    }
+    render();
+  }
+
+  function isUndoStillValid(toast) {
+    if (!toast?.undoChangeId || !toast.undoUntil) return false;
+    const until = Date.parse(toast.undoUntil);
+    return Number.isFinite(until) && until > Date.now();
+  }
+
+  function copyCommand(text, copyId) {
+    win?.navigator?.clipboard?.writeText?.(text).catch(() => {});
+    state.copiedKey = copyId;
+    copyTimer = clearTimer(copyTimer);
+    copyTimer = setTimeout(() => {
+      state.copiedKey = null;
+      render();
+    }, 1500);
+    render();
+  }
+
+  async function loadOverview({ silent = false } = {}) {
+    broamStore.syncSession(host);
+    overviewController?.abort();
+    const controller = new AbortController();
+    overviewController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    if (!silent && !state.overview) {
+      state.loading = true;
+      render();
+    }
+    const answer = await callBroam(host, "overview", {}, { signal: combined });
+    if (signal?.aborted || controller.signal.aborted) return;
+
+    state.loading = false;
+    if (answer.ok) {
+      state.overview = answer.result;
+      state.transport = null;
+      broamStore.setOverview(answer.result);
+      if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
+        state.selectedPoolId = null;
+      }
+      if (state.openedBudgetId && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
+        state.openedBudgetId = null;
+        state.editForm = null;
+      }
+    } else if (answer.kind === "refused") {
+      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
+    } else if (answer.kind !== "cancelled") {
+      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+  }
+
+  function ensureDraft(poolId) {
+    if (!state.draft || state.draft.poolId !== poolId) {
+      previewController?.abort();
+      previewTimer = clearTimer(previewTimer);
+      state.draft = {
+        poolId,
+        entries: new Map(),
+        typing: null,
+        previewing: false,
+        effect: null,
+        refusal: null,
+        parseErrors: new Map(),
+        savingStage: null,
+        pendingChangeId: null,
+        saveError: null,
+      };
+    }
+    return state.draft;
+  }
+
+  function clearDraft() {
+    previewController?.abort();
+    previewTimer = clearTimer(previewTimer);
+    state.draft = null;
+    state.drag = null;
+    render();
+  }
+
+  function buildShareChanges(draft) {
+    const changes = [];
+    const parseErrors = new Map();
+    for (const [key, entry] of draft.entries.entries()) {
+      if (entry.clear) {
+        changes.push({ target: entry.target, pool: draft.poolId, share: null });
+        continue;
+      }
+      const parsed = parsePercentInput(entry.text);
+      if (!parsed.ok) parseErrors.set(key, parsed.message);
+      else changes.push({ target: entry.target, pool: draft.poolId, share: parsed.value });
+    }
+    return { changes, parseErrors };
+  }
+
+  function scheduleDraftPreview(immediate = false) {
+    const draft = state.draft;
+    if (!draft) return;
+    previewController?.abort();
+    previewTimer = clearTimer(previewTimer);
+    draft.saveError = null;
+    draft.pendingChangeId = null;
+    // Clear stale preview immediately so bar and table always show all of a preview or none of it.
+    draft.effect = null;
+
+    const { changes, parseErrors } = buildShareChanges(draft);
+    draft.parseErrors = parseErrors;
+    if (changes.length === 0 || parseErrors.size > 0) {
+      draft.previewing = false;
+      draft.refusal = null;
+      render();
+      return;
+    }
+
+    const run = async () => {
+      const controller = new AbortController();
+      previewController = controller;
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      draft.previewing = true;
+      draft.refusal = null;
+      render();
+      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
+      if (signal?.aborted || controller.signal.aborted || state.draft !== draft) return;
+      draft.previewing = false;
+      if (answer.ok) {
+        draft.effect = answer.result;
+        draft.refusal = null;
+        state.transport = null;
+      } else if (answer.kind === "refused") {
+        draft.effect = null;
+        draft.refusal = answer.refused;
+      } else if (answer.kind !== "cancelled") {
+        draft.effect = null;
+        draft.saveError = answer.message;
+        if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+      }
+      render();
+    };
+
+    if (immediate) void run();
+    else {
+      draft.previewing = true;
+      render();
+      previewTimer = setTimeout(() => void run(), 120);
+    }
+  }
+
+  function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
+    const draft = ensureDraft(poolId);
+    draft.entries.set(targetKey(target), { target, text, clear });
+    scheduleDraftPreview(immediate);
+  }
+
+  function startTypingShare(target, at, poolId, initialText) {
+    const draft = ensureDraft(poolId);
+    const key = targetKey(target);
+    draft.typing = { key, target, at, poolId };
+    if (initialText !== undefined) {
+      draft.entries.set(key, { target, text: String(initialText), clear: false });
+      scheduleDraftPreview(true);
+    } else {
+      render();
+    }
+    const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
+    pendingFocusKey = `${focusPrefix}-input`;
+    render();
+  }
+
+  async function saveDraft(explicitChanges = null, summaryText = null) {
+    const draft = state.draft;
+    if (!draft && !explicitChanges) return;
+    if (draft?.savingStage) return;
+
+    const changes = explicitChanges ?? buildShareChanges(draft).changes;
+    if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
+
+    const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
+    const division = activeDraft.effect?.division ?? state.overview?.division;
+    const poolId = activeDraft.poolId;
+    const changeId = activeDraft.pendingChangeId ?? newChangeId(win);
+    activeDraft.pendingChangeId = changeId;
+    activeDraft.saveError = null;
+    activeDraft.savingStage = "saving";
+    clearToast();
+    render();
+
+    const answer = await submitChange(host, "shares.save", { changes }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.draft === activeDraft) {
+          activeDraft.savingStage = stage;
+          render();
+        }
+      },
+    });
+    if (signal?.aborted) return;
+
+    if (answer.ok) {
+      const label =
+        summaryText ??
+        `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
+      state.draft = null;
+      state.transport = null;
+      await loadOverview({ silent: true });
+      broamStore.notify("change");
+      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
+      return;
+    }
+
+    activeDraft.savingStage = null;
+    if (answer.kind === "refused") {
+      activeDraft.refusal = answer.refused;
+      activeDraft.pendingChangeId = null;
+      await loadOverview({ silent: true });
+    } else if (answer.kind !== "cancelled") {
+      activeDraft.saveError = answer.message;
+      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+  }
 
   async function runAction({ key, action, payload, summary, afterSuccess, existingChangeId = null }) {
     if (state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking") return;
     const changeId = existingChangeId ?? newChangeId(win);
     state.pendingAction = { key, stage: "saving", changeId, action, payload, summary, error: null };
+    clearToast();
     render();
 
     const answer = await submitChange(host, action, payload, {
@@ -2347,6 +5144,7 @@ function mountBudgetPage({ element, host, signal }) {
 
     if (answer.ok) {
       state.pendingAction = null;
+      state.transport = null;
       const toastText = typeof summary === "function" ? summary(answer.result) : summary;
       afterSuccess?.(answer.result);
       await loadOverview({ silent: true });
@@ -2384,2611 +5182,62 @@ function mountBudgetPage({ element, host, signal }) {
       return;
     }
     toast.busy = false;
-    if (answer.kind === "refused") {
-      showToast({ text: answer.refused.message, isError: true });
-    } else if (answer.kind !== "cancelled") {
-      showToast({ text: answer.message, isError: true });
-    }
+    if (answer.kind === "refused") showToast({ text: answer.refused.message, isError: true });
+    else if (answer.kind !== "cancelled") showToast({ text: answer.message, isError: true });
   }
 
-  // ---- Render helpers --------------------------------------------------------------------------------
+  const setPendingFocus = (key) => {
+    pendingFocusKey = key;
+  };
 
-  function btn({ kind = "", iconName = null, text, disabled = false, focusId = null, ariaLabel = null, type = "button", onclick }) {
-    return h(
-      "button",
-      {
-        type,
-        class: `b-btn ${kind}`.trim(),
-        disabled,
-        "data-focus": focusId,
-        "aria-label": ariaLabel,
-        onclick,
-      },
-      iconName ? createIcon(doc, iconName) : null,
-      text,
-    );
-  }
+  const forms = createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render });
+  const limits = createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render });
 
-  function renderCopy(text, copyId) {
-    const copied = state.copiedKey === copyId;
-    return h(
-      "span",
-      { class: "b-code" },
-      h("code", null, text),
-      h(
-        "button",
-        {
-          type: "button",
-          class: "b-btn b-ghost b-square",
-          "data-focus": `copy-${copyId}`,
-          "aria-label": copied ? "Copied" : "Copy the command",
-          onclick: () => {
-            win?.navigator?.clipboard?.writeText?.(text).catch(() => {});
-            state.copiedKey = copyId;
-            copyTimer = clearTimer(copyTimer);
-            copyTimer = setTimeout(() => {
-              state.copiedKey = null;
-              render();
-            }, 1500);
-            render();
-          },
-        },
-        createIcon(doc, copied ? "check" : "copy"),
-      ),
-    );
-  }
-
-  function renderWeekBar(pool, division) {
-    const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
-    const reserveShare = reservePool?.share ?? division.reserve.share;
-    const reserveLeft = reservePool?.left ?? null;
-    const notBegun = pool["began-at"] === null;
-    const usedVal = pool.used;
-    const evenPace = pool["even-pace"];
-    const forecast = pool.forecast;
-
-    const summary = notBegun
-      ? "week not begun"
-      : usedVal === null
-        ? "no reading"
-        : `${pool.estimated ? "about " : ""}${pct(usedVal)} used${evenPace !== null ? `, even pace ${pct(evenPace)}` : ""}${
-            forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${pct(Math.round(forecast))}`
-          }`;
-
-    const tipItems = [
-      h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${pct(usedVal)} used`),
-      !notBegun && evenPace !== null ? h("span", null, `Even pace ${pct(evenPace)}`) : null,
-      forecast !== null ? h("span", null, `Forecast ${forecast >= 100 ? "100%" : pct(Math.round(forecast))}`) : null,
-      h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${pct(reserveLeft)} of ` : ""}${pct(reserveShare)}` : "No reserve"),
-      pool["not-divided"] > 0 ? h("span", null, `${pct(pool["not-divided"])} not divided yet`) : null,
-      !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
-    ];
-
-    return h(
-      "div",
-      { class: "b-week", role: "img", tabindex: "0", "aria-label": `${pool.name}: ${summary}` },
-      h("i", { class: "b-track" }),
-      reserveShare > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, reserveShare)}%` }) : null,
-      forecast !== null ? h("i", { class: "b-forecast", style: `inline-size:${Math.min(100, forecast)}%` }) : null,
-      usedVal !== null
-        ? h("i", {
-            class: `b-used${pool.estimated ? " b-guess" : ""}`,
-            style: `inline-size:max(${Math.min(100, usedVal)}%, ${notBegun || usedVal === 0 ? 0 : 3}px)`,
-          })
-        : null,
-      !notBegun && evenPace !== null
-        ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, evenPace)}%, calc(100% - 1px))` })
-        : null,
-      h("span", { class: "b-tip", role: "tooltip" }, tipItems),
-    );
-  }
-
-  function renderPromotion(pool) {
-    const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
-    if (!promo) {
-      return h(
-        "button",
-        {
-          type: "button",
-          class: "b-link",
-          disabled: mutationsDisabled(),
-          "data-focus": `promo-btn-${pool.id}`,
-          onclick: () => {
-            state.promoForm = {
-              poolId: pool.id,
-              factor: String(pool.promotion?.factor ?? 2),
-              untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-              savingStage: null,
-              pendingChangeId: null,
-              error: null,
-            };
-            pendingFocusKey = `promo-factor-${pool.id}`;
-            render();
-          },
-        },
-        pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
-      );
-    }
-
-    const savePromo = async (event) => {
-      event.preventDefault();
-      if (promo.savingStage) return;
-      const factor = Number(promo.factor);
-      const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
-      if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
-        promo.error = "Enter a multiplier above 1 and an end date.";
-        render();
-        return;
-      }
-      const changeId = promo.pendingChangeId ?? newChangeId(win);
-      promo.pendingChangeId = changeId;
-      promo.savingStage = "saving";
-      promo.error = null;
+  const ctx = {
+    doc,
+    win,
+    root,
+    h,
+    host,
+    signal,
+    state,
+    features,
+    isUnreachable,
+    budgetsNotApplied,
+    mutationsDisabled,
+    isUndoStillValid,
+    setPendingFocus,
+    render,
+    loadOverview,
+    showToast,
+    dismissToast: () => {
+      state.toast = null;
       render();
-      const answer = await submitChange(
-        host,
-        "promotion.save",
-        { pool: pool.id, promotion: { factor, until: untilIso } },
-        {
-          changeId,
-          signal,
-          win,
-          onStage: (stage) => {
-            if (state.promoForm === promo) {
-              promo.savingStage = stage;
-              render();
-            }
-          },
-        },
-      );
-      if (signal?.aborted) return;
-      if (answer.ok) {
-        state.promoForm = null;
-        pendingFocusKey = `promo-btn-${pool.id}`;
-        await loadOverview({ silent: true });
-        showToast({ text: `${pool.name}: ${factor}× until ${formatDate(untilIso)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      } else {
-        promo.savingStage = null;
-        if (answer.kind === "refused") {
-          promo.error = answer.refused.message;
-          promo.pendingChangeId = null;
-        } else if (answer.kind !== "cancelled") {
-          promo.error = answer.message;
-        }
-        render();
-      }
-    };
-
-    return h(
-      "form",
-      {
-        class: "b-promo",
-        onsubmit: (e) => void savePromo(e),
-        onkeydown: (e) => {
-          if (e.key === "Escape") {
-            state.promoForm = null;
-            pendingFocusKey = `promo-btn-${pool.id}`;
-            render();
-          }
-        },
-      },
-      h(
-        "div",
-        { class: "b-inline" },
-        h(
-          "select",
-          {
-            class: "b-input",
-            "data-focus": `promo-factor-${pool.id}`,
-            "aria-label": `${pool.name}’s limit multiplier`,
-            value: promo.factor,
-            onchange: (e) => {
-              promo.factor = e.currentTarget.value;
-              render();
-            },
-          },
-          h("option", { value: "1.5" }, "1.5× limit"),
-          h("option", { value: "2" }, "2× limit"),
-          h("option", { value: "3" }, "3× limit"),
-        ),
-        h("span", null, "until"),
-        h("input", {
-          type: "date",
-          class: "b-input",
-          "data-focus": `promo-until-${pool.id}`,
-          "aria-label": "Until date",
-          value: promo.untilDate,
-          oninput: (e) => {
-            promo.untilDate = e.currentTarget.value;
-          },
-        }),
-      ),
-      promo.error ? h("span", { class: "b-error", role: "alert" }, promo.error) : null,
-      h(
-        "div",
-        { class: "b-acts" },
-        h(
-          "button",
-          { type: "submit", class: "b-btn b-primary", disabled: Boolean(promo.savingStage) },
-          promo.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-          promo.savingStage === "checking" ? "Checking…" : promo.pendingChangeId && promo.error ? "Try again" : "Save",
-        ),
-        btn({
-          kind: "b-ghost",
-          text: "Cancel",
-          onclick: () => {
-            state.promoForm = null;
-            pendingFocusKey = `promo-btn-${pool.id}`;
-            render();
-          },
-        }),
-        pool.promotion
-          ? btn({
-              kind: "b-ghost b-danger",
-              text: "Remove",
-              disabled: Boolean(promo.savingStage),
-              onclick: () => {
-                state.promoForm = null;
-                void runAction({
-                  key: `promo-rm-${pool.id}`,
-                  action: "promotion.remove",
-                  payload: { pool: pool.id },
-                  summary: `${pool.name}: promotion removed`,
-                });
-              },
-            })
-          : null,
-      ),
-    );
-  }
-
-  function renderPoolHead(pool, division, firstRun) {
-    const topRight =
-      pool.used === null
-        ? h("span", { class: "b-num b-dim" }, "No reading")
-        : h("span", { class: "b-num" }, `${pool.estimated ? "about " : ""}${pct(pool.used)} used`);
-    const outlook = poolOutlook(pool);
-    const shortLines = (pool.short ?? []).map((w) => `${w.name} ${w.used === null ? "–" : `${pct(w.used)} used`}`);
-
-    return h(
-      "div",
-      { class: "b-pool" },
-      h("div", { class: "b-pool-top" }, createProviderMark(doc, pool.provider, 16), h("b", null, pool.name), topRight),
-      renderWeekBar(pool, division),
-      h("span", { class: `b-note b-${outlook.tone}` }, createIcon(doc, outlook.icon), outlook.text),
-      pool["began-at"] !== null || shortLines.length > 0
-        ? h(
-            "span",
-            { class: "b-sub" },
-            pool["began-at"] !== null && pool["resets-at"] ? `Resets ${formatLongTime(pool["resets-at"])}` : null,
-            shortLines.map((line, i) => [pool["began-at"] !== null || i > 0 ? h("br") : null, line]),
-          )
-        : null,
-      pool["has-models"] === false ? h("span", { class: "b-sub b-warning" }, `No models match ${pool.window}`) : null,
-      pool["is-new"] ? h("span", { class: "b-sub b-info" }, "New") : firstRun ? null : renderPromotion(pool),
-    );
-  }
-
-  function renderMini({ used, share, forecast, line, borrowed }) {
-    const widthPct = (value) => (share > 0 ? Math.min(100, (100 * value) / share) : value > 0 ? 100 : 0);
-    return h(
-      "span",
-      { class: "b-mini" },
-      forecast !== null && forecast !== undefined ? h("i", { class: "b-mini-f", style: `inline-size:${widthPct(forecast)}%` }) : null,
-      h("i", { style: `inline-size:${widthPct(used)}%` }),
-      line !== null && line !== undefined && share > 0
-        ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, (100 * line) / share)}%, calc(100% - 1px))` })
-        : null,
-      borrowed > 0 && share > 0 ? h("u", { style: `inline-size:max(5px, ${(100 * borrowed) / share}%)` }) : null,
-    );
-  }
-
-  function renderSliceStatus(slice) {
-    if (!slice || (slice.share === 0 && slice.used === 0)) return null;
-    if (slice.state === "closed") {
-      if (isUnreachable()) return h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied");
-      const until = slice.reopens ? ` until ${formatReopens(slice.reopens)}` : "";
-      return h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${until}`);
-    }
-    if (isUnreachable()) return null;
-    if (slice.state === "narrowed") return h("span", { class: "b-state b-warning" }, createIcon(doc, "gauge"), "One at a time");
-    if (slice.loan && slice.loan.borrowed > 0) {
-      return h("span", { class: "b-state b-info" }, createIcon(doc, "arrow-right", "b-in"), `Borrowed ${pct(slice.loan.borrowed)}`);
-    }
-    if (slice["runs-out-at"]) {
-      return h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), `Runs out ${formatShortTime(slice["runs-out-at"])}`);
-    }
-    if (slice.lent > 0) return h("span", { class: "b-state b-muted" }, createIcon(doc, "arrow-right"), `Lent ${pct(slice.lent)}`);
-    return null;
-  }
-
-  function spokenSlice(slice) {
-    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
-    if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
-    if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
-    if (slice.loan?.borrowed > 0) parts.push(`${pct(slice.loan.borrowed)} borrowed`);
-    if (slice.lent > 0) parts.push(`${pct(slice.lent)} lent`);
-    if (slice["runs-out-at"]) parts.push(`runs out ${formatShortTime(slice["runs-out-at"])}`);
-    if (slice.state === "closed" && slice.reopens) parts.push(`closed until ${formatReopens(slice.reopens)}`);
-    return parts.join(", ");
-  }
-
-  // ---- Says (share preview & save bar) ---------------------------------------------------------------
-
-  function renderSays({ baseDivision, hint = null, target = null, extra = null }) {
-    const draft = state.draft;
-    const poolId = draft ? draft.poolId : state.selectedPoolId;
-    const hasChanges = Boolean(draft && draft.entries.size > 0);
-
-    const canResetTarget = (() => {
-      if (!target || !poolId) return false;
-      if (target.kind === "reserve") return Boolean(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs);
-      if (target.kind === "budget") {
-        return Boolean(baseDivision.budgets.find((b) => b.id === target.budget)?.pools.find((bp) => bp.pool === poolId)?.differs);
-      }
-      return false;
-    })();
-
-    const commonShareText = (() => {
-      if (!target) return "";
-      if (target.kind === "reserve") return pct(baseDivision.reserve.share);
-      const b = baseDivision.budgets.find((x) => x.id === target.budget);
-      return b ? pct(b.share) : "";
-    })();
-
-    const resetOne = () => {
-      if (!target || !poolId) return;
-      void saveDraft([{ target, pool: poolId, share: null }], `${targetName(baseDivision, target)} same as everywhere on ${poolNameById(baseDivision, poolId)}`);
-    };
-
-    if (!hasChanges) {
-      return h(
-        "div",
-        { class: "d-says" },
-        hint ? h("p", { class: "b-dim" }, hint) : null,
-        target
-          ? h(
-              "div",
-              { class: "b-acts" },
-              canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
-              btn({ kind: "b-ghost", text: "Cancel", onclick: clearDraft }),
-            )
-          : extra,
-      );
-    }
-
-    const activeDivision = draft.effect?.division ?? baseDivision;
-    const lines = [];
-
-    if (draft.parseErrors.size > 0) {
-      for (const [key, message] of draft.parseErrors.entries()) {
-        const entry = draft.entries.get(key);
-        lines.push(h("p", { class: "b-error" }, h("b", null, `${targetName(baseDivision, entry.target)}: `), message));
-      }
-    } else if (draft.refusal) {
-      lines.push(h("p", { class: "b-error" }, draft.refusal.message));
-    } else if (draft.effect) {
-      const changes = draft.effect.changes ?? [];
-      const effectExtras = renderEffectLines({ h, division: activeDivision, effect: draft.effect, primaryTargetKey: changes.length === 1 ? targetKey(changes[0].target) : null });
-      changes.forEach((ch, idx) => {
-        const name = targetName(activeDivision, ch.target);
-        const where = ch.pool ? ` on ${poolNameById(activeDivision, ch.pool)}` : "";
-        const leftText = idx === changes.length - 1 && ch.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}${where}.` : null;
-        lines.push(
-          h(
-            "p",
-            null,
-            h("b", null, `${name}${where}`),
-            " ",
-            h("span", { class: "b-num" }, ch.from !== null ? pct(ch.from) : "–", " ", h("span", { "aria-hidden": "true" }, "→"), h("span", { class: "b-sr" }, "to"), " ", h("b", null, ch.to !== null ? pct(ch.to) : "none")),
-            ". ",
-            idx === changes.length - 1 ? effectExtras : null,
-            leftText,
-          ),
-        );
-      });
-    } else if (draft.previewing) {
-      lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
-    }
-
-    if (draft.savingStage === "checking") {
-      lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
-    } else if (draft.saveError) {
-      lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
-    }
-
-    const limit = draft.refusal?.limit;
-    const primaryBtn = limit
-      ? btn({
-          kind: "b-primary",
-          focusId: "use-limit-btn",
-          text: `Use ${pct(limit.share)}`,
-          onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
-        })
-      : btn({
-          kind: "b-primary",
-          focusId: "save-shares-btn",
-          iconName: draft.savingStage ? "loader-circle" : null,
-          text: draft.savingStage === "checking" ? "Checking…" : draft.savingStage === "saving" ? "Saving…" : draft.pendingChangeId && draft.saveError ? "Try again" : "Save",
-          disabled: Boolean(draft.savingStage) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || (!draft.effect && !draft.pendingChangeId),
-          onclick: () => void saveDraft(),
-        });
-
-    if (draft.savingStage && primaryBtn.querySelector("svg")) {
-      primaryBtn.querySelector("svg").classList.add("spin");
-    }
-
-    return h(
-      "div",
-      { class: "d-says" },
-      h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
-      h(
-        "div",
-        { class: "b-acts" },
-        primaryBtn,
-        canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(draft.savingStage), onclick: resetOne }) : null,
-        btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: Boolean(draft.savingStage), onclick: clearDraft }),
-      ),
-    );
-  }
-
-  // ---- Divided bar section ---------------------------------------------------------------------------
-
-  function renderDivided({ baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-    const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
-    const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
-    const differingTargets = poolId
-      ? [
-          ...(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs ? [{ kind: "reserve" }] : []),
-          ...baseDivision.budgets.filter((b) => b.pools.find((bp) => bp.pool === poolId)?.differs).map((b) => ({ kind: "budget", budget: b.id })),
-        ]
-      : [];
-
-    const resetPool = () => {
-      if (!poolId || differingTargets.length === 0) return;
-      const changes = differingTargets.map((target) => ({ target, pool: poolId, share: null }));
-      void saveDraft(changes, `${poolNameById(baseDivision, poolId)}: same as everywhere`);
-    };
-
-    const texts = {};
-    const badKeys = [];
-    if (state.draft) {
-      for (const [k, entry] of state.draft.entries.entries()) texts[k] = entry.text;
-      for (const k of state.draft.parseErrors.keys()) badKeys.push(k);
-      if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
-    }
-
-    return h(
-      "section",
-      { class: "d-wrap", "aria-labelledby": "divide-t" },
-      h(
-        "header",
-        null,
-        h("h2", { id: "divide-t" }, "Shares"),
-        hasNamedBudgets && !state.loading && !state.addForm
-          ? renderProviderTabs({
-              doc,
-              h,
-              division: baseDivision,
-              selectedPoolId: poolId,
-              onSelect: (nextPoolId) => {
-                state.selectedPoolId = nextPoolId;
-                clearDraft();
-              },
-            })
-          : null,
-        action,
-      ),
-      state.loading
-        ? h("i", { class: "b-skel", style: "block-size:76px" })
-        : renderBar({
-            h,
-            division: displayDivision,
-            poolId,
-            vertical: state.narrow,
-            typing: state.draft?.typing ?? null,
-            texts,
-            badKeys,
-            disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
-            freshBudgetId,
-            dragState: state.drag,
-            onDragLive: (nextDrag) => {
-              state.drag = nextDrag;
-              render();
-            },
-            onDragCommit: (target, value, targetPoolId) => {
-              setDraftEntry(target, String(value), targetPoolId, { immediate: true });
-            },
-            onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
-            onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
-            onSave: () => void saveDraft(),
-            onCancel: clearDraft,
-          }),
-      !state.loading && !isUnreachable() && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
-        ? renderSays({
-            baseDivision,
-            target: state.draft?.typing?.target ?? null,
-            hint: !poolId
-              ? null
-              : differingTargets.length > 0
-                ? `Differs: ${andList(differingTargets.map((t) => targetName(baseDivision, t)))}`
-                : "Same as everywhere",
-            extra:
-              poolId && differingTargets.length > 0
-                ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
-                : null,
-          })
-        : null,
-    );
-  }
-
-  // ---- AddBudget form --------------------------------------------------------------------------------
-
-  function renderAddBudget() {
-    const form = state.addForm;
-    const overview = state.overview;
-    if (!form || !overview) return null;
-    const baseDivision = overview.division;
-    const displayDivision = form.effect?.division ?? baseDivision;
-    const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
-    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
-    const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
-    const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
-    const coversWrong = form.tried && !isEpic && form.covers.length === 0;
-
-    const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
-    const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
-
-    const saysNodes = [];
-    if (form.plan?.estimate?.pools?.length) {
-      const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
-      const shortPools =
-        shareParsed?.ok && !form.refusal
-          ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value)
-          : [];
-      saysNodes.push(
-        h(
-          "p",
-          null,
-          `Estimate ${estList}. `,
-          shareParsed?.ok && !form.refusal
-            ? shortPools.length > 0
-              ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)
-              : h("span", { class: "b-success" }, "Covered.")
-            : null,
-        ),
-      );
-    }
-
-    if (form.shareText.trim() === "" && !form.tried) {
-      saysNodes.push(h("p", { class: "b-dim" }, `${pct(roomValue)} free`));
-    } else if (form.shareText.trim() === "" && form.tried) {
-      saysNodes.push(h("p", { class: "b-error" }, "Enter a share."));
-    } else if (shareParsed && !shareParsed.ok) {
-      saysNodes.push(h("p", { class: "b-error" }, shareParsed.message));
-    } else if (form.refusal) {
-      const limit = form.refusal.limit;
-      saysNodes.push(
-        h(
-          "p",
-          { class: "b-error" },
-          form.refusal.message,
-          limit
-            ? [
-                " ",
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "b-link b-strong",
-                    onclick: () => {
-                      form.shareText = String(limit.share);
-                      scheduleAddPreview(true);
-                    },
-                  },
-                  `Use ${pct(limit.share)}`,
-                ),
-              ]
-            : null,
-        ),
-      );
-    } else if (form.effect) {
-      const ch = form.effect.changes?.[0];
-      const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
-      const lines = renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null });
-      saysNodes.push(h("p", null, lines, leftText));
-
-      for (const offer of form.effect.offers ?? []) {
-        const poolName = poolNameById(displayDivision, offer.pool);
-        saysNodes.push(
-          h(
-            "p",
-            { class: "b-info" },
-            `To keep open on ${poolName}: `,
-            h(
-              "button",
-              {
-                type: "button",
-                class: "b-link b-strong",
-                onclick: () => {
-                  form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
-                  scheduleAddPreview(true);
-                },
-              },
-              `${pct(offer.share)} on ${poolName}`,
-            ),
-          ),
-        );
-      }
-      for (const ex of form.exceptions) {
-        const poolName = poolNameById(displayDivision, ex.pool);
-        saysNodes.push(
-          h(
-            "p",
-            { class: "b-info" },
-            `${pct(ex.share)} on ${poolName}. `,
-            h(
-              "button",
-              {
-                type: "button",
-                class: "b-link b-strong",
-                onclick: () => {
-                  form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
-                  scheduleAddPreview(true);
-                },
-              },
-              "Same as everywhere",
-            ),
-          ),
-        );
-      }
-    } else if (form.previewing) {
-      saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
-    }
-
-    if (form.savingStage === "checking") {
-      saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
-    } else if (form.error) {
-      saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
-    }
-
-    return h(
-      "form",
-      {
-        class: "b-place",
-        "aria-label": "Add a budget",
-        novalidate: true,
-        onkeydown: (e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            closeAddForm();
-          }
-        },
-        onsubmit: (e) => {
-          e.preventDefault();
-          void submitAddForm();
-        },
-      },
-      h(
-        "div",
-        { class: "b-place-grid" },
-        h(
-          "div",
-          { class: "b-fields" },
-          h(
-            "div",
-            { class: "b-f" },
-            h("label", { for: "af-name" }, "Name"),
-            h("input", {
-              id: "af-name",
-              "data-focus": "af-name",
-              class: "b-input",
-              value: form.name,
-              maxlength: "100",
-              "aria-invalid": form.tried && !form.name.trim() ? "true" : null,
-              oninput: (e) => {
-                form.name = e.currentTarget.value;
-                scheduleAddPreview(false);
-              },
-            }),
-            form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
-          ),
-          !form.first && !form.owner
-            ? h(
-                "div",
-                { class: "b-f" },
-                h("label", { for: "af-in" }, "Part of"),
-                h(
-                  "select",
-                  {
-                    id: "af-in",
-                    "data-focus": "af-in",
-                    class: "b-input",
-                    value: form.product ?? "",
-                    onchange: (e) => {
-                      form.product = e.currentTarget.value || null;
-                      scheduleAddPreview(true);
-                    },
-                  },
-                  h("option", { value: "" }, "None"),
-                  products.map((prod) => h("option", { value: prod.id }, prod.name)),
-                ),
-              )
-            : null,
-          h(
-            "div",
-            { class: "b-f" },
-            h("label", { for: "af-share" }, "Share"),
-            h(
-              "div",
-              { class: "b-share-line" },
-              h(
-                "span",
-                { class: "b-field" },
-                h("input", {
-                  id: "af-share",
-                  "data-focus": "af-share",
-                  type: "text",
-                  inputmode: "decimal",
-                  autocomplete: "off",
-                  value: form.shareText,
-                  "aria-describedby": "af-says",
-                  "aria-invalid": shareInvalid ? "true" : null,
-                  oninput: (e) => {
-                    form.shareText = e.currentTarget.value;
-                    scheduleAddPreview(false);
-                  },
-                }),
-                h("span", null, "%"),
-              ),
-              h("span", { class: "b-dim" }, "of every provider’s week"),
-            ),
-            renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }),
-            h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }, saysNodes),
-          ),
-          form.first
-            ? h(
-                "div",
-                { class: "b-f" },
-                h("label", { for: "af-res" }, "Reserve"),
-                h(
-                  "div",
-                  { class: "b-share-line" },
-                  h(
-                    "span",
-                    { class: "b-field" },
-                    h("input", {
-                      id: "af-res",
-                      "data-focus": "af-res",
-                      type: "text",
-                      inputmode: "decimal",
-                      autocomplete: "off",
-                      value: form.reserveText,
-                      oninput: (e) => {
-                        form.reserveText = e.currentTarget.value;
-                        scheduleAddPreview(false);
-                      },
-                    }),
-                    h("span", null, "%"),
-                  ),
-                  h("span", { class: "b-dim" }, "of every provider’s week"),
-                ),
-              )
-            : null,
-        ),
-        renderCovers({
-          doc,
-          h,
-          overview,
-          value: form.covers,
-          onChange: (next) => {
-            form.covers = next;
-            scheduleAddPreview(true);
-          },
-          epic: isEpic,
-          wrong: coversWrong,
-          query: form.query,
-          onQueryChange: (q) => {
-            form.query = q;
-            render();
-          },
-          idPrefix: "add-cov",
-        }),
-      ),
-      h(
-        "footer",
-        { class: "b-acts" },
-        h(
-          "button",
-          { type: "submit", class: "b-btn b-primary", disabled: Boolean(form.savingStage) || form.previewing },
-          form.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-          form.savingStage === "checking" ? "Checking…" : form.savingStage === "saving" ? "Adding…" : form.pendingChangeId && form.error ? "Try again" : "Add budget",
-        ),
-        btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(form.savingStage), onclick: closeAddForm }),
-      ),
-    );
-  }
-
-  // ---- Course & Budget Detail ------------------------------------------------------------------------
-
-  function renderCourse(budget, division) {
-    const pools = division.pools ?? [];
-    const estimate = budget.estimate;
-    const entries = pools.map((pool) => {
-      const bp = budget.pools.find((x) => x.pool === pool.id);
-      const estPool = estimate?.pools.find((ep) => ep.pool === pool.id) ?? null;
-      return { pool, bp, slice: bp?.own, estPool };
-    });
-
-    const maxScale = Math.max(
-      1,
-      ...entries.map(({ slice, estPool }) => {
-        if (!slice) return 1;
-        const heading = estPool ? Math.max(slice.used + estPool["still-needs"], estPool.estimated) : slice.forecast ?? slice.used;
-        return Math.max(slice.share, slice.used, Math.min(heading, Math.max(slice.share * 1.5, slice.used)));
-      }),
-    ) * 1.02;
-    const widthOf = (n) => `${Math.min(100, (100 * Math.max(0, n)) / maxScale)}%`;
-    const budgetNameById = (id) => division.budgets.find((b) => b.id === id)?.name ?? id;
-
-    const nodes = [];
-    if (estimate) {
-      const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
-      const offer = estimate["offers-share"];
-      if (tasksText || offer !== null) {
-        nodes.push(
-          h(
-            "p",
-            { class: "b-inline" },
-            tasksText ? h("span", null, tasksText) : null,
-            offer !== null
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "b-link b-strong",
-                    disabled: mutationsDisabled(),
-                    onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
-                  },
-                  `Raise to ${pct(offer)}`,
-                )
-              : null,
-          ),
-        );
-      }
-    }
-
-    for (const { pool, slice, estPool } of entries) {
-      if (!slice) continue;
-      const nowSummary = (() => {
-        if (estPool) {
-          const base = slice.used > 0 ? `Needs ${pct(estPool.needs)}` : `Estimate ${pct(estPool.estimated)}`;
-          return slice.used > 0 && estPool.estimated !== estPool.needs ? `${base}, estimate ${pct(estPool.estimated)}` : base;
-        }
-        if (slice.forecast === null) return null;
-        if (slice["runs-out-at"]) return `Runs out ${formatShortTime(slice["runs-out-at"])}`;
-        if (slice.state === "closed") return null;
-        if (slice.leaves !== null && slice.leaves > 0) return `Leaves ${pct(Math.round(slice.leaves))}`;
-        return null;
-      })();
-
-      const loanParts = [];
-      if (slice.loan) {
-        if (slice.loan.borrowed > 0) {
-          if (slice.loan.from?.length > 0) {
-            const fromText = andList(slice.loan.from.map((f) => `${budgetNameById(f.budget)} ${pct(f.lent)}`));
-            loanParts.push(`Borrowed ${pct(slice.loan.borrowed)}: ${fromText}`);
-          } else {
-            loanParts.push(`Borrowed ${pct(slice.loan.borrowed)}`);
-          }
-        }
-        if (slice.loan["open-now"] > 0 || slice.loan["by-the-reset"] > 0) {
-          const resetDay = pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "reset";
-          loanParts.push(`${pct(slice.loan["open-now"])} open now, about ${pct(slice.loan["by-the-reset"])} by ${resetDay}`);
-        }
-      }
-      if (slice.lent > 0) loanParts.push(`Lent ${pct(slice.lent)}`);
-      if (slice["back-from-reserve"] > 0 && slice["runs-out-at"]) {
-        loanParts.push(`Reserve covers ${pct(slice["back-from-reserve"])}`);
-      }
-
-      const workParts = estPool?.used?.length ? estPool.used : null;
-      const forecastExtra = estPool ? estPool["still-needs"] : slice.forecast !== null && slice.forecast > slice.used ? Math.min(slice.forecast, maxScale) - slice.used : 0;
-
-      nodes.push(
-        h(
-          "div",
-          { class: "b-est" },
-          h(
-            "div",
-            { class: "b-est-top" },
-            createProviderMark(doc, pool.provider, 16),
-            h("b", null, pool.name),
-            h("span", { class: "b-num" }, `${round1(slice.used)} of ${pct(slice.share)}`),
-            nowSummary ? h("span", { class: "b-dim" }, nowSummary) : null,
-            slice.state === "closed" || slice.state === "narrowed" ? renderSliceStatus(slice) : null,
-          ),
-          h(
-            "div",
-            {
-              class: "b-est-bar",
-              role: "img",
-              "aria-label": `${pool.name}: ${spokenSlice(slice)}`,
-              title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
-            },
-            h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
-            workParts
-              ? workParts.map((part, idx) => h("i", { class: `b-p${Math.min(idx + 1, 3)}`, style: `inline-size:${widthOf(part.used)}`, title: `${workTypeLabel(part["work-type"])} ${pct(part.used)}` }))
-              : h("i", { class: "b-p1", style: `inline-size:${widthOf(slice.used)}` }),
-            forecastExtra > 0 ? h("i", { class: "b-p4", style: `inline-size:${widthOf(forecastExtra)}` }) : null,
-            slice.line !== null ? h("b", { style: `inset-inline-start:max(1px, ${widthOf(slice.line)})` }) : null,
-            h("s", { style: `inset-inline-start:${widthOf(slice.share)}` }),
-          ),
-          workParts
-            ? h(
-                "ul",
-                { class: "b-key" },
-                workParts.map((part, idx) => h("li", null, h("i", { class: `b-p${Math.min(idx + 1, 3)}` }), `${workTypeLabel(part["work-type"])} `, h("b", null, pct(part.used)))),
-                estPool["still-needs"] > 0 ? h("li", null, h("i", { class: "b-p4" }), "Still needed ", h("b", null, pct(estPool["still-needs"]))) : null,
-              )
-            : null,
-          loanParts.length > 0 ? h("p", { class: "b-loan" }, loanParts.map((text) => h("span", null, text))) : null,
-        ),
-      );
-    }
-    return h("div", { class: "b-course" }, nodes);
-  }
-
-  function renderLendsSwitch(budget) {
-    const busy = state.pendingAction?.key === `lends-${budget.id}`;
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "b-switch",
-        role: "switch",
-        "data-focus": `lends-${budget.id}`,
-        "aria-checked": String(Boolean(budget.lends)),
-        disabled: mutationsDisabled() || busy,
-        onclick: () => {
-          const next = !budget.lends;
-          void runAction({
-            key: `lends-${budget.id}`,
-            action: "lending.save",
-            payload: { budget: budget.id, lends: next },
-            summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-          });
-        },
-      },
-      h("i"),
-      "Lends unused share",
-    );
-  }
-
-  function renderDetail(budget, division) {
-    const overview = state.overview;
-    const editing = state.editForm?.budgetId === budget.id ? state.editForm : null;
-    if (editing) {
-      const isEpic = Boolean(budget.product || budget.id.includes("/"));
-      const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
-      return h(
-        "form",
-        {
-          class: "b-detail",
-          "aria-label": `Edit ${budget.name}`,
-          novalidate: true,
-          onkeydown: (e) => {
-            if (e.key === "Escape") {
-              state.editForm = null;
-              pendingFocusKey = `edit-btn-${budget.id}`;
-              render();
-            }
-          },
-          onsubmit: (e) => {
-            e.preventDefault();
-            void submitEditForm();
-          },
-        },
-        h(
-          "div",
-          { class: "b-place-grid" },
-          h(
-            "div",
-            { class: "b-fields" },
-            h(
-              "div",
-              { class: "b-f" },
-              h("label", { for: `ef-${budget.id}` }, "Name"),
-              h("input", {
-                id: `ef-${budget.id}`,
-                "data-focus": `ef-name-${budget.id}`,
-                class: "b-input",
-                value: editing.name,
-                maxlength: "100",
-                "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
-                oninput: (e) => {
-                  editing.name = e.currentTarget.value;
-                },
-              }),
-              editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
-            ),
-            editing.savingStage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
-            editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
-          ),
-          renderCovers({
-            doc,
-            h,
-            overview,
-            value: editing.covers,
-            onChange: (next) => {
-              editing.covers = next;
-              render();
-            },
-            selfId: budget.id,
-            epic: isEpic,
-            wrong: coversWrong,
-            query: editing.query,
-            onQueryChange: (q) => {
-              editing.query = q;
-              render();
-            },
-            idPrefix: `edit-${budget.id}`,
-          }),
-        ),
-        h(
-          "footer",
-          { class: "b-acts" },
-          h(
-            "button",
-            { type: "submit", class: "b-btn b-primary", disabled: Boolean(editing.savingStage) },
-            editing.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-            editing.savingStage === "checking" ? "Checking…" : editing.pendingChangeId && editing.error ? "Try again" : "Save",
-          ),
-          btn({
-            kind: "b-ghost",
-            text: "Cancel",
-            disabled: Boolean(editing.savingStage),
-            onclick: () => {
-              state.editForm = null;
-              pendingFocusKey = `edit-btn-${budget.id}`;
-              render();
-            },
-          }),
-          btn({
-            kind: "b-ghost b-danger b-end",
-            iconName: "trash-2",
-            text: "Remove budget",
-            disabled: Boolean(editing.savingStage) || mutationsDisabled(),
-            onclick: () => {
-              state.openedBudgetId = null;
-              state.editForm = null;
-              void runAction({
-                key: `rm-budget-${budget.id}`,
-                action: "budget.remove",
-                payload: { budget: budget.id },
-                summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
-              });
-            },
-          }),
-        ),
-      );
-    }
-
-    const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
-    const coversWords = describeCovers(budget.covers, overview);
-    const narrowedPools = division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed");
-    const hasEpics = division.budgets.some((b) => b.product === budget.id);
-    const held = (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
-
-    return h(
-      "div",
-      { class: "b-detail" },
-      h(
-        "div",
-        { class: "b-detail-top" },
-        h("p", { class: "b-dim" }, parent ? `In ${parent.name}. ` : null, coversWords ? `Covers ${coversWords}` : null),
-        h(
-          "div",
-          { class: "b-acts" },
-          renderLendsSwitch(budget),
-          btn({
-            iconName: "pencil",
-            text: "Edit budget",
-            focusId: `edit-btn-${budget.id}`,
-            disabled: mutationsDisabled(),
-            onclick: () => openEditForm(budget),
-          }),
-        ),
-      ),
-      narrowedPools.length > 0
-        ? h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span", null, `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`))
-        : null,
-      !hasEpics ? renderCourse(budget, division) : null,
-      held.length > 0 ? h("div", null, h("h3", null, "Held"), renderHeldList(held)) : null,
-    );
-  }
-
-  function renderProjectRow(ws, project, firstRun) {
-    const key = `project:${ws.id}/${project.id}`;
-    if (state.addForm?.key === key) {
-      return h("li", { class: "b-adding" }, renderAddBudget());
-    }
-    const pools = state.overview.division.pools;
-    const usedOn = (poolId) => project.used.find((u) => u.pool === poolId)?.used ?? 0;
-    return h(
-      "li",
-      null,
-      h("span", { class: "b-grow" }, h("b", null, project.name), h("span", { class: "b-dim" }, `on ${ws.name}`)),
-      h(
-        "span",
-        { class: "b-uses" },
-        pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
-      ),
-      btn({
-        text: "Add budget",
-        disabled: mutationsDisabled(),
-        ariaLabel: `Add a budget for ${project.name}`,
-        focusId: `add-proj-${ws.id}-${project.id}`,
-        onclick: () =>
-          openAddForm({
-            key,
-            name: project.name,
-            covers: [{ kind: "project", workspace: ws.id, project: project.id }],
-            first: firstRun,
-          }),
-      }),
-    );
-  }
-
-  function renderLoose(unassignedBudget) {
-    const workspaces = state.overview?.workspaces ?? [];
-    const looseProjects = [];
-    for (const ws of workspaces) {
-      if (ws["covered-by"]) continue;
-      for (const proj of ws.projects ?? []) {
-        if (!proj["covered-by"]) looseProjects.push({ ws, proj });
-      }
-    }
-    return [
-      h("div", { class: "b-detail b-loose" }, h("div", { class: "b-detail-top" }, h("span"), renderLendsSwitch(unassignedBudget))),
-      looseProjects.length > 0
-        ? h("ul", { class: "b-list b-projects b-nest" }, looseProjects.map(({ ws, proj }) => renderProjectRow(ws, proj, false)))
-        : h("p", { class: "b-empty b-nest" }, "No uncovered projects"),
-    ];
-  }
-
-  // ---- Budgets table / mobile cards ------------------------------------------------------------------
-
-  function renderBudgetCell({ budget, pool, bp, slice, baseDivision, editable, wholeRow = false }) {
-    const target = { kind: "budget", budget: budget.id };
-    const key = targetKey(target);
-    const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === key && state.draft.typing.poolId === pool.id;
-    const rowShare = budget.share;
-    const cellShare = wholeRow ? bp.share : slice.share;
-    const cellUsed = wholeRow ? bp.used : slice.used;
-    const differs = editable && bp.differs;
-    const showOf = cellShare !== rowShare || isTyping;
-
-    const numberLine = h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
-    const mini = renderMini({
-      used: cellUsed,
-      share: cellShare,
-      forecast: wholeRow ? bp.forecast : slice.forecast,
-      line: wholeRow ? null : slice.line,
-      borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
-    });
-    const status = wholeRow ? null : renderSliceStatus(slice);
-    const differsTag = differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
-
-    if (isTyping) {
-      return h(
-        "div",
-        { class: "b-cell b-still b-typing" },
-        h(
-          "span",
-          { class: "b-inline" },
-          numberLine,
-          renderShareControl({
-            h,
-            focusId: `cell-share-${key}-${pool.id}`,
-            name: budget.name,
-            label: `${budget.name}’s share of ${pool.name}, in percent`,
-            value: cellShare,
-            text: state.draft.entries.get(key)?.text,
-            typing: true,
-            bad: state.draft.parseErrors.has(key) || (state.draft.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key),
-            onText: (t) => setDraftEntry(target, t, pool.id),
-            onSave: () => void saveDraft(),
-            onCancel: clearDraft,
-          }),
-        ),
-        mini,
-        status,
-        differsTag,
-      );
-    }
-
-    if (!editable) {
-      return h("div", { class: "b-cell b-still" }, numberLine, mini, status, differsTag);
-    }
-
-    return h(
-      "button",
-      {
-        type: "button",
-        class: "b-cell",
-        disabled: mutationsDisabled(),
-        "data-focus": `cell-${key}-${pool.id}`,
-        "aria-label": `${budget.name} on ${pool.name}: ${spokenSlice(slice)}. Change for ${pool.name} only`,
-        onclick: () => startTypingShare(target, "row", pool.id),
-      },
-      numberLine,
-      mini,
-      status,
-      differsTag,
-      createIcon(doc, "pencil", "b-pen"),
-    );
-  }
-
-  function renderRows({ baseDivision, displayDivision }) {
-    const pools = displayDivision.pools ?? [];
-    const cols = pools.length + 2;
-    const heldCount = (id) => (state.loading || isUnreachable() ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
-    const out = [];
-
-    const emitRow = ({ id, name, target = null, sub = false, dim = false, title = null, shareValue = null, twist = false, keeps = false, count = 0, renderCell, detailNode = null }) => {
-      const key = target ? targetKey(target) : null;
-      const typing = key && state.draft?.typing?.at === "row" && state.draft.typing.key === key ? state.draft.typing : null;
-      const open = twist && state.openedBudgetId === id;
-
-      const labelNode = twist
-        ? h(
-            "button",
-            {
-              type: "button",
-              class: "b-name b-twist",
-              "data-focus": `twist-${id}`,
-              "aria-expanded": String(open),
-              onclick: () => {
-                state.openedBudgetId = open ? null : id;
-                state.editForm = null;
-                render();
-              },
-            },
-            createIcon(doc, open ? "chevron-down" : "chevron-right"),
-            name,
-          )
-        : h("span", { class: "b-plain", title }, name);
-
-      const shareNode =
-        shareValue === null
-          ? null
-          : state.loading
-            ? h("i", { class: "b-skel", style: "inline-size:36px" })
-            : target
-              ? renderShareControl({
-                  h,
-                  focusId: `row-share-${key}`,
-                  name,
-                  value: shareValue,
-                  text: state.draft?.entries.get(key)?.text,
-                  typing: Boolean(typing && typing.poolId === null),
-                  disabled: mutationsDisabled(),
-                  bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
-                  onType: () => startTypingShare(target, "row", null),
-                  onText: (t) => setDraftEntry(target, t, null),
-                  onSave: () => void saveDraft(),
-                  onCancel: clearDraft,
-                })
-              : h("span", { class: "d-num d-still" }, pct(shareValue));
-
-      const saysNode = typing
-        ? renderSays({
-            baseDivision,
-            target,
-            hint: typing.poolId
-              ? `${poolNameById(baseDivision, typing.poolId)} only. Elsewhere ${
-                  target.kind === "reserve"
-                    ? pct(baseDivision.reserve.share)
-                    : pct(baseDivision.budgets.find((b) => b.id === target.budget)?.share ?? 0)
-                }`
-              : null,
-          })
-        : null;
-
-      const cls = `${sub ? "b-sub-row" : ""}${dim ? " b-dim" : ""}`.trim();
-
-      if (state.narrow) {
-        out.push(
-          h(
-            "li",
-            { id: `row-${id}`, class: `c-row ${cls}`.trim() },
-            h(
-              "div",
-              { class: "c-top" },
-              labelNode,
-              keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-              count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
-              h("span", { class: "b-end" }, shareNode),
-            ),
-            typing && !typing.poolId ? saysNode : null,
-            h(
-              "div",
-              { class: "c-uses" },
-              pools.map((pool) => [
-                h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14), renderCell(pool)),
-                typing?.poolId === pool.id ? saysNode : null,
-              ]),
-            ),
-            detailNode,
-          ),
-        );
-      } else {
-        out.push(
-          h(
-            "tr",
-            { id: `row-${id}`, class: open || typing ? "b-opened" : null },
-            h(
-              "th",
-              { scope: "row", class: cls || null },
-              labelNode,
-              keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-              count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
-            ),
-            h("td", { class: "b-share-cell" }, shareNode),
-            pools.map((pool) => h("td", null, renderCell(pool))),
-          ),
-        );
-        if (saysNode) out.push(h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, saysNode)));
-        if (detailNode) out.push(h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, detailNode)));
-      }
-    };
-
-    const budgets = displayDivision.budgets;
-    for (const b of budgets) {
-      if (b.id === "unassigned" || b.product !== null) continue;
-      const epics = budgets.filter((e) => e.product === b.id);
-      const hasEpics = epics.length > 0;
-      emitRow({
-        id: b.id,
-        name: b.name,
-        target: { kind: "budget", budget: b.id },
-        shareValue: b.share,
-        twist: true,
-        keeps: !b.lends,
-        count: hasEpics ? 0 : heldCount(b.id),
-        renderCell: (pool) => {
-          const bp = b.pools.find((x) => x.pool === pool.id);
-          return bp ? renderBudgetCell({ budget: b, pool, bp, slice: bp.own, baseDivision, editable: true, wholeRow: hasEpics }) : null;
-        },
-        detailNode: state.openedBudgetId === b.id ? renderDetail(b, displayDivision) : null,
-      });
-
-      for (const epic of epics) {
-        emitRow({
-          id: epic.id,
-          name: epic.name,
-          target: { kind: "budget", budget: epic.id },
-          sub: true,
-          shareValue: epic.share,
-          twist: true,
-          keeps: !epic.lends,
-          count: heldCount(epic.id),
-          renderCell: (pool) => {
-            const bp = epic.pools.find((x) => x.pool === pool.id);
-            return bp ? renderBudgetCell({ budget: epic, pool, bp, slice: bp.own, baseDivision, editable: true }) : null;
-          },
-          detailNode: state.openedBudgetId === epic.id ? renderDetail(epic, displayDivision) : null,
-        });
-      }
-
-      if (hasEpics) {
-        emitRow({
-          id: `${b.id}-rest`,
-          name: "Everything else",
-          sub: true,
-          dim: true,
-          shareValue: b["share-beside-epics"],
-          count: heldCount(b.id),
-          renderCell: (pool) => {
-            const bp = b.pools.find((x) => x.pool === pool.id);
-            return bp
-              ? renderBudgetCell({
-                  budget: { ...b, share: b["share-beside-epics"] },
-                  pool,
-                  bp: { ...bp, share: bp.own.share, differs: false },
-                  slice: bp.own,
-                  baseDivision,
-                  editable: false,
-                })
-              : null;
-          },
-        });
-      }
-    }
-
-    const unassigned = budgets.find((b) => b.id === "unassigned");
-    if (unassigned) {
-      emitRow({
-        id: "unassigned",
-        name: unassigned.name,
-        shareValue: unassigned.share,
-        twist: true,
-        keeps: !unassigned.lends,
-        count: heldCount("unassigned"),
-        renderCell: (pool) => {
-          const bp = unassigned.pools.find((x) => x.pool === pool.id);
-          return bp ? renderBudgetCell({ budget: unassigned, pool, bp, slice: bp.own, baseDivision, editable: false }) : null;
-        },
-        detailNode: state.openedBudgetId === "unassigned" ? renderLoose(unassigned) : null,
-      });
-    }
-
-    // Reserve row
-    const reserveTarget = { kind: "reserve" };
-    emitRow({
-      id: "reserve",
-      name: "Reserve",
-      title: "For overrides",
-      target: reserveTarget,
-      shareValue: displayDivision.reserve.share,
-      renderCell: (pool) => {
-        const rp = displayDivision.reserve.pools.find((x) => x.pool === pool.id);
-        const typingHere = state.draft?.typing?.at === "row" && state.draft.typing.key === "reserve" && state.draft.typing.poolId === pool.id;
-        if (!rp) return null;
-        if (typingHere) {
-          return h(
-            "div",
-            { class: "b-cell b-still b-typing" },
-            renderShareControl({
-              h,
-              focusId: `cell-share-reserve-${pool.id}`,
-              name: "Reserve",
-              label: `Reserve on ${pool.name}, in percent`,
-              value: rp.share,
-              text: state.draft.entries.get("reserve")?.text,
-              typing: true,
-              bad: state.draft.parseErrors.has("reserve") || state.draft.refusal?.limit?.target?.kind === "reserve",
-              onText: (t) => setDraftEntry(reserveTarget, t, pool.id),
-              onSave: () => void saveDraft(),
-              onCancel: clearDraft,
-            }),
-            rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
-          );
-        }
-        return h(
-          "button",
-          {
-            type: "button",
-            class: "b-cell",
-            disabled: mutationsDisabled(),
-            "data-focus": `cell-reserve-${pool.id}`,
-            "aria-label": `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left` : pct(rp.share)}. Change for ${pool.name} only`,
-            onclick: () => startTypingShare(reserveTarget, "row", pool.id),
-          },
-          h("span", { class: "b-num" }, rp.left !== null ? [pct(rp.left), " ", h("span", { class: "b-dim" }, "left")] : pct(rp.share)),
-          rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
-          createIcon(doc, "pencil", "b-pen"),
-        );
-      },
-    });
-
-    // Used elsewhere / before measuring / not divided
-    const hasOutsideRow =
-      !state.narrow ||
-      pools.some((p) => (p.outside ?? 0) > 0 || (p["before-measuring"] ?? 0) > 0 || (p["not-divided"] ?? 0) > 0);
-    if (hasOutsideRow) {
-      emitRow({
-        id: "outside",
-        name: "Used elsewhere",
-        dim: true,
-        title: "Outside your environments",
-        renderCell: (pool) =>
-          h(
-            "div",
-            { class: "b-cell b-still" },
-            h(
-              "span",
-              { class: "b-num b-dim" },
-              state.narrow ? [createProviderMark(doc, pool.provider, 14), " "] : null,
-              pool.outside === null ? "Not known yet" : pct(pool.outside),
-            ),
-            pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
-            pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
-          ),
-      });
-    }
-
-    return out;
-  }
-
-  // ---- Limits by type of work ------------------------------------------------------------------------
-
-  function renderLimits(division) {
-    const overview = state.overview;
-    const pools = division.pools ?? [];
-    const caps = division.caps ?? [];
-    const cols = pools.length + 2;
-    const capEdit = state.capEdit;
-    const heldByType = (slug) => (isUnreachable() ? 0 : (overview["held-threads"] ?? []).filter((t) => t["work-type"] === slug).length);
-
-    const makeCapInput = (label, focusId) =>
-      h(
-        "span",
-        { class: "b-field d-field" },
-        h("input", {
-          type: "text",
-          inputmode: "decimal",
-          autocomplete: "off",
-          "data-focus": focusId,
-          "aria-label": label,
-          value: capEdit.text,
-          "aria-invalid": capEdit.parseError || capEdit.refusal ? "true" : null,
-          oninput: (e) => {
-            capEdit.text = e.currentTarget.value;
-            scheduleCapPreview(false);
-          },
-          onkeydown: (e) => {
-            if (e.isComposing) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void submitCapChange();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              closeCapEdit();
-            }
-          },
-        }),
-        h("span", null, "%"),
-      );
-
-    const renderCapSays = (existingCap) => {
-      if (!capEdit) return null;
-      const workType = resolvedCapWorkType(capEdit);
-      const wtInfo = (overview["work-types"] ?? []).find((w) => w["work-type"] === workType);
-      const lines = [];
-      if (capEdit.parseError) {
-        lines.push(h("p", { class: "b-error" }, capEdit.parseError));
-      } else if (capEdit.refusal) {
-        lines.push(h("p", { class: "b-error" }, capEdit.refusal.message));
-      } else if (capEdit.effect) {
-        const effNodes = renderEffectLines({
-          h,
-          division: capEdit.effect.division,
-          effect: capEdit.effect,
-          primaryTargetKey: `cap:${workType}`,
-        });
-        lines.push(h("p", null, effNodes.length ? effNodes : h("span", { class: "b-dim" }, `At most ${pct(parsePercentInput(capEdit.text).value)}.`)));
-      } else if (capEdit.previewing) {
-        lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
-      } else if (capEdit.poolId && existingCap) {
-        lines.push(h("p", { class: "b-dim" }, `${poolNameById(division, capEdit.poolId)} only. Elsewhere ${pct(existingCap.share)}`));
-      } else if (wtInfo?.used?.length) {
-        lines.push(h("p", { class: "b-dim" }, `Used ${andList(wtInfo.used.map((u) => `${pct(u.used)} of ${poolNameById(division, u.pool)}`))}`));
-      }
-
-      if (capEdit.savingStage === "checking") {
-        lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
-      } else if (capEdit.error) {
-        lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
-      }
-
-      const capPool = existingCap && capEdit.poolId ? existingCap.pools.find((p) => p.pool === capEdit.poolId) : null;
-      const limit = capEdit.refusal?.limit;
-      const primary = limit
-        ? btn({
-            kind: "b-primary",
-            text: `Use ${pct(limit.share)}`,
-            onclick: () => {
-              capEdit.text = String(limit.share);
-              scheduleCapPreview(true);
-            },
-          })
-        : btn({
-            kind: "b-primary",
-            text: capEdit.savingStage === "checking" ? "Checking…" : capEdit.pendingChangeId && capEdit.error ? "Try again" : existingCap ? "Save" : "Add limit",
-            disabled: Boolean(capEdit.savingStage) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || (!capEdit.effect && !capEdit.pendingChangeId),
-            onclick: () => void submitCapChange(),
-          });
-
-      return h(
-        "div",
-        { class: "d-says" },
-        h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
-        h(
-          "div",
-          { class: "b-acts" },
-          primary,
-          capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) }) : null,
-          btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(capEdit.savingStage), onclick: closeCapEdit }),
-          existingCap && !capEdit.poolId
-            ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) })
-            : null,
-        ),
-      );
-    };
-
-    const addButton = btn({
-      iconName: "plus",
-      text: "Add limit",
-      focusId: "add-limit-btn",
-      disabled: mutationsDisabled(),
-      onclick: () => openCapEdit({ workType: null }),
-    });
-
-    const newLimitForm = (() => {
-      if (!capEdit || capEdit.workType !== null) return null;
-      const capped = new Set(caps.map((c) => c["work-type"]));
-      const seen = (overview["work-types"] ?? []).map((w) => w["work-type"]).filter((s) => !capped.has(s));
-      const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((s) => !capped.has(s));
-      const options = [...new Set([...seen, ...defaults])];
-      return h(
-        "div",
-        { class: "b-place b-new-limit" },
-        h(
-          "div",
-          { class: "b-inline" },
-          h(
-            "select",
-            {
-              class: "b-input",
-              "data-focus": "cap-type-select",
-              "aria-label": "Type of work",
-              value: capEdit.selectedType,
-              onchange: (e) => {
-                capEdit.selectedType = e.currentTarget.value;
-                scheduleCapPreview(true);
-              },
-            },
-            options.map((slug) => h("option", { value: slug }, workTypeLabel(slug))),
-            h("option", { value: "__custom__" }, "Other…"),
-          ),
-          capEdit.selectedType === "__custom__"
-            ? h("input", {
-                type: "text",
-                class: "b-input",
-                "data-focus": "cap-custom-type",
-                "aria-label": "Type of work name",
-                placeholder: "e.g. testing",
-                value: capEdit.customType,
-                oninput: (e) => {
-                  capEdit.customType = e.currentTarget.value;
-                  scheduleCapPreview(false);
-                },
-              })
-            : null,
-          makeCapInput(`Limit for ${workTypeLabel(resolvedCapWorkType(capEdit)) || "type of work"}, in percent`, "cap-input-new"),
-        ),
-        renderCapSays(null),
-      );
-    })();
-
-    const capShareControl = (cap) => {
-      const label = workTypeLabel(cap["work-type"]);
-      if (capEdit?.workType === cap["work-type"] && capEdit.poolId === null) {
-        return makeCapInput(`Limit for ${label}, in percent`, `cap-input-${cap["work-type"]}-all`);
-      }
-      return h(
-        "button",
-        {
-          type: "button",
-          class: "d-num",
-          disabled: mutationsDisabled(),
-          "data-focus": `cap-share-${cap["work-type"]}`,
-          "aria-label": `Limit for ${label}: ${pct(cap.share)}. Change`,
-          onclick: () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) }),
-        },
-        pct(cap.share),
-      );
-    };
-
-    const capCell = (cap, pool) => {
-      const cp = cap.pools.find((x) => x.pool === pool.id);
-      if (!cp) return null;
-      const label = workTypeLabel(cap["work-type"]);
-      const typingHere = capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id;
-      const mini = renderMini({ used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 });
-      const status =
-        cp.state === "closed"
-          ? isUnreachable()
-            ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-            : h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Closed${cp.reopens ? ` until ${formatReopens(cp.reopens)}` : ""}`)
-          : null;
-      const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
-      if (typingHere) {
-        return h("div", { class: "b-cell b-still" }, makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag);
-      }
-      return h(
-        "button",
-        {
-          type: "button",
-          class: "b-cell",
-          disabled: mutationsDisabled(),
-          "data-focus": `cap-cell-${cap["work-type"]}-${pool.id}`,
-          "aria-label": `${label} on ${pool.name}: ${pct(cp.used)} used of ${pct(cp.share)}. Change for ${pool.name} only`,
-          onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
-        },
-        h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
-        mini,
-        status,
-        differsTag,
-        createIcon(doc, "pencil", "b-pen"),
-      );
-    };
-
-    if (state.narrow) {
-      return h(
-        "section",
-        { class: "b-section", id: "limits", "aria-labelledby": "limits-t" },
-        h("header", null, h("h2", { id: "limits-t" }, "Limits by type of work"), addButton),
-        newLimitForm,
-        caps.length > 0
-          ? h(
-              "ul",
-              { class: "c-rows" },
-              caps.map((cap) => {
-                const count = heldByType(cap["work-type"]);
-                return h(
-                  "li",
-                  { class: "c-row" },
-                  h(
-                    "div",
-                    { class: "c-top" },
-                    h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])),
-                    count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null,
-                    h("span", { class: "b-end" }, capShareControl(cap)),
-                  ),
-                  capEdit?.workType === cap["work-type"] && capEdit.poolId === null ? renderCapSays(cap) : null,
-                  h(
-                    "div",
-                    { class: "c-uses" },
-                    pools.map((pool) => [
-                      h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14), capCell(cap, pool)),
-                      capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id ? renderCapSays(cap) : null,
-                    ]),
-                  ),
-                );
-              }),
-            )
-          : newLimitForm
-            ? null
-            : h("p", { class: "b-empty" }, "None"),
-      );
-    }
-
-    return h(
-      "tbody",
-      { id: "limits" },
-      h("tr", { class: "b-divider" }, h("th", { colspan: String(cols), scope: "colgroup" }, h("span", null, "Limits by type of work"), addButton)),
-      newLimitForm ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, newLimitForm)) : null,
-      caps.map((cap) => {
-        const count = heldByType(cap["work-type"]);
-        return [
-          h(
-            "tr",
-            null,
-            h("th", { scope: "row" }, h("span", { class: "b-plain" }, workTypeLabel(cap["work-type"])), count > 0 ? h("span", { class: "b-count" }, `${count} held`) : null),
-            h("td", { class: "b-share-cell" }, capShareControl(cap)),
-            pools.map((pool) => h("td", null, capCell(cap, pool))),
-          ),
-          capEdit?.workType === cap["work-type"] ? h("tr", { class: "b-under" }, h("td", { colspan: String(cols) }, renderCapSays(cap))) : null,
-        ];
-      }),
-      caps.length === 0 && !newLimitForm ? h("tr", null, h("td", { colspan: String(cols), class: "b-empty" }, "None")) : null,
-    );
-  }
-
-  // ---- Lower sections --------------------------------------------------------------------------------
-
-  function renderSection({ id, title, action = null, children }) {
-    return h(
-      "section",
-      { class: "b-section", id, "aria-labelledby": `${id}-t` },
-      h("header", null, h("h2", { id: `${id}-t` }, title), action),
-      children,
-    );
-  }
-
-  function renderHeldList(heldThreads) {
-    return h(
-      "ul",
-      { class: "b-list" },
-      heldThreads.map((item) => {
-        const needsPerson = item.state === "needs-person";
-        const why = needsPerson ? "Waiting for a person to continue" : item.reasons.map((r) => r.text).join(" · ");
-        return h(
-          "li",
-          null,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "b-line-btn",
-              "data-focus": `held-${item.thread.workspace}-${item.thread.thread}`,
-              onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
-            },
-            createProviderMark(doc, item.pool.provider, 16),
-            h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, why)),
-            item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
-            needsPerson
-              ? h("span", { class: "b-state b-warning" }, createIcon(doc, "hand"), "Needs a person")
-              : item.reopens
-                ? h("span", { class: "b-state b-warning" }, createIcon(doc, "lock"), `Until ${formatReopens(item.reopens)}`)
-                : null,
-            createIcon(doc, "chevron-right", "b-dim"),
-          ),
-        );
-      }),
-    );
-  }
-
-  function renderHeldNow() {
-    const held = state.overview["held-threads"] ?? [];
-    if (held.length === 0 || isUnreachable()) return null;
-    return renderSection({ id: "held", title: `Held threads, ${held.length}`, children: renderHeldList(held) });
-  }
-
-  function renderReady() {
-    const ready = state.overview.ready ?? [];
-    const division = state.overview.division;
-    const readyForm = state.readyForm;
-
-    const existingOwnerIds = new Set(ready.filter((r) => r.item.kind === "owner").map((r) => r.item.owner));
-    const existingWfKeys = new Set(ready.filter((r) => r.item.kind === "workflow").map((r) => `${r.item.workspace}/${r.item.workflow}`));
-
-    const candidates = [
-      ...division.budgets
-        .filter((b) => b.id !== "unassigned" && !existingOwnerIds.has(b.id))
-        .map((b) => ({ key: `owner:${b.id}`, label: b.name, item: { kind: "owner", owner: b.id } })),
-      ...(state.overview.workflows ?? [])
-        .filter((w) => !existingWfKeys.has(`${w.workspace.id}/${w.workflow}`))
-        .map((w) => ({
-          key: `wf:${w.workspace.id}/${w.workflow}`,
-          label: `${w.workflow} (${w.workspace.name})`,
-          item: { kind: "workflow", workspace: w.workspace.id, workflow: w.workflow },
-        })),
-    ];
-
-    const moveReady = (index, delta) => {
-      const ids = ready.map((r) => r.id);
-      const [moved] = ids.splice(index, 1);
-      ids.splice(index + delta, 0, moved);
-      void runAction({ key: `ready-order-${moved}`, action: "ready.order", payload: { items: ids }, summary: "Ready work order updated" });
-    };
-
-    const describeReadyState = (entry) => {
-      const poolName = entry.release ? poolNameById(division, entry.release.pool) : "";
-      if (entry.state === "not-picked-up") {
-        const at = entry.release?.at ? ` at ${formatClockTime(entry.release.at)}` : "";
-        const next = entry["next-try-at"] ? `. Next try ${formatClockTime(entry["next-try-at"])}` : "";
-        return h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `Not picked up${at}${next}`);
-      }
-      if (entry.state === "running" && entry.release) {
-        return h(
-          "span",
-          { class: "b-state b-info" },
-          createIcon(doc, "hourglass"),
-          `Running on ${poolName} since ${formatClockTime(entry.release.at)}. ${round1(entry.release.used)} of ${pct(entry.release.amount)} used`,
-        );
-      }
-      if (entry.state === "released" && entry.release) {
-        return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Released on ${poolName}`);
-      }
-      if (entry.state === "next") return h("span", { class: "b-dim" }, "Next");
-      return null;
-    };
-
-    return renderSection({
-      id: "ready",
-      title: "Ready work",
-      action: btn({
-        iconName: "plus",
-        text: "Add work",
-        focusId: "add-ready-btn",
-        disabled: mutationsDisabled() || candidates.length === 0,
-        onclick: () => {
-          state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
-          pendingFocusKey = "ready-select";
-          render();
-        },
-      }),
-      children: [
-        readyForm
-          ? h(
-              "form",
-              {
-                class: "b-place b-inline",
-                onkeydown: (e) => {
-                  if (e.key === "Escape") {
-                    state.readyForm = null;
-                    render();
-                  }
-                },
-                onsubmit: (e) => {
-                  e.preventDefault();
-                  const chosen = candidates.find((c) => c.key === readyForm.choiceKey);
-                  if (!chosen) return;
-                  state.readyForm = null;
-                  void runAction({
-                    key: `ready-add-${chosen.key}`,
-                    action: "ready.add",
-                    payload: { item: chosen.item },
-                    summary: `${chosen.label}: ready`,
-                  });
-                },
-              },
-              h(
-                "select",
-                {
-                  class: "b-input",
-                  "data-focus": "ready-select",
-                  "aria-label": "Budget or workflow",
-                  value: readyForm.choiceKey,
-                  onchange: (e) => {
-                    readyForm.choiceKey = e.currentTarget.value;
-                    render();
-                  },
-                },
-                candidates.map((c) => h("option", { value: c.key }, c.label)),
-              ),
-              h("button", { type: "submit", class: "b-btn b-primary", disabled: !readyForm.choiceKey }, "Add"),
-              btn({ kind: "b-ghost", text: "Cancel", onclick: () => { state.readyForm = null; render(); } }),
-            )
-          : null,
-        ready.length > 0
-          ? h(
-              "ol",
-              { class: "b-list b-ready" },
-              ready.map((entry, idx) =>
-                h(
-                  "li",
-                  null,
-                  h("span", { class: "b-order" }, String(idx + 1)),
-                  h(
-                    "span",
-                    { class: "b-grow" },
-                    h("b", null, entry.name),
-                    entry.providers?.length ? h("span", { class: "b-dim" }, entry.providers.map((p) => p.name).join(", ")) : null,
-                    describeReadyState(entry),
-                  ),
-                  h(
-                    "span",
-                    { class: "b-tools" },
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "b-btn b-ghost b-square",
-                        "aria-label": `Move ${entry.name} up`,
-                        disabled: idx === 0 || mutationsDisabled(),
-                        onclick: () => moveReady(idx, -1),
-                      },
-                      createIcon(doc, "chevron-up"),
-                    ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "b-btn b-ghost b-square",
-                        "aria-label": `Move ${entry.name} down`,
-                        disabled: idx === ready.length - 1 || mutationsDisabled(),
-                        onclick: () => moveReady(idx, 1),
-                      },
-                      createIcon(doc, "chevron-down"),
-                    ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "b-btn b-ghost b-square",
-                        "aria-label": `Take ${entry.name} out`,
-                        disabled: mutationsDisabled(),
-                        onclick: () =>
-                          void runAction({
-                            key: `ready-rm-${entry.id}`,
-                            action: "ready.remove",
-                            payload: { item: entry.id },
-                            summary: `${entry.name}: removed from ready work`,
-                          }),
-                      },
-                      createIcon(doc, "x"),
-                    ),
-                  ),
-                ),
-              ),
-            )
-          : h("p", { class: "b-empty" }, "None"),
-      ],
-    });
-  }
-
-  function renderResets() {
-    const resets = state.overview.resets ?? [];
-    const division = state.overview.division;
-    return renderSection({
-      id: "resets",
-      title: "Resets to claim",
-      children:
-        resets.length > 0
-          ? h(
-              "ul",
-              { class: "b-list" },
-              resets.map((reset) => {
-                const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
-                const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
-                const claimText = reset["claim-by"]
-                  ? reset.because === "runs-out" && reset.pool
-                    ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
-                    : `Claim by ${formatLongTime(reset["claim-by"])}`
-                  : null;
-                return h(
-                  "li",
-                  null,
-                  createProviderMark(doc, reset.provider.id, 16),
-                  h(
-                    "span",
-                    { class: "b-grow" },
-                    h("b", null, label),
-                    h("span", { class: "b-dim" }, expiry),
-                    claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
-                  ),
-                );
-              }),
-            )
-          : h("p", { class: "b-empty" }, "None"),
-    });
-  }
-
-  function renderOverrides() {
-    const overrides = state.overview.overrides ?? [];
-    return renderSection({
-      id: "overrides",
-      title: "Overrides this week",
-      children:
-        overrides.length > 0
-          ? h(
-              "ul",
-              { class: "b-list" },
-              overrides.map((ov) => {
-                const poolNames = andList(ov.pools.map((p) => p.pool.name));
-                const amountLabel = ov.amount === "no-limit" ? `No limit on ${poolNames}` : `${pct(ov.amount)} of ${poolNames}`;
-                const usedSummary =
-                  ov.state === "used"
-                    ? "All used"
-                    : ov.state === "withdrawn"
-                      ? "Withdrawn"
-                      : ov.state === "ended"
-                        ? "Ended"
-                        : ov.pools.every((p) => p.used === 0)
-                          ? "None used"
-                          : ov.pools.map((p) => `${pct(p.used)} used`).join(", ");
-                return h(
-                  "li",
-                  null,
-                  createIcon(doc, "lock-open", "b-dim"),
-                  h(
-                    "span",
-                    { class: "b-grow" },
-                    h("b", null, `${ov.by}, ${amountLabel}`),
-                    h("span", { class: "b-dim" }, `${ov.title ?? "Draft"}, in ${ov.budget.name}. ${formatShortTime(ov.at)}`),
-                  ),
-                  h("span", { class: "b-dim" }, usedSummary),
-                  ov.state === "open"
-                    ? btn({
-                        text: "Withdraw",
-                        disabled: mutationsDisabled(),
-                        onclick: () =>
-                          void runAction({
-                            key: `withdraw-${ov.id}`,
-                            action: "override.withdraw",
-                            payload: { override: ov.id },
-                            summary: `Override for ${ov.title ?? "thread"} withdrawn`,
-                          }),
-                      })
-                    : null,
-                );
-              }),
-            )
-          : h("p", { class: "b-empty" }, "None"),
-    });
-  }
-
-  function renderPeople() {
-    const operators = state.overview.operators ?? [];
-    const pools = state.overview.division.pools ?? [];
-    return renderSection({
-      id: "people",
-      title: "By person",
-      children:
-        operators.length > 0
-          ? h(
-              "table",
-              { class: "b-small" },
-              h(
-                "thead",
-                null,
-                h(
-                  "tr",
-                  null,
-                  h("th", { scope: "col" }, "Person"),
-                  pools.map((pool) => h("th", { scope: "col" }, createProviderMark(doc, pool.provider, 14), pool.name)),
-                ),
-              ),
-              h(
-                "tbody",
-                null,
-                operators.map((op) =>
-                  h(
-                    "tr",
-                    null,
-                    h("th", { scope: "row" }, op.operator ?? "No person set"),
-                    pools.map((pool) => {
-                      const entry = op.used.find((u) => u.pool === pool.id);
-                      return h("td", null, entry && entry.used > 0 ? pct(entry.used) : "–");
-                    }),
-                  ),
-                ),
-              ),
-            )
-          : h("p", { class: "b-empty" }, "None"),
-    });
-  }
-
-  function renderAgentState(agent, ws, firstRun) {
-    const lead = [createProviderMark(doc, agent.provider, 14), h("span", null, agent.name)];
-    if (agent.state === "not-asking") {
-      const turns = agent["turns-without-asking"];
-      const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-      return h(
-        "li",
-        null,
-        lead,
-        h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`),
-        h(
-          "div",
-          { class: "b-todo" },
-          `Run again on ${ws.name}:`,
-          renderCopy(state.overview["join-command"], `agent-${ws.id}-${agent["provider-instance"]}`),
-          agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
-        ),
-      );
-    }
-    if (agent.state === "waiting") {
-      return h("li", null, lead, h("span", { class: "b-state b-muted" }, createIcon(doc, "clock"), "No message yet"));
-    }
-    return h("li", null, lead, h("span", { class: "b-state b-success" }, createIcon(doc, "circle-check"), firstRun ? "Asks before each turn" : "Held to budgets"));
-  }
-
-  function renderEnvironments(firstRun = false) {
-    const workspaces = state.overview.workspaces ?? [];
-    const unjoined = state.overview.unjoined ?? [];
-    const pools = state.overview.division.pools ?? [];
-    return renderSection({
-      id: "environments",
-      title: "Environments",
-      children: [
-        workspaces.length > 0
-          ? h(
-              "ul",
-              { class: "b-list b-envs" },
-              workspaces.map((ws) => {
-                const keysText = ws["client-ids"]?.length ? `, Xolotl key ${ws["client-ids"].join(", ")}` : "";
-                return h(
-                  "li",
-                  { id: `env-${ws.id}` },
-                  createIcon(doc, "server", "b-dim"),
-                  h(
-                    "div",
-                    { class: "b-grow" },
-                    h("b", null, ws.name),
-                    h("span", { class: "b-dim" }, `T3 Code ${ws.address}${keysText}`),
-                    ws["unreachable-since"]
-                      ? h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Unreachable since ${formatShortTime(ws["unreachable-since"])}, new turns go ahead`)
-                      : null,
-                    ws.held
-                      ? ws["coding-agents"]?.length
-                        ? h("ul", { class: "b-agents", "aria-label": `Coding agents on ${ws.name}` }, ws["coding-agents"].map((a) => renderAgentState(a, ws, firstRun)))
-                        : h("span", { class: "b-dim" }, "Held to budgets")
-                      : h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"),
-                    h(
-                      "span",
-                      { class: "b-links" },
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          class: "b-link",
-                          disabled: mutationsDisabled(),
-                          "data-focus": `ws-hold-${ws.id}`,
-                          "aria-label": ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
-                          onclick: () =>
-                            void runAction({
-                              key: `ws-hold-${ws.id}`,
-                              action: "workspace.hold",
-                              payload: { workspace: ws.id, held: !ws.held },
-                              summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                            }),
-                        },
-                        ws.held ? "Only measure" : "Hold to budgets",
-                      ),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          class: "b-link",
-                          disabled: mutationsDisabled(),
-                          "data-focus": `ws-rm-${ws.id}`,
-                          "aria-label": `Remove ${ws.name}`,
-                          onclick: () =>
-                            void runAction({
-                              key: `ws-rm-${ws.id}`,
-                              action: "workspace.remove",
-                              payload: { workspace: ws.id },
-                              summary: `${ws.name} removed`,
-                            }),
-                        },
-                        "Remove",
-                      ),
-                    ),
-                  ),
-                );
-              }),
-            )
-          : h("p", { class: "b-empty" }, "None"),
-        unjoined.length > 0
-          ? h(
-              "ul",
-              { class: "b-list" },
-              unjoined.map((item) =>
-                h(
-                  "li",
-                  null,
-                  h("span", { class: "b-grow" }, h("b", null, item["client-id"]), h("span", { class: "b-dim" }, "Not joined, counted in Unassigned")),
-                  h(
-                    "span",
-                    { class: "b-uses" },
-                    pools.map((pool) => {
-                      const u = item.used.find((x) => x.pool === pool.id)?.used ?? 0;
-                      return h("span", null, createProviderMark(doc, pool.provider, 14), u > 0 ? pct(u) : "–");
-                    }),
-                  ),
-                ),
-              ),
-            )
-          : null,
-      ],
-    });
-  }
-
-  function renderModels() {
-    const models = state.overview.models ?? [];
-    if (models.length === 0) return null;
-    return renderSection({
-      id: "models",
-      title: "Models",
-      children: h(
-        "ul",
-        { class: "b-list" },
-        models.map((m) => {
-          const notes = [];
-          if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
-          if (!m["has-a-price"]) notes.push("Unpriced");
-          return h(
-            "li",
-            null,
-            h("span", { class: "b-grow" }, h("b", null, m.model), h("span", { class: "b-dim" }, notes.join(" · "))),
-            h("span", { class: "b-dim b-num" }, `${m.requests} requests`),
-          );
-        }),
-      ),
-    });
-  }
-
-  function renderOtherWindows(division) {
-    const windows = division["other-windows"] ?? [];
-    if (windows.length === 0) return null;
-    return renderSection({
-      id: "other-windows",
-      title: "Other limits",
-      children: h(
-        "ul",
-        { class: "b-list" },
-        windows.map((w) =>
-          h(
-            "li",
-            null,
-            h("span", { class: "b-grow" }, h("b", null, w.name), w["resets-at"] ? h("span", { class: "b-dim" }, `Resets ${formatLongTime(w["resets-at"])}`) : null),
-            h("span", { class: "b-num" }, w.used === null ? "No reading" : `${pct(w.used)} used`),
-          ),
-        ),
-      ),
-    });
-  }
-
-  // ---- First run view --------------------------------------------------------------------------------
-
-  function renderFirstRun() {
-    const overview = state.overview;
-    const division = overview.division;
-    const pools = division.pools ?? [];
-    const workspaces = overview.workspaces ?? [];
-    const joined = workspaces.length > 0;
-    const hasBefore = pools.some((p) => p["before-measuring"] > 0);
-    const hasOutside = pools.some((p) => (p.outside ?? 0) > 0) || (overview.unjoined?.length ?? 0) > 0 || workspaces.some((ws) => (ws["without-thread"]?.length ?? 0) > 0);
-    const hasNotDivided = pools.some((p) => p["not-divided"] > 0);
-
-    const projectRows = [];
-    for (const ws of workspaces) {
-      for (const proj of ws.projects ?? []) {
-        projectRows.push(renderProjectRow(ws, proj, true));
-      }
-    }
-
-    const extraLine = (title, sub, valueOf) =>
-      h(
-        "li",
-        null,
-        h("span", { class: "b-grow" }, h("b", null, title), sub ? h("span", { class: "b-dim" }, sub) : null),
-        h(
-          "span",
-          { class: "b-uses" },
-          pools.map((pool) => {
-            const val = valueOf(pool);
-            return h("span", null, createProviderMark(doc, pool.provider, 14), val !== null && val > 0 ? pct(val) : "–");
-          }),
-        ),
-        h("span", { class: "b-gap" }),
-      );
-
-    return h(
-      "div",
-      { class: "b-first" },
-      h("p", { class: "b-lead" }, "No budgets"),
-      joined && state.addForm?.effect
-        ? renderDivided({ baseDivision: division, displayDivision: state.addForm.effect.division, freshBudgetId: state.addForm.effect.budget, disableEditing: true })
-        : null,
-      state.addForm && !state.addForm.key.startsWith("project:") ? renderAddBudget() : null,
-      pools.length > 0
-        ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(p, division, true)))
-        : null,
-      renderOtherWindows(division),
-      joined
-        ? [
-            renderSection({
-              id: "sofar",
-              title: "This week so far",
-              action: btn({
-                kind: "b-primary",
-                iconName: "plus",
-                text: "Add budget",
-                focusId: "add-budget-btn",
-                disabled: mutationsDisabled() || state.addForm?.key === "new",
-                onclick: () => openAddForm({ key: "new", first: true }),
-              }),
-              children: h(
-                "ul",
-                { class: "b-list b-projects" },
-                projectRows,
-                hasBefore ? extraLine("Before measuring", "Before Broam began measuring", (p) => p["before-measuring"]) : null,
-                hasOutside
-                  ? extraLine("Used elsewhere", "Outside your environments and threads", (p) => {
-                      const unjoinedSum = (overview.unjoined ?? []).reduce((n, u) => n + (u.used.find((x) => x.pool === p.id)?.used ?? 0), 0);
-                      const terminalSum = workspaces.reduce((n, ws) => n + (ws["without-thread"]?.find((x) => x.pool === p.id)?.used ?? 0), 0);
-                      return round1((p.outside ?? 0) + unjoinedSum + terminalSum);
-                    })
-                  : null,
-                hasNotDivided ? extraLine("Not divided yet", "Last few minutes", (p) => p["not-divided"]) : null,
-              ),
-            }),
-            renderEnvironments(true),
-          ]
-        : renderSection({
-            id: "join",
-            title: "No environment has joined",
-            children: h("div", { class: "b-join" }, h("p", null, "Run in each environment:"), renderCopy(overview["join-command"], "join-cmd")),
-          }),
-    );
-  }
-
-  // ---- Top banners -----------------------------------------------------------------------------------
-
-  function renderBanners() {
-    const out = [];
-    const overview = state.overview;
-
-    if (state.transport?.kind === "denied") {
-      const detail =
-        state.transport.message && state.transport.message.trim().toLowerCase() !== "broam is not connected."
-          ? state.transport.message
-          : "Set Broam’s address in Settings → Plugins.";
-      out.push(
-        h(
-          "div",
-          { class: "b-alert", role: "alert" },
-          createIcon(doc, "plug-zap"),
-          h("p", null, h("b", null, "Broam is not connected. "), detail),
-          typeof host.openSettings === "function" ? btn({ text: "Open settings", focusId: "open-settings-btn", onclick: () => host.openSettings() }) : null,
-          btn({ kind: "b-ghost", iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-        ),
-      );
-    } else if (state.transport?.kind === "unauthenticated") {
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-alert-error", role: "alert" },
-          createIcon(doc, "circle-alert"),
-          h("p", null, h("b", null, "Sign-in ended. "), state.transport.message),
-          btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-        ),
-      );
-    } else if (state.transport?.kind === "refused") {
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-alert-error", role: "alert" },
-          createIcon(doc, "circle-alert"),
-          h("p", null, state.transport.message),
-          btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-        ),
-      );
-    } else if (state.transport?.kind === "unreachable") {
-      const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
-      out.push(
-        h(
-          "div",
-          { class: "b-alert", role: "status" },
-          createIcon(doc, "wifi-off"),
-          h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age),
-          btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
-        ),
-      );
-    }
-
-    if (state.pendingAction?.stage === "checking") {
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-plan", role: "status" },
-          createIcon(doc, "loader-circle", "spin"),
-          h("p", null, "Checking whether the last change was saved…"),
-        ),
-      );
-    } else if (state.pendingAction?.stage === "failed") {
-      const pending = state.pendingAction;
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-alert-error", role: "alert" },
-          createIcon(doc, "circle-alert"),
-          h("p", null, pending.error),
-          btn({
-            kind: "b-primary",
-            text: "Try again",
-            onclick: () => void runAction({ ...pending, existingChangeId: pending.changeId }),
-          }),
-          btn({ kind: "b-ghost", text: "Dismiss", onclick: () => { state.pendingAction = null; render(); } }),
-        ),
-      );
-    }
-
-    if (!overview) return out;
-
-    if (overview["xolotl-silent-since"]) {
-      out.push(
-        h(
-          "div",
-          { class: "b-alert", role: "status" },
-          createIcon(doc, "wifi-off"),
-          h("p", null, h("b", null, "Xolotl isn’t answering. "), `No reading since ${formatShortTime(overview["xolotl-silent-since"])}. Budgets not applied.`),
-        ),
-      );
-    }
-
-    if (overview["accounts-left-out"]?.length > 0) {
-      const parts = overview["accounts-left-out"].map((entry) => `${entry.accounts} other ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-plan", role: "status" },
-          createIcon(doc, "info"),
-          h("p", null, h("b", null, "Other accounts not measured. "), `${andList(parts)} used this week and left out of these figures.`),
-        ),
-      );
-    }
-
-    for (const ws of overview.workspaces ?? []) {
-      if (!ws.held) continue;
-      for (const agent of ws["coding-agents"] ?? []) {
-        if (agent.state !== "not-asking") continue;
-        const turns = agent["turns-without-asking"];
-        const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-        out.push(
-          h(
-            "div",
-            { class: "b-alert", role: "status" },
-            createIcon(doc, "triangle-alert"),
-            h("p", null, h("b", null, `${agent.name} on ${ws.name} isn’t held. `), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking.`),
-            btn({
-              text: "Show",
-              onclick: () => {
-                const targetEl = root.querySelector(`#env-${CSS.escape(ws.id)}`) ?? root.querySelector("#environments");
-                targetEl?.scrollIntoView?.({ block: "center" });
-                focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`, `ws-hold-${ws.id}`);
-              },
-            }),
-          ),
-        );
-      }
-    }
-
-    for (const plan of overview.planned ?? []) {
-      if (state.addForm?.key === `plan:${plan.owner}`) continue;
-      const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
-      out.push(
-        h(
-          "div",
-          { class: "b-alert b-plan" },
-          createIcon(doc, "target"),
-          h("p", null, h("b", null, `${plan.name}: planned, no budget. `), estList ? `Estimate ${estList}.` : null),
-          btn({
-            text: "Add budget",
-            disabled: mutationsDisabled(),
-            onclick: () =>
-              openAddForm({
-                key: `plan:${plan.owner}`,
-                name: plan.name,
-                owner: plan.owner,
-                shareText: plan.estimate?.["offers-share"] ?? "",
-                plan,
-                first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
-              }),
-          }),
-        ),
-      );
-    }
-
-    return out;
-  }
-
-  // ---- Loading skeleton ------------------------------------------------------------------------------
-
-  function renderLoadingSkeleton() {
-    const skelPools = [0, 1, 2].map(() =>
-      h(
-        "div",
-        { class: "b-pool" },
-        h("div", { class: "b-pool-top" }, h("i", { class: "b-skel", style: "inline-size:80px" }), h("i", { class: "b-skel b-end", style: "inline-size:60px" })),
-        h("i", { class: "b-skel b-skel-bar" }),
-        h("i", { class: "b-skel", style: "inline-size:70%" }),
-      ),
-    );
-    return [
-      h(
-        "section",
-        { class: "d-wrap", "aria-busy": "true", "aria-label": "Loading budgets" },
-        h("header", null, h("h2", null, "Shares")),
-        h("i", { class: "b-skel", style: "block-size:76px" }),
-      ),
-      h("div", { class: "b-pools", style: "--cols:3" }, skelPools),
-      h(
-        "div",
-        { style: "display:grid;gap:12px;margin-block-start:20px" },
-        [0, 1, 2, 3].map(() => h("i", { class: "b-skel", style: "block-size:28px;inline-size:100%" })),
-      ),
-    ];
-  }
-
-  // ---- Main render -----------------------------------------------------------------------------------
+    },
+    clearPendingAction: () => {
+      state.pendingAction = null;
+      render();
+    },
+    copyCommand,
+    setDraftEntry,
+    startTypingShare,
+    saveDraft,
+    clearDraft,
+    ...forms,
+    ...limits,
+    runAction,
+    runUndo,
+  };
 
   function render() {
     const savedFocus = pendingFocusKey ? { key: pendingFocusKey, byId: false, start: null, end: null } : captureFocus(root);
     pendingFocusKey = null;
 
     const overview = state.overview;
-    const children = [...renderBanners()];
+    const children = [...renderBanners(ctx)];
 
     if (state.loading && !overview) {
-      children.push(...renderLoadingSkeleton());
+      children.push(...renderLoadingSkeleton(h));
     } else if (overview) {
       const baseDivision = overview.division;
       const displayDivision = state.addForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
@@ -4996,19 +5245,19 @@ function mountBudgetPage({ element, host, signal }) {
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
 
       if (firstRun) {
-        children.push(renderFirstRun());
+        children.push(renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }));
       } else {
-        const addBtn = btn({
+        const addBtn = createButton(doc, h, {
           kind: "b-primary b-end",
           iconName: "plus",
           text: "Add budget",
           focusId: "add-budget-btn",
           disabled: mutationsDisabled() || state.addForm?.key === "new",
-          onclick: () => openAddForm({ key: "new", first: false }),
+          onclick: () => forms.openAddForm({ key: "new", first: false }),
         });
 
         children.push(
-          renderDivided({
+          renderDivided(ctx, {
             baseDivision,
             displayDivision,
             freshBudgetId: state.addForm?.effect?.budget ?? null,
@@ -5016,24 +5265,23 @@ function mountBudgetPage({ element, host, signal }) {
           }),
         );
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
-          children.push(renderAddBudget());
+          children.push(renderAddBudget(ctx));
         }
 
         const timeLabel = formatLongTime(overview.at);
-        const ageLabel = isUnreachable() ? `Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)})` : null;
 
         if (state.narrow) {
           children.push(
             pools.length > 0
-              ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(p, displayDivision, false)))
+              ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(ctx, p, displayDivision, false)))
               : null,
-            renderSection({
+            renderSection(h, {
               id: "budgets-list",
               title: "Budgets",
-              action: h("span", { class: "b-dim" }, ageLabel ?? timeLabel),
-              children: h("ul", { class: "c-rows" }, renderRows({ baseDivision, displayDivision })),
+              action: h("span", { class: "b-dim" }, timeLabel),
+              children: h("ul", { class: "c-rows" }, renderRows(ctx, { baseDivision, displayDivision })),
             }),
-            renderLimits(displayDivision),
+            renderLimits(ctx, displayDivision),
           );
         } else {
           children.push(
@@ -5047,70 +5295,38 @@ function mountBudgetPage({ element, host, signal }) {
                 h(
                   "tr",
                   null,
-                  h("td", { class: "b-corner" }, h("span", null, timeLabel), ageLabel ? h("span", { class: "b-dim" }, ageLabel) : null),
+                  h("td", { class: "b-corner" }, h("span", null, timeLabel)),
                   h("th", { scope: "col", class: "b-share-head" }, "Share"),
-                  pools.map((p) => h("th", { scope: "col" }, renderPoolHead(p, displayDivision, false))),
+                  pools.map((p) => h("th", { scope: "col" }, renderPoolHead(ctx, p, displayDivision, false))),
                 ),
               ),
-              h("tbody", null, renderRows({ baseDivision, displayDivision })),
-              renderLimits(displayDivision),
+              h("tbody", null, renderRows(ctx, { baseDivision, displayDivision })),
+              renderLimits(ctx, displayDivision),
             ),
           );
         }
 
-        children.push(renderOtherWindows(displayDivision));
+        children.push(renderOtherWindows(h, displayDivision));
+        const leftCol = [renderHeldNow(ctx), renderReady(ctx)].filter(Boolean);
+        const rightCol = [renderResets(ctx), renderOverrides(ctx), renderPeople(ctx), renderEnvironments(ctx, false), renderModels(ctx)].filter(Boolean);
         children.push(
           h(
             "div",
             { class: "b-more" },
-            h("div", null, renderHeldNow(), renderReady()),
-            h("div", null, renderResets(), renderOverrides(), renderPeople(), renderEnvironments(false), renderModels()),
+            leftCol.length > 0 ? h("div", null, leftCol) : null,
+            rightCol.length > 0 ? h("div", null, rightCol) : null,
           ),
         );
       }
     }
 
-    if (state.toast) {
-      const canUndo = !state.toast.isError && isUndoStillValid(state.toast);
-      children.push(
-        h(
-          "div",
-          { class: `b-toast${state.toast.isError ? " b-toast-error" : ""}`, role: state.toast.isError ? "alert" : "status" },
-          createIcon(doc, state.toast.isError ? "circle-alert" : "circle-check"),
-          h("span", null, state.toast.text),
-          canUndo
-            ? btn({
-                iconName: state.toast.busy ? "loader-circle" : "undo-2",
-                text: state.toast.busy ? "Undoing…" : "Undo",
-                focusId: "toast-undo",
-                disabled: state.toast.busy || isUnreachable(),
-                onclick: () => void runUndo(),
-              })
-            : null,
-          state.toast.isError
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "b-btn b-ghost b-square",
-                  "aria-label": "Dismiss",
-                  onclick: () => {
-                    state.toast = null;
-                    render();
-                  },
-                },
-                createIcon(doc, "x"),
-              )
-            : null,
-        ),
-      );
-    }
+    const toastNode = renderToast(ctx);
+    if (toastNode) children.push(toastNode);
 
     shell.replaceChildren(...children.flat().filter(Boolean));
     restoreFocus(root, savedFocus);
   }
 
-  // Observe container width for desktop table vs phone card layout.
   let resizeObserver = null;
   if (win && typeof win.ResizeObserver === "function") {
     resizeObserver = new win.ResizeObserver((entries) => {
@@ -5125,7 +5341,6 @@ function mountBudgetPage({ element, host, signal }) {
     resizeObserver.observe(element);
   }
 
-  // Refresh periodically when idle (never interrupting an active form or draft).
   refreshInterval = setInterval(() => {
     if (signal?.aborted) return;
     if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || state.pendingAction) return;
@@ -5135,11 +5350,9 @@ function mountBudgetPage({ element, host, signal }) {
   const dispose = () => {
     overviewController?.abort();
     previewController?.abort();
-    addPreviewController?.abort();
-    capPreviewController?.abort();
+    forms.dispose();
+    limits.dispose();
     previewTimer = clearTimer(previewTimer);
-    addPreviewTimer = clearTimer(addPreviewTimer);
-    capPreviewTimer = clearTimer(capPreviewTimer);
     toastTimer = clearTimer(toastTimer);
     copyTimer = clearTimer(copyTimer);
     if (refreshInterval !== null) {

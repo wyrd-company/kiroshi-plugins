@@ -85,7 +85,9 @@ test("loading skeleton, active week overview, accounts-left-out, and held thread
 
   const content = view.text();
   assert.match(content, /Other accounts not measured/u);
-  assert.match(content, /1 other Codex account/u);
+  assert.match(content, /1 more Codex account was used this week and is not in these figures\./u);
+  assert.doesNotMatch(content, /Add promotion/u, "promotions stay hidden until task 22");
+  assert.doesNotMatch(content, /Add work/u, "ready work stays hidden until task 22");
   assert.match(content, /Storefront/u);
   assert.match(content, /Checkout/u);
   assert.match(content, /Everything else/u);
@@ -285,10 +287,10 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   await settle();
   assert.equal(calls.find((c) => c.action === "workspace.remove").payload.workspace, WS_DOCS);
 
-  // Open Add budget form and test Covers multi-select + offer.
+  // Open Add budget form: no explanatory copy before anything is ticked.
   view.root.querySelector('[data-focus="add-budget-btn"]').click();
   await settle();
-  assert.match(view.text(), /This week’s use moves with it\./u);
+  assert.doesNotMatch(view.text(), /This week’s use moves with it\./u);
 
   const nameInput = view.root.querySelector("#af-name");
   nameInput.value = "Docs and tools";
@@ -298,7 +300,13 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   shareInput.value = "15";
   shareInput.dispatchEvent(new view.win.Event("input", { bubbles: true }));
 
-  // Tick a project and a thread group.
+  // Tick a project owned by Storefront -> shows Moves from Storefront and consequence.
+  view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-store"]`).click();
+  await settle(200);
+  assert.match(view.text(), /Moves from Storefront/u);
+  assert.match(view.text(), /This week’s use moves with it\./u);
+  // Untick Storefront and tick uncovered project + thread group instead.
+  view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-store"]`).click();
   view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-deps"]`).click();
   view.root.querySelector('[data-focus="add-cov-chk-tg:g-search"]').click();
   await settle(200);
@@ -342,8 +350,17 @@ test("unreachable state keeps last figures with age and disables changes; denied
 
   assert.match(view.text(), /Broam can’t be reached\./u);
   assert.match(view.text(), /Held threads free within 15 seconds\./u);
-  assert.match(view.text(), /Figures from/u);
+  assert.equal((view.text().match(/Figures from/gu) ?? []).length, 1, "age is shown once");
+  assert.equal(view.root.querySelectorAll(".b-alert").length, 1, "single alert box when unreachable");
+  assert.doesNotMatch(view.text(), /Held to budgets/u, "nothing claims a hold while Broam is unreachable");
   assert.equal(view.root.querySelector('[data-focus="add-budget-btn"]').disabled, true);
+
+  // Xolotl silent also never claims a hold on coding agents.
+  const silentOverview = makeOverview({ "xolotl-silent-since": "2027-03-07T09:10:00Z" });
+  const silentView = await mountPage(t, async () => ({ result: { result: silentOverview } }));
+  await settle();
+  assert.match(silentView.text(), /Xolotl isn’t answering\./u);
+  assert.doesNotMatch(silentView.text(), /Held to budgets/u, "nothing claims a hold while Xolotl is silent");
 
   // Denied state on first load offers Open settings.
   const deniedView = await mountPage(t, async () => ({
@@ -392,5 +409,125 @@ test("first run without workspaces shows pools and join command; with workspaces
   await settle();
   assert.match(v2.text(), /This week so far/u);
   assert.match(v2.text(), /Before measuring/u);
+  assert.doesNotMatch(v2.text(), /Before Broam began measuring/u, "no explanatory second line under Before measuring");
+  assert.doesNotMatch(v2.text(), /Outside your environments and threads/u, "no explanatory second line under Used elsewhere");
   assert.match(v2.text(), /Storefront/u);
+});
+
+test("slow budget.preview keeps bar and table on base division until preview arrives, then updates both together", async (t) => {
+  const overview = makeOverview();
+  let resolvePreview;
+  const previewGate = new Promise((resolve) => {
+    resolvePreview = resolve;
+  });
+
+  const view = await mountPage(t, async ({ action, payload }) => {
+    if (action === "overview") return { result: { result: overview } };
+    if (action === "budget.preview") {
+      await previewGate;
+      const next = structuredClone(overview.division);
+      const share = payload.budget.share;
+      const un = next.budgets.find((b) => b.id === "unassigned");
+      un.share = 20 - share;
+      un["share-beside-epics"] = 20 - share;
+      for (const bp of un.pools) {
+        bp.share = bp.differs ? Math.max(0, bp.share - share) : 20 - share;
+        bp.own.share = bp.share;
+      }
+      next.budgets.splice(next.budgets.length - 1, 0, {
+        id: "docs-refresh",
+        name: payload.budget.name,
+        product: null,
+        share,
+        least: 0,
+        most: 20,
+        "share-beside-epics": share,
+        lends: true,
+        covers: payload.budget.covers,
+        estimate: null,
+        pools: next.pools.map((p, idx) => ({
+          pool: p.id,
+          share,
+          differs: false,
+          least: 0,
+          most: 20,
+          used: idx === 0 ? 4.2 : 0,
+          forecast: null,
+          own: { used: idx === 0 ? 4.2 : 0, share, line: 0, forecast: null, "runs-out-at": null, "reaches-share-at": null, state: "open", loan: null, lent: 0, "back-from-reserve": 0, reasons: [], reopens: null, leaves: null },
+        })),
+      });
+      return {
+        result: {
+          result: {
+            division: next,
+            budget: "docs-refresh",
+            changes: [{ target: { kind: "budget", budget: "docs-refresh" }, pool: null, from: 0, to: share, left: { budget: { id: "unassigned", name: "Unassigned" }, share: 20 - share } }],
+            notes: [],
+            opens: [],
+            closes: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    throw new Error(`Unexpected ${action}`);
+  });
+
+  await settle();
+  view.root.querySelector('[data-focus="add-budget-btn"]').click();
+  await settle();
+
+  const nameInput = view.root.querySelector("#af-name");
+  nameInput.value = "Docs refresh";
+  nameInput.dispatchEvent(new view.win.Event("input", { bubbles: true }));
+  const shareInput = view.root.querySelector("#af-share");
+  shareInput.value = "12";
+  shareInput.dispatchEvent(new view.win.Event("input", { bubbles: true }));
+  view.root.querySelector(`[data-focus="add-cov-chk-pr:${WS_BUILD}/project-deps"]`).click();
+  await settle(200);
+
+  // While budget.preview is still in flight, both bar and table stay on the base division (Unassigned 20%).
+  const barWhileWaiting = view.root.querySelector(".d-bar").textContent;
+  const rowWhileWaiting = view.root.querySelector("#row-unassigned").textContent;
+  assert.match(barWhileWaiting, /Unassigned\s*20%/u);
+  assert.match(rowWhileWaiting, /20%/u);
+  assert.doesNotMatch(barWhileWaiting, /Docs refresh/u);
+
+  // Once preview arrives, both bar and table show Unassigned 8% with consistent pool shares and moved-use text.
+  resolvePreview();
+  await settle(80);
+  const barAfter = view.root.querySelector(".d-bar").textContent;
+  const rowAfter = view.root.querySelector("#row-unassigned").textContent;
+  assert.match(barAfter, /Docs refresh\s*12%/u);
+  assert.match(barAfter, /Unassigned\s*8%/u);
+  assert.match(rowAfter, /8%/u);
+  assert.doesNotMatch(rowAfter, /of 20%/u, "table pool cells match previewed Unassigned 8%");
+  assert.match(view.text(), /Moves 4\.2% of Claude this week\./u);
+});
+
+test("deferred features (ready work and promotions) stay tested when enabled, and resets/overrides hide when empty", async (t) => {
+  const { mountBudgetPage } = await import("../src/frontend/page.mjs");
+  const { Window } = await import("happy-dom");
+  const overview = makeOverview({ resets: [], overrides: [] });
+  const win = new Window({ url: "http://localhost/" });
+  t.after(() => win.close());
+  const element = win.document.createElement("div");
+  win.document.body.append(element);
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const callOperation = createBackendCallOperation(async ({ action }) => {
+    if (action === "overview") return { result: { result: overview } };
+    return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
+  });
+  const host = { getSettings: () => ({}), openThread: () => {}, openSettings: () => {}, openPage: () => {}, navigate: () => {}, reportError: () => {}, callOperation };
+
+  mountBudgetPage({ element, host, signal: ac.signal, features: { "ready-work": false, promotions: false } });
+  await settle();
+
+  const text = element.shadowRoot.textContent;
+  assert.match(text, /Ready work/u);
+  assert.match(text, /Add work/u);
+  assert.match(text, /Add promotion/u);
+  assert.doesNotMatch(text, /Resets to claim/u, "resets section hides when empty");
+  assert.doesNotMatch(text, /Overrides this week/u, "overrides section hides when empty");
 });

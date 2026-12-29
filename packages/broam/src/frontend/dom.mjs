@@ -1,4 +1,4 @@
-// Shadow DOM root, safe element builders, Lucide icons, provider marks, and focus preservation.
+// Shadow DOM root, safe element builders, Lucide icons, T3 Code provider marks, and focus preservation.
 import { ICONS, PROVIDER_MARKS } from "./constants.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -82,6 +82,16 @@ export function createProviderMark(document, provider, size = 16) {
     fallback.style.flex = "none";
     return fallback;
   }
+  if (mark.img) {
+    const img = document.createElement("img");
+    img.src = mark.img;
+    img.width = size;
+    img.height = size;
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    img.style.flex = "none";
+    return img;
+  }
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", mark.viewBox);
   svg.setAttribute("width", String(size));
@@ -95,6 +105,50 @@ export function createProviderMark(document, provider, size = 16) {
   path.setAttribute("d", mark.path);
   svg.append(path);
   return svg;
+}
+
+export function createButton(doc, h, { kind = "", iconName = null, text, disabled = false, focusId = null, ariaLabel = null, type = "button", onclick }) {
+  return h(
+    "button",
+    {
+      type,
+      class: `b-btn ${kind}`.trim(),
+      disabled,
+      "data-focus": focusId,
+      "aria-label": ariaLabel,
+      onclick,
+    },
+    iconName ? createIcon(doc, iconName) : null,
+    text,
+  );
+}
+
+export function renderSection(h, { id, title, action = null, children }) {
+  return h(
+    "section",
+    { class: "b-section", id, "aria-labelledby": `${id}-t` },
+    h("header", null, h("h2", { id: `${id}-t` }, title), action),
+    children,
+  );
+}
+
+export function renderCopyCommand(doc, h, { text, copyId, copied, onCopy }) {
+  return h(
+    "span",
+    { class: "b-code" },
+    h("code", null, text),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "b-btn b-ghost b-square",
+        "data-focus": `copy-${copyId}`,
+        "aria-label": copied ? "Copied" : "Copy the command",
+        onclick: () => onCopy(text, copyId),
+      },
+      createIcon(doc, copied ? "check" : "copy"),
+    ),
+  );
 }
 
 export function safeActiveElement(root) {

@@ -166,3 +166,54 @@ export function describeCovers(covers, overview) {
   if (groupNames.length) parts.push(`thread ${groupNames.length > 1 ? "groups" : "group"} ${andList(groupNames)}`);
   return andList(parts);
 }
+
+/** Parses a percentage input (tenths supported) within [0, 100]. */
+export function parsePercentInput(raw) {
+  const cleaned = String(raw ?? "").trim().replace(/%$/u, "").trim();
+  if (cleaned === "") return { ok: false, message: "Enter a number." };
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return { ok: false, message: "Not a number." };
+  if (value < 0 || value > 100) return { ok: false, message: "0% to 100%." };
+  return { ok: true, value: round1(value) };
+}
+
+export function noteText(division, note) {
+  const poolName = poolNameById(division, note.pool);
+  if (note.kind === "less") return `${poolName}: ${pct(note.share)} (all that is left there)`;
+  if (note.kind === "more") return `${poolName}: ${pct(note.share)} (its epics need that much)`;
+  if (note.kind === "keeps") return `${poolName}: keeps ${pct(note.share)}`;
+  if (note.kind === "follows") return `${poolName}: ${pct(note.share)} (follows its product)`;
+  return `${poolName}: ${pct(note.share)}`;
+}
+
+export function renderEffectLines({ h, division, effect, primaryTargetKey = null }) {
+  const nodes = [];
+  for (const note of effect.notes ?? []) {
+    nodes.push(h("span", { class: "b-dim" }, `${noteText(division, note)}. `));
+  }
+  const groupGates = (items) => {
+    const byTarget = new Map();
+    for (const item of items ?? []) {
+      const k = targetKey(item.target);
+      if (!byTarget.has(k)) byTarget.set(k, { target: item.target, entries: [] });
+      byTarget.get(k).entries.push(item);
+    }
+    return [...byTarget.values()];
+  };
+  for (const group of groupGates(effect.opens)) {
+    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
+    const pools = andList(group.entries.map((e) => poolNameById(division, e.pool)));
+    nodes.push(h("span", { class: "b-success" }, `Opens ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
+  }
+  for (const group of groupGates(effect.closes)) {
+    const same = primaryTargetKey && targetKey(group.target) === primaryTargetKey;
+    const pools = andList(
+      group.entries.map((e) => {
+        const name = poolNameById(division, e.pool);
+        return e.until ? `${name} until ${formatReopens(e.until)}` : name;
+      }),
+    );
+    nodes.push(h("span", { class: "b-warning" }, `Closes ${same ? "" : `${targetName(division, group.target)} `}on ${pools}. `));
+  }
+  return nodes;
+}

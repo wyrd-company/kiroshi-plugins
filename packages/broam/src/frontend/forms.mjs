@@ -1,0 +1,896 @@
+// Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
+// along with the add/edit form preview and save controller.
+import { broamStore, callBroam, submitChange } from "./api.mjs";
+import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
+import { renderCovers } from "./covers.mjs";
+import { createButton, createIcon } from "./dom.mjs";
+import { andList, newChangeId, parsePercentInput, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
+
+export function createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+  let addPreviewController = null;
+  let addPreviewTimer = null;
+
+  const clearAddTimer = () => {
+    if (addPreviewTimer !== null) clearTimeout(addPreviewTimer);
+    addPreviewTimer = null;
+  };
+
+  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
+    addPreviewController?.abort();
+    clearAddTimer();
+    clearDraft();
+    state.addForm = {
+      key,
+      name,
+      product,
+      owner,
+      shareText: String(shareText ?? ""),
+      reserveText: String(state.overview?.division?.reserve?.share ?? 10),
+      exceptions: [],
+      covers: [...covers],
+      query: "",
+      first,
+      plan,
+      tried: false,
+      previewing: false,
+      effect: null,
+      refusal: null,
+      savingStage: null,
+      pendingChangeId: null,
+      error: null,
+    };
+    setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
+    scheduleAddPreview(true);
+    render();
+  }
+
+  function closeAddForm() {
+    addPreviewController?.abort();
+    clearAddTimer();
+    state.addForm = null;
+    setPendingFocus("add-budget-btn");
+    render();
+  }
+
+  function buildNewBudgetPayload(form) {
+    const shareParsed = parsePercentInput(form.shareText);
+    if (!shareParsed.ok) return { ok: false, shareError: shareParsed.message };
+    const payload = {
+      name: form.name.trim() || "This budget",
+      product: form.owner ? null : form.product || null,
+      ...(form.owner ? { owner: form.owner } : {}),
+      share: shareParsed.value,
+      ...(form.exceptions.length ? { exceptions: form.exceptions } : {}),
+      covers: form.covers,
+    };
+    if (form.first) {
+      const reserveParsed = parsePercentInput(form.reserveText);
+      if (!reserveParsed.ok) return { ok: false, reserveError: reserveParsed.message };
+      payload.reserve = reserveParsed.value;
+    }
+    return { ok: true, budget: payload };
+  }
+
+  function scheduleAddPreview(immediate = false) {
+    const form = state.addForm;
+    if (!form) return;
+    addPreviewController?.abort();
+    clearAddTimer();
+    form.error = null;
+    form.pendingChangeId = null;
+    // Clear stale preview immediately so bar and table always show all of a preview or none of it.
+    form.effect = null;
+
+    if (form.shareText.trim() === "") {
+      form.previewing = false;
+      form.refusal = null;
+      render();
+      return;
+    }
+
+    const built = buildNewBudgetPayload(form);
+    if (!built.ok) {
+      form.previewing = false;
+      form.refusal = null;
+      render();
+      return;
+    }
+
+    const run = async () => {
+      const controller = new AbortController();
+      addPreviewController = controller;
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      form.previewing = true;
+      form.refusal = null;
+      render();
+      const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
+      if (signal?.aborted || controller.signal.aborted || state.addForm !== form) return;
+      form.previewing = false;
+      if (answer.ok) {
+        form.effect = answer.result;
+        form.refusal = null;
+      } else if (answer.kind === "refused") {
+        form.effect = null;
+        form.refusal = answer.refused;
+      } else if (answer.kind !== "cancelled") {
+        form.effect = null;
+        form.error = answer.message;
+      }
+      render();
+    };
+
+    if (immediate) void run();
+    else {
+      form.previewing = true;
+      render();
+      addPreviewTimer = setTimeout(() => void run(), 150);
+    }
+  }
+
+  async function submitAddForm() {
+    const form = state.addForm;
+    if (!form || form.savingStage) return;
+    form.tried = true;
+    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+    const built = buildNewBudgetPayload(form);
+    if (!form.name.trim()) {
+      setPendingFocus("af-name");
+      render();
+      return;
+    }
+    if (!built.ok || form.refusal) {
+      setPendingFocus(built.reserveError ? "af-res" : "af-share");
+      render();
+      return;
+    }
+    if (!isEpic && form.covers.length === 0) {
+      setPendingFocus("add-cov-search");
+      render();
+      return;
+    }
+
+    const changeId = form.pendingChangeId ?? newChangeId(win);
+    form.pendingChangeId = changeId;
+    form.savingStage = "saving";
+    form.error = null;
+    clearToast();
+    render();
+
+    const answer = await submitChange(host, "budget.add", { budget: built.budget }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.addForm === form) {
+          form.savingStage = stage;
+          render();
+        }
+      },
+    });
+    if (signal?.aborted) return;
+
+    if (answer.ok) {
+      const addedName = built.budget.name;
+      const addedShare = built.budget.share;
+      const addedId = answer.result.budget;
+      state.addForm = null;
+      setPendingFocus(`twist-${addedId}`);
+      await loadOverview({ silent: true });
+      broamStore.notify("change");
+      showToast({ text: `${addedName} added, ${pct(addedShare)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
+      return;
+    }
+
+    form.savingStage = null;
+    if (answer.kind === "refused") {
+      form.refusal = answer.refused;
+      form.pendingChangeId = null;
+      await loadOverview({ silent: true });
+    } else if (answer.kind !== "cancelled") {
+      form.error = answer.message;
+      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+  }
+
+  function openEditForm(budget) {
+    state.editForm = {
+      budgetId: budget.id,
+      name: budget.name,
+      covers: [...(budget.covers ?? [])],
+      query: "",
+      tried: false,
+      savingStage: null,
+      pendingChangeId: null,
+      error: null,
+    };
+    setPendingFocus(`ef-name-${budget.id}`);
+    render();
+  }
+
+  async function submitEditForm() {
+    const form = state.editForm;
+    const budget = state.overview?.division?.budgets.find((b) => b.id === form?.budgetId);
+    if (!form || !budget || form.savingStage) return;
+    form.tried = true;
+    const isEpic = Boolean(budget.product || budget.id.includes("/"));
+    if (!form.name.trim()) {
+      setPendingFocus(`ef-name-${budget.id}`);
+      render();
+      return;
+    }
+    if (!isEpic && form.covers.length === 0) {
+      setPendingFocus(`edit-${budget.id}-search`);
+      render();
+      return;
+    }
+
+    const changeId = form.pendingChangeId ?? newChangeId(win);
+    form.pendingChangeId = changeId;
+    form.savingStage = "saving";
+    form.error = null;
+    clearToast();
+    render();
+
+    const answer = await submitChange(host, "budget.edit", { budget: budget.id, name: form.name.trim(), covers: form.covers }, {
+      changeId,
+      signal,
+      win,
+      onStage: (stage) => {
+        if (state.editForm === form) {
+          form.savingStage = stage;
+          render();
+        }
+      },
+    });
+    if (signal?.aborted) return;
+
+    if (answer.ok) {
+      const savedName = form.name.trim();
+      state.editForm = null;
+      setPendingFocus(`edit-btn-${budget.id}`);
+      await loadOverview({ silent: true });
+      broamStore.notify("change");
+      showToast({ text: `${savedName} saved`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
+      return;
+    }
+
+    form.savingStage = null;
+    if (answer.kind === "refused") {
+      form.error = answer.refused.message;
+      form.pendingChangeId = null;
+    } else if (answer.kind !== "cancelled") {
+      form.error = answer.message;
+      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+  }
+
+  function dispose() {
+    addPreviewController?.abort();
+    clearAddTimer();
+  }
+
+  return { openAddForm, closeAddForm, scheduleAddPreview, submitAddForm, openEditForm, submitEditForm, dispose };
+}
+
+/** Summarises how much of this week's use Broam's preview shows moving into the new budget. */
+function movedUseTextFromPreview(effect) {
+  if (!effect?.budget || !effect.division) return null;
+  const created = effect.division.budgets.find((b) => b.id === effect.budget);
+  if (!created) return null;
+  const parts = [];
+  for (const bp of created.pools ?? []) {
+    if (bp.used > 0) parts.push(`${pct(bp.used)} of ${poolNameById(effect.division, bp.pool)}`);
+  }
+  return parts.length > 0 ? andList(parts) : null;
+}
+
+export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
+  const { doc, h, state, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const draft = state.draft;
+  const poolId = draft ? draft.poolId : state.selectedPoolId;
+  const hasChanges = Boolean(draft && draft.entries.size > 0);
+
+  const canResetTarget = (() => {
+    if (!target || !poolId) return false;
+    if (target.kind === "reserve") return Boolean(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs);
+    if (target.kind === "budget") {
+      return Boolean(baseDivision.budgets.find((b) => b.id === target.budget)?.pools.find((bp) => bp.pool === poolId)?.differs);
+    }
+    return false;
+  })();
+
+  const commonShareText = (() => {
+    if (!target) return "";
+    if (target.kind === "reserve") return pct(baseDivision.reserve.share);
+    const b = baseDivision.budgets.find((x) => x.id === target.budget);
+    return b ? pct(b.share) : "";
+  })();
+
+  const resetOne = () => {
+    if (!target || !poolId) return;
+    void saveDraft([{ target, pool: poolId, share: null }], `${targetName(baseDivision, target)} same as everywhere on ${poolNameById(baseDivision, poolId)}`);
+  };
+
+  if (!hasChanges) {
+    return h(
+      "div",
+      { class: "d-says" },
+      hint ? h("p", { class: "b-dim" }, hint) : null,
+      target
+        ? h(
+            "div",
+            { class: "b-acts" },
+            canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
+            btn({ kind: "b-ghost", text: "Cancel", onclick: clearDraft }),
+          )
+        : extra,
+    );
+  }
+
+  const activeDivision = draft.effect?.division ?? baseDivision;
+  const lines = [];
+
+  if (draft.parseErrors.size > 0) {
+    for (const [key, message] of draft.parseErrors.entries()) {
+      const entry = draft.entries.get(key);
+      lines.push(h("p", { class: "b-error" }, h("b", null, `${targetName(baseDivision, entry.target)}: `), message));
+    }
+  } else if (draft.refusal) {
+    lines.push(h("p", { class: "b-error" }, draft.refusal.message));
+  } else if (draft.effect) {
+    const changes = draft.effect.changes ?? [];
+    const effectExtras = renderEffectLines({ h, division: activeDivision, effect: draft.effect, primaryTargetKey: changes.length === 1 ? targetKey(changes[0].target) : null });
+    changes.forEach((ch, idx) => {
+      const name = targetName(activeDivision, ch.target);
+      const where = ch.pool ? ` on ${poolNameById(activeDivision, ch.pool)}` : "";
+      const leftText = idx === changes.length - 1 && ch.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}${where}.` : null;
+      lines.push(
+        h(
+          "p",
+          null,
+          h("b", null, `${name}${where}`),
+          " ",
+          h("span", { class: "b-num" }, ch.from !== null ? pct(ch.from) : "–", " ", h("span", { "aria-hidden": "true" }, "→"), h("span", { class: "b-sr" }, "to"), " ", h("b", null, ch.to !== null ? pct(ch.to) : "none")),
+          ". ",
+          idx === changes.length - 1 ? effectExtras : null,
+          leftText,
+        ),
+      );
+    });
+  } else if (draft.previewing) {
+    lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  }
+
+  if (draft.savingStage === "checking") {
+    lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
+  } else if (draft.saveError) {
+    lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
+  }
+
+  const limit = draft.refusal?.limit;
+  const primaryBtn = limit
+    ? btn({
+        kind: "b-primary",
+        focusId: "use-limit-btn",
+        text: `Use ${pct(limit.share)}`,
+        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+      })
+    : btn({
+        kind: "b-primary",
+        focusId: "save-shares-btn",
+        iconName: draft.savingStage ? "loader-circle" : null,
+        text: draft.savingStage === "checking" ? "Checking…" : draft.savingStage === "saving" ? "Saving…" : draft.pendingChangeId && draft.saveError ? "Try again" : "Save",
+        disabled: Boolean(draft.savingStage) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || (!draft.effect && !draft.pendingChangeId),
+        onclick: () => void saveDraft(),
+      });
+
+  if (draft.savingStage && primaryBtn.querySelector("svg")) {
+    primaryBtn.querySelector("svg").classList.add("spin");
+  }
+
+  return h(
+    "div",
+    { class: "d-says" },
+    h("div", { class: "d-lines", role: "status", "aria-live": "polite" }, lines),
+    h(
+      "div",
+      { class: "b-acts" },
+      primaryBtn,
+      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(draft.savingStage), onclick: resetOne }) : null,
+      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: Boolean(draft.savingStage), onclick: clearDraft }),
+    ),
+  );
+}
+
+export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
+  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, saveDraft, clearDraft, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
+  const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
+  const differingTargets = poolId
+    ? [
+        ...(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs ? [{ kind: "reserve" }] : []),
+        ...baseDivision.budgets.filter((b) => b.pools.find((bp) => bp.pool === poolId)?.differs).map((b) => ({ kind: "budget", budget: b.id })),
+      ]
+    : [];
+
+  const resetPool = () => {
+    if (!poolId || differingTargets.length === 0) return;
+    const changes = differingTargets.map((target) => ({ target, pool: poolId, share: null }));
+    void saveDraft(changes, `${poolNameById(baseDivision, poolId)}: same as everywhere`);
+  };
+
+  const texts = {};
+  const badKeys = [];
+  if (state.draft) {
+    for (const [k, entry] of state.draft.entries.entries()) texts[k] = entry.text;
+    for (const k of state.draft.parseErrors.keys()) badKeys.push(k);
+    if (state.draft.refusal?.limit?.target) badKeys.push(targetKey(state.draft.refusal.limit.target));
+  }
+
+  return h(
+    "section",
+    { class: "d-wrap", "aria-labelledby": "divide-t" },
+    h(
+      "header",
+      null,
+      h("h2", { id: "divide-t" }, "Shares"),
+      hasNamedBudgets && !state.loading && !state.addForm
+        ? renderProviderTabs({
+            doc,
+            h,
+            division: baseDivision,
+            selectedPoolId: poolId,
+            onSelect: (nextPoolId) => {
+              state.selectedPoolId = nextPoolId;
+              clearDraft();
+            },
+          })
+        : null,
+      action,
+    ),
+    state.loading
+      ? h("i", { class: "b-skel", style: "block-size:76px" })
+      : renderBar({
+          h,
+          division: displayDivision,
+          poolId,
+          vertical: state.narrow,
+          typing: state.draft?.typing ?? null,
+          texts,
+          badKeys,
+          disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
+          freshBudgetId,
+          dragState: state.drag,
+          onDragLive: (nextDrag) => {
+            state.drag = nextDrag;
+            render();
+          },
+          onDragCommit: (target, value, targetPoolId) => {
+            setDraftEntry(target, String(value), targetPoolId, { immediate: true });
+          },
+          onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
+          onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
+          onSave: () => void saveDraft(),
+          onCancel: clearDraft,
+        }),
+    !state.loading && !isUnreachable() && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+      ? renderSays(ctx, {
+          baseDivision,
+          target: state.draft?.typing?.target ?? null,
+          hint: !poolId
+            ? null
+            : differingTargets.length > 0
+              ? `Differs: ${andList(differingTargets.map((t) => targetName(baseDivision, t)))}`
+              : "Same as everywhere",
+          extra:
+            poolId && differingTargets.length > 0
+              ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
+              : null,
+        })
+      : null,
+  );
+}
+
+export function renderAddBudget(ctx) {
+  const { doc, h, state, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const form = state.addForm;
+  const overview = state.overview;
+  if (!form || !overview) return null;
+  const baseDivision = overview.division;
+  const displayDivision = form.effect?.division ?? baseDivision;
+  const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+  const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+  const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
+  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
+  const coversWrong = form.tried && !isEpic && form.covers.length === 0;
+
+  const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
+  const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
+  const movedUseText = form.covers.length > 0 ? movedUseTextFromPreview(form.effect) : null;
+
+  const saysNodes = [];
+  if (form.plan?.estimate?.pools?.length) {
+    const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
+    const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
+    saysNodes.push(
+      h(
+        "p",
+        null,
+        `Estimate ${estList}. `,
+        shareParsed?.ok && !form.refusal
+          ? shortPools.length > 0
+            ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)
+            : h("span", { class: "b-success" }, "Covered.")
+          : null,
+      ),
+    );
+  }
+
+  if (form.shareText.trim() === "" && !form.tried) {
+    saysNodes.push(h("p", { class: "b-dim" }, `${pct(roomValue)} free`));
+  } else if (form.shareText.trim() === "" && form.tried) {
+    saysNodes.push(h("p", { class: "b-error" }, "Enter a share."));
+  } else if (shareParsed && !shareParsed.ok) {
+    saysNodes.push(h("p", { class: "b-error" }, shareParsed.message));
+  } else if (form.refusal) {
+    const limit = form.refusal.limit;
+    saysNodes.push(
+      h(
+        "p",
+        { class: "b-error" },
+        form.refusal.message,
+        limit
+          ? [
+              " ",
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "b-link b-strong",
+                  onclick: () => {
+                    form.shareText = String(limit.share);
+                    scheduleAddPreview(true);
+                  },
+                },
+                `Use ${pct(limit.share)}`,
+              ),
+            ]
+          : null,
+      ),
+    );
+  } else if (form.effect) {
+    const ch = form.effect.changes?.[0];
+    const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
+    const lines = renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null });
+    saysNodes.push(h("p", null, lines, leftText));
+
+    for (const offer of form.effect.offers ?? []) {
+      const poolName = poolNameById(displayDivision, offer.pool);
+      saysNodes.push(
+        h(
+          "p",
+          { class: "b-info" },
+          `To keep open on ${poolName}: `,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "b-link b-strong",
+              onclick: () => {
+                form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
+                scheduleAddPreview(true);
+              },
+            },
+            `${pct(offer.share)} on ${poolName}`,
+          ),
+        ),
+      );
+    }
+    for (const ex of form.exceptions) {
+      const poolName = poolNameById(displayDivision, ex.pool);
+      saysNodes.push(
+        h(
+          "p",
+          { class: "b-info" },
+          `${pct(ex.share)} on ${poolName}. `,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "b-link b-strong",
+              onclick: () => {
+                form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
+                scheduleAddPreview(true);
+              },
+            },
+            "Same as everywhere",
+          ),
+        ),
+      );
+    }
+  } else if (form.previewing) {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  }
+
+  if (form.savingStage === "checking") {
+    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+  } else if (form.error) {
+    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
+  }
+
+  return h(
+    "form",
+    {
+      class: "b-place",
+      "aria-label": "Add a budget",
+      novalidate: true,
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeAddForm();
+        }
+      },
+      onsubmit: (e) => {
+        e.preventDefault();
+        void submitAddForm();
+      },
+    },
+    h(
+      "div",
+      { class: "b-place-grid" },
+      h(
+        "div",
+        { class: "b-fields" },
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "af-name" }, "Name"),
+          h("input", {
+            id: "af-name",
+            "data-focus": "af-name",
+            class: "b-input",
+            value: form.name,
+            maxlength: "100",
+            "aria-invalid": form.tried && !form.name.trim() ? "true" : null,
+            oninput: (e) => {
+              form.name = e.currentTarget.value;
+              scheduleAddPreview(false);
+            },
+          }),
+          form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+        ),
+        !form.first && !form.owner
+          ? h(
+              "div",
+              { class: "b-f" },
+              h("label", { for: "af-in" }, "Part of"),
+              h(
+                "select",
+                {
+                  id: "af-in",
+                  "data-focus": "af-in",
+                  class: "b-input",
+                  value: form.product ?? "",
+                  onchange: (e) => {
+                    form.product = e.currentTarget.value || null;
+                    scheduleAddPreview(true);
+                  },
+                },
+                h("option", { value: "" }, "None"),
+                products.map((prod) => h("option", { value: prod.id }, prod.name)),
+              ),
+            )
+          : null,
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: "af-share" }, "Share"),
+          h(
+            "div",
+            { class: "b-share-line" },
+            h(
+              "span",
+              { class: "b-field" },
+              h("input", {
+                id: "af-share",
+                "data-focus": "af-share",
+                type: "text",
+                inputmode: "decimal",
+                autocomplete: "off",
+                value: form.shareText,
+                "aria-describedby": "af-says",
+                "aria-invalid": shareInvalid ? "true" : null,
+                oninput: (e) => {
+                  form.shareText = e.currentTarget.value;
+                  scheduleAddPreview(false);
+                },
+              }),
+              h("span", null, "%"),
+            ),
+            h("span", { class: "b-dim" }, "of every provider’s week"),
+          ),
+          renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }),
+          h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }, saysNodes),
+        ),
+        form.first
+          ? h(
+              "div",
+              { class: "b-f" },
+              h("label", { for: "af-res" }, "Reserve"),
+              h(
+                "div",
+                { class: "b-share-line" },
+                h(
+                  "span",
+                  { class: "b-field" },
+                  h("input", {
+                    id: "af-res",
+                    "data-focus": "af-res",
+                    type: "text",
+                    inputmode: "decimal",
+                    autocomplete: "off",
+                    value: form.reserveText,
+                    oninput: (e) => {
+                      form.reserveText = e.currentTarget.value;
+                      scheduleAddPreview(false);
+                    },
+                  }),
+                  h("span", null, "%"),
+                ),
+                h("span", { class: "b-dim" }, "of every provider’s week"),
+              ),
+            )
+          : null,
+      ),
+      renderCovers({
+        doc,
+        h,
+        overview,
+        value: form.covers,
+        movedUseText,
+        onChange: (next) => {
+          form.covers = next;
+          scheduleAddPreview(true);
+        },
+        epic: isEpic,
+        wrong: coversWrong,
+        query: form.query,
+        onQueryChange: (q) => {
+          form.query = q;
+          render();
+        },
+        idPrefix: "add-cov",
+      }),
+    ),
+    h(
+      "footer",
+      { class: "b-acts" },
+      h(
+        "button",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(form.savingStage) || form.previewing },
+        form.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
+        form.savingStage === "checking" ? "Checking…" : form.savingStage === "saving" ? "Adding…" : form.pendingChangeId && form.error ? "Try again" : "Add budget",
+      ),
+      btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(form.savingStage), onclick: closeAddForm }),
+    ),
+  );
+}
+
+export function renderEditBudget(ctx, budget, division) {
+  const { doc, h, state, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+  const btn = (opts) => createButton(doc, h, opts);
+  const overview = state.overview;
+  const editing = state.editForm;
+  const isEpic = Boolean(budget.product || budget.id.includes("/"));
+  const parentName = budget.product ? division.budgets.find((b) => b.id === budget.product)?.name ?? null : null;
+  const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
+
+  return h(
+    "form",
+    {
+      class: "b-detail",
+      "aria-label": `Edit ${budget.name}`,
+      novalidate: true,
+      onkeydown: (e) => {
+        if (e.key === "Escape") {
+          state.editForm = null;
+          setPendingFocus(`edit-btn-${budget.id}`);
+          render();
+        }
+      },
+      onsubmit: (e) => {
+        e.preventDefault();
+        void submitEditForm();
+      },
+    },
+    h(
+      "div",
+      { class: "b-place-grid" },
+      h(
+        "div",
+        { class: "b-fields" },
+        h(
+          "div",
+          { class: "b-f" },
+          h("label", { for: `ef-${budget.id}` }, "Name"),
+          h("input", {
+            id: `ef-${budget.id}`,
+            "data-focus": `ef-name-${budget.id}`,
+            class: "b-input",
+            value: editing.name,
+            maxlength: "100",
+            "aria-invalid": editing.tried && !editing.name.trim() ? "true" : null,
+            oninput: (e) => {
+              editing.name = e.currentTarget.value;
+            },
+          }),
+          editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+        ),
+        editing.savingStage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
+        editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
+      ),
+      renderCovers({
+        doc,
+        h,
+        overview,
+        value: editing.covers,
+        initialCovers: budget.covers ?? [],
+        parentName,
+        onChange: (next) => {
+          editing.covers = next;
+          render();
+        },
+        selfId: budget.id,
+        epic: isEpic,
+        wrong: coversWrong,
+        query: editing.query,
+        onQueryChange: (q) => {
+          editing.query = q;
+          render();
+        },
+        idPrefix: `edit-${budget.id}`,
+      }),
+    ),
+    h(
+      "footer",
+      { class: "b-acts" },
+      h(
+        "button",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editing.savingStage) },
+        editing.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
+        editing.savingStage === "checking" ? "Checking…" : editing.pendingChangeId && editing.error ? "Try again" : "Save",
+      ),
+      btn({
+        kind: "b-ghost",
+        text: "Cancel",
+        disabled: Boolean(editing.savingStage),
+        onclick: () => {
+          state.editForm = null;
+          setPendingFocus(`edit-btn-${budget.id}`);
+          render();
+        },
+      }),
+      btn({
+        kind: "b-ghost b-danger b-end",
+        iconName: "trash-2",
+        text: "Remove budget",
+        disabled: Boolean(editing.savingStage) || mutationsDisabled(),
+        onclick: () => {
+          state.openedBudgetId = null;
+          state.editForm = null;
+          void runAction({
+            key: `rm-budget-${budget.id}`,
+            action: "budget.remove",
+            payload: { budget: budget.id },
+            summary: (res) => `${budget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+          });
+        },
+      }),
+    ),
+  );
+}
