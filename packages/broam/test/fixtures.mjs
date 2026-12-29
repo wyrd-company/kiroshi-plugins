@@ -620,6 +620,66 @@ export function makeOverview(overrides = {}) {
   return Object.assign(structuredClone(base), overrides);
 }
 
+export function makeThreadView(overrides = {}) {
+  const base = {
+    caller: "caller-ana-opaque-key-0001",
+    thread: { workspace: WS_BUILD, thread: "thread-address" },
+    model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
+    label: {
+      owner: { value: "storefront/checkout-epic", from: "thread-group" },
+      "work-type": { value: "review", from: "thread" },
+      operator: { value: "ana", from: "thread" },
+    },
+    budget: { id: "storefront/checkout-epic", name: "Checkout" },
+    state: "held",
+    "held-run": "run-4a19",
+    running: false,
+    blocked: {
+      reasons: [
+        { kind: "budget", text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: "claude/7d" },
+      ],
+      reopens: { at: "2027-03-10T09:00:00Z", about: false },
+      "another-provider": {
+        pool: { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini" },
+        "provider-instance": "antigravity",
+        "provider-name": "Antigravity",
+        model: "gemini-3.8-flash",
+        "model-name": "Gemini 3.8 Flash",
+        left: 25,
+      },
+      override: {
+        amounts: [1, 3, 5],
+        "reserve-left": 10,
+        "minutes-for-each-percent": 70,
+        until: "2027-03-10T09:00:00Z",
+      },
+      ask: {
+        cost: 0.2,
+        "worth-it": true,
+        used: 1.3,
+        "started-threads": 0,
+      },
+      need: null,
+      "small-threads": null,
+    },
+    used: [
+      {
+        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        thread: 1.3,
+        budget: { used: 42.2, share: 40 },
+        cap: null,
+        estimated: false,
+        "read-at": "2027-03-07T09:58:10Z",
+      },
+    ],
+    overrides: [],
+    moved: null,
+    continued: null,
+    release: null,
+  };
+  return Object.assign(structuredClone(base), overrides);
+}
+
 /**
  * Runs a frontend `callOperation` through the real `src/backend.mjs` `invoke` and `resume`
  * functions, handing each `connection.call` to `onConnectionCall({ connection, action, payload })`.

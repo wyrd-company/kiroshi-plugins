@@ -21,7 +21,7 @@ test("frontend bundle is self-contained, up to date, and conforms to Kiroshi con
 
   assert.equal(definition.pluginId, manifest.pluginId);
   assert.equal(definition.contractVersion, "1.3");
-  assert.equal(definition.contributions.length, 3);
+  assert.equal(definition.contributions.length, 4);
   assert.equal(new Set(definition.contributions.map((c) => c.id)).size, definition.contributions.length, "contribution ids must be unique across the plugin");
 
   const page = definition.contributions.find((c) => c.point === "sidebar-page");
@@ -29,6 +29,11 @@ test("frontend bundle is self-contained, up to date, and conforms to Kiroshi con
   assert.equal(page.title, "Budget");
   assert.match(page.icon, /http:\/\/www\.w3\.org\/2000\/svg/u);
   assert.ok(new TextEncoder().encode(page.icon).length <= 8192);
+
+  const details = definition.contributions.find((c) => c.point === "thread-details-widget");
+  assert.equal(details.id, "thread-details");
+  assert.equal(details.title, "Budget");
+  assert.equal(typeof details.mount, "function");
 
   const fields = definition.contributions.filter((c) => c.point === "thread-field");
   assert.deepEqual(
