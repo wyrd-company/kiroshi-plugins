@@ -309,9 +309,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .v-list label:hover { background: color-mix(in srgb, var(--foreground, #18181b) 5%, transparent); }
 .v-list label:has(:disabled) { cursor: default; }
 .v-list .i { inline-size: 14px; block-size: 14px; }
-.v-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-name { flex: 0 0 auto; max-inline-size: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-sub label { padding-inline-start: 32px; }
-.v-note { margin-inline-start: auto; font-size: 12px; line-height: 16px; color: var(--muted-foreground, #71717a); text-align: end; }
+.v-note { flex: 1 1 0; min-inline-size: 0; margin-inline-start: auto; font-size: 12px; line-height: 16px; color: var(--muted-foreground, #71717a); text-align: end; }
 .v-note.b-warning { color: var(--warning-foreground, #b45309); }
 .v-head { padding: 9px 8px 3px; font-size: 12px; color: var(--muted-foreground, #71717a); }
 .v-none { padding: 10px 8px; color: var(--muted-foreground, #71717a); }
