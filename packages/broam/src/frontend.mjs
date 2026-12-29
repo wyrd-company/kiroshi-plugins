@@ -1485,14 +1485,15 @@ input, select, textarea { font: inherit; color: inherit; }
   font: inherit; font-size: 13px; font-weight: 500; line-height: 18px;
   white-space: nowrap; cursor: pointer; flex: none;
 }
-.b-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground, #18181b) 5%, var(--popover, var(--background, #fff))); }
+.b-btn:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--foreground, #18181b) 5%, var(--popover, var(--background, #fff))); }
 .b-btn .i { inline-size: 14px; block-size: 14px; }
 .b-primary { background: var(--primary, #2563eb); border-color: var(--primary, #2563eb); color: var(--primary-foreground, #fff); }
-.b-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary, #2563eb) 88%, var(--foreground, #18181b)); }
+.b-primary:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--primary, #2563eb) 88%, var(--foreground, #18181b)); }
 .b-ghost { border-color: transparent; background: transparent; }
 .b-danger { color: var(--error-foreground, var(--destructive-foreground, #b91c1c)); }
 .b-square { padding: 0; inline-size: 28px; }
-.b-btn:disabled { opacity: .55; cursor: default; }
+.b-btn:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
+.b-btn[aria-busy="true"] { opacity: 1; }
 .b-cell:disabled { cursor: default; }
 :is(.b-btn, .b-cell, .b-name, .b-line-btn, .b-week, .d-edge, .d-num, .d-where button, .b-link, .b-switch, .w-amount, .w-label):focus-visible {
   outline: 2px solid var(--ring, #2563eb);
@@ -1842,7 +1843,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-link { font: inherit; color: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); cursor: pointer; border-radius: 4px; }
 .b-pool .b-link { font-size: 12px; line-height: 17px; color: var(--muted-foreground, #71717a); inline-size: fit-content; }
 .b-strong { font-weight: 500; }
-.b-link:disabled { opacity: .55; cursor: default; }
+.b-link:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
+.b-link[aria-busy="true"] { opacity: 1; }
 .b-promo { display: grid; gap: 7px; margin-block-start: 4px; font-size: 13px; line-height: 18px; }
 .b-promo .b-input { min-block-size: 30px; font-size: 13px; }
 .b-envs > li { align-items: flex-start; }
@@ -8298,7 +8300,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (!budgetChoices.some((b) => b.id === "unassigned")) {
         budgetChoices.push({ id: "unassigned", name: "Unassigned" });
       }
-      const typeSlugs = [...(state.choices?.workTypes ?? FALLBACK_WORK_TYPE_CHOICES.map((c) => c.value))];
+      const typeSlugs = [...(state.choices?.workTypes ?? [])];
+      for (const fallback of FALLBACK_WORK_TYPE_CHOICES) {
+        if (!typeSlugs.includes(fallback.value)) typeSlugs.push(fallback.value);
+      }
       if (form.workType && !typeSlugs.includes(form.workType)) {
         typeSlugs.unshift(form.workType);
       }

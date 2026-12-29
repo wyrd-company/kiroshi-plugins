@@ -817,7 +817,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.equal(calls.length, 0);
   assert.match(env.text(), /Not started yet/u);
 
-  // 2. Switch to server thread -> shows Moved, Estimated reading, and "Set budget" on Unassigned.
+  // Empty work-types from a fresh Broam still offers fallback work-type choices in LabelForm.
   env.instance.update({ thread: { environmentId: WS_BUILD, threadId: "thread-moved" }, project: null, isServerThread: true });
   await waitTick(40);
   assert.match(env.text(), /Moved from Claude to Codex/u);
@@ -825,6 +825,12 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.match(env.text(), /Estimated, last read/u);
   assert.match(env.text(), /Unassigned/u);
   assert.match(env.text(), /Set budget/u);
+  env.root.querySelector('[data-focus="details-label-btn"]').click();
+  await waitTick(40);
+  const typeOpts = [...env.root.querySelectorAll('#broam-lf-type option')].map((o) => o.value);
+  assert.ok(typeOpts.includes("building") && typeOpts.includes("review") && typeOpts.includes("orchestration"), "fallback work types stay selectable when Broam returns empty work-types");
+  env.root.querySelector('[data-focus="details-label-cancel"]').click();
+  await waitTick(20);
 
   // 3. Unlearned (minutes-for-each-percent: null) shows amounts without duration hints.
   currentView = makeThreadView({

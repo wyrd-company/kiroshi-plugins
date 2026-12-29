@@ -763,7 +763,10 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       if (!budgetChoices.some((b) => b.id === "unassigned")) {
         budgetChoices.push({ id: "unassigned", name: "Unassigned" });
       }
-      const typeSlugs = [...(state.choices?.workTypes ?? FALLBACK_WORK_TYPE_CHOICES.map((c) => c.value))];
+      const typeSlugs = [...(state.choices?.workTypes ?? [])];
+      for (const fallback of FALLBACK_WORK_TYPE_CHOICES) {
+        if (!typeSlugs.includes(fallback.value)) typeSlugs.push(fallback.value);
+      }
       if (form.workType && !typeSlugs.includes(form.workType)) {
         typeSlugs.unshift(form.workType);
       }
