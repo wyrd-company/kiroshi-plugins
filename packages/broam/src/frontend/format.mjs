@@ -1,0 +1,168 @@
+// Formatting and key helpers. Never calculates budget rules or divisions.
+
+export const round1 = (value) => Math.round(value * 10) / 10;
+
+export const pct = (value) => {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "–";
+  return `${round1(value)}%`;
+};
+
+export const andList = (items) => {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0];
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+};
+
+export const workTypeLabel = (slug) => {
+  if (!slug) return "";
+  const spaced = String(slug).replaceAll("-", " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};
+
+export const utf8Bytes = (text) => new TextEncoder().encode(text).length;
+
+export function newChangeId(win) {
+  const cryptoObj = win?.crypto ?? globalThis.crypto;
+  if (typeof cryptoObj?.randomUUID === "function") return cryptoObj.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof cryptoObj?.getRandomValues === "function") {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/u, "$1-$2-$3-$4-$5");
+}
+
+function safeDate(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Formats a UTC timestamp as "Thu 14:00" (or "Wed 09:00") in the viewer's local time. */
+export function formatShortTime(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "short", ...(timeZone ? { timeZone } : {}) }).format(date);
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
+  return `${weekday} ${time}`;
+}
+
+/** Formats a UTC timestamp as "Wednesday 09:00" in the viewer's local time. */
+export function formatLongTime(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
+  return `${weekday} ${time}`;
+}
+
+/** Formats a UTC timestamp as "09:48" in the viewer's local time. */
+export function formatClockTime(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
+/** Formats a UTC timestamp as "12 January". */
+export function formatDate(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
+export function formatShortDay(iso, { timeZone } = {}) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-GB", { weekday: "short", ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
+/** Formats a future duration from `nowMs` to `iso`, such as "2d 23h" or "4h 10m". */
+export function formatDurationUntil(iso, nowMs = Date.now()) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  const diffMin = Math.max(0, Math.round((date.getTime() - nowMs) / 60_000));
+  if (diffMin < 1) return "< 1m";
+  const days = Math.floor(diffMin / 1440);
+  const hours = Math.floor((diffMin % 1440) / 60);
+  const mins = diffMin % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
+/** Formats how old `iso` is relative to `nowMs`, such as "3m ago" or "just now". */
+export function formatAge(iso, nowMs = Date.now()) {
+  const date = safeDate(iso);
+  if (!date) return "";
+  const diffMin = Math.max(0, Math.floor((nowMs - date.getTime()) / 60_000));
+  if (diffMin < 1) return "just now";
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const hours = Math.floor(diffMin / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+/** Formats a Broam `Reopening` object, always adding "about" when `reopening.about` is true. */
+export function formatReopens(reopening, { short = true, timeZone } = {}) {
+  if (!reopening?.at) return "";
+  const formatted = short ? formatShortTime(reopening.at, { timeZone }) : formatLongTime(reopening.at, { timeZone });
+  return reopening.about ? `about ${formatted}` : formatted;
+}
+
+export function sourceKey(source) {
+  if (source.kind === "workspace") return `ws:${source.workspace}`;
+  if (source.kind === "project") return `pr:${source.workspace}/${source.project}`;
+  return `tg:${source["thread-group"]}`;
+}
+
+export function sameSource(a, b) {
+  return sourceKey(a) === sourceKey(b);
+}
+
+export function targetKey(target) {
+  if (target.kind === "reserve") return "reserve";
+  if (target.kind === "type-cap") return `cap:${target["work-type"]}`;
+  return `budget:${target.budget}`;
+}
+
+export function targetName(division, target) {
+  if (target.kind === "reserve") return "Reserve";
+  if (target.kind === "type-cap") return workTypeLabel(target["work-type"]);
+  return division.budgets.find((b) => b.id === target.budget)?.name ?? target.budget;
+}
+
+export function poolNameById(division, poolId) {
+  return division.pools.find((p) => p.id === poolId)?.name ?? poolId;
+}
+
+/** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
+export function describeCovers(covers, overview) {
+  const workspaces = overview?.workspaces ?? [];
+  const groups = overview?.["thread-groups"] ?? [];
+  const envNames = [];
+  const projectNames = [];
+  const groupNames = [];
+  for (const source of covers ?? []) {
+    if (source.kind === "workspace") {
+      const ws = workspaces.find((w) => w.id === source.workspace);
+      envNames.push(ws?.name ?? source.workspace);
+    } else if (source.kind === "project") {
+      const ws = workspaces.find((w) => w.id === source.workspace);
+      const proj = ws?.projects.find((p) => p.id === source.project);
+      projectNames.push(proj?.name ?? source.project);
+    } else if (source.kind === "thread-group") {
+      const grp = groups.find((g) => g.id === source["thread-group"]);
+      groupNames.push(grp?.name ?? source["thread-group"]);
+    }
+  }
+  const parts = [];
+  if (envNames.length) parts.push(andList(envNames));
+  if (projectNames.length) parts.push(`${projectNames.length > 1 ? "projects" : "project"} ${andList(projectNames)}`);
+  if (groupNames.length) parts.push(`thread ${groupNames.length > 1 ? "groups" : "group"} ${andList(groupNames)}`);
+  return andList(parts);
+}
