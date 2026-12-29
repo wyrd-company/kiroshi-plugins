@@ -457,17 +457,21 @@ async function fetchThreads(host, threads, { signal } = {}) {
 
 /**
  * Session-scoped store shared between the budget page and thread fields (and future details/composer).
- * Resets automatically when Kiroshi replaces the settings snapshot on a new sign-in.
+ * Holds immutable open press records (action, exact payload, change-id, session) so each press
+ * outlasts draft edits, closed forms, and leaving the page until its outcome is known, and resets
+ * completely when another person signs in.
  */
 const broamStore = {
-  session: null,
+  session: undefined,
   overview: null,
+  presses: new Map(),
   listeners: new Set(),
 
   syncSession(host) {
     const snapshot = typeof host?.getSettings === "function" ? host.getSettings() : undefined;
     if (snapshot !== undefined && snapshot !== this.session) {
       this.overview = null;
+      this.presses.clear();
       this.session = snapshot;
     }
   },
@@ -475,6 +479,86 @@ const broamStore = {
   setOverview(overview) {
     this.overview = overview;
     this.notify("overview");
+  },
+
+  getPresses(host) {
+    if (host) this.syncSession(host);
+    return [...this.presses.values()].filter((press) => press.session === this.session);
+  },
+
+  getPress(scopeKey, host) {
+    if (host) this.syncSession(host);
+    const press = this.presses.get(scopeKey) ?? null;
+    return press && press.session === this.session ? press : null;
+  },
+
+  hasOpenPress(scopeKey, host) {
+    return Boolean(this.getPress(scopeKey, host));
+  },
+
+  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null }) {
+    this.syncSession(host);
+    const existing = this.getPress(scopeKey);
+    if (existing) return { ok: false, kind: "blocked", press: existing };
+
+    const id = newChangeId(win);
+    const press = {
+      id,
+      scopeKey,
+      action,
+      payload: structuredClone(payload),
+      label,
+      summary: summary ?? label,
+      session: this.session,
+      stage: "saving",
+      error: null,
+      isUndo,
+      undoTargetId,
+    };
+    this.presses.set(scopeKey, press);
+    this.notify("press");
+    return this._runPress(press, host, signal);
+  },
+
+  async retryPress(scopeKey, host, { signal } = {}) {
+    this.syncSession(host);
+    const press = this.getPress(scopeKey);
+    if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
+    return this._runPress(press, host, signal);
+  },
+
+  async _runPress(press, host, signal) {
+    press.stage = "saving";
+    press.error = null;
+    this.notify("press");
+
+    const answer = await submitChange(host, press.action, press.payload, {
+      changeId: press.id,
+      signal,
+      onStage: (stage) => {
+        if (this.presses.get(press.scopeKey) === press && press.session === this.session) {
+          press.stage = stage;
+          this.notify("press");
+        }
+      },
+    });
+
+    if (press.session !== this.session) {
+      return { ok: false, kind: "session_changed", press };
+    }
+
+    if (answer.ok || answer.kind === "refused" || answer.kind === "payload_too_large") {
+      if (this.presses.get(press.scopeKey) === press) {
+        this.presses.delete(press.scopeKey);
+      }
+      this.notify("press");
+      return { ...answer, changeId: press.id, press };
+    }
+
+    press.stage = "open";
+    press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
+    this.notify("press");
+    return { ...answer, changeId: press.id, press };
   },
 
   notify(reason = "change") {
@@ -1715,10 +1799,13 @@ function formatAccountsLeftOut(entries) {
 }
 
 function renderBanners(ctx) {
-  const { doc, h, root, host, state, mutationsDisabled, loadOverview, runAction, openAddForm, clearPendingAction } = ctx;
+  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, loadOverview, openAddForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
+  const presses = getPresses();
+  const checkingPresses = presses.filter((p) => p.stage === "checking");
+  const openPresses = presses.filter((p) => p.stage === "open");
 
   if (state.transport?.kind === "denied") {
     const detail =
@@ -1756,51 +1843,55 @@ function renderBanners(ctx) {
       ),
     );
   } else if (state.transport?.kind === "unreachable") {
-    // One box, one button, one age: if a single-press change failed because Broam is unreachable,
-    // its retry button lives here (reusing the same change-id) rather than in a duplicate alert box.
-    const failedPending = state.pendingAction?.stage === "failed" ? state.pendingAction : null;
+    // One box, one button, one age: if an open press failed because Broam is unreachable,
+    // name that exact press and retry its immutable record here.
+    const firstOpen = openPresses[0] ?? null;
     const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
+    const pendingNote = firstOpen ? ` Outcome unknown: ${firstOpen.label}.` : "";
     out.push(
       h(
         "div",
         { class: "b-alert", role: "status" },
         createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age),
-        failedPending
+        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age, pendingNote),
+        firstOpen
           ? btn({
               kind: "b-primary",
-              focusId: "retry-overview-btn",
+              focusId: `retry-press-${firstOpen.scopeKey}`,
               text: "Try again",
-              onclick: () => void runAction({ ...failedPending, existingChangeId: failedPending.changeId }),
+              onclick: () => void retryPress(firstOpen.scopeKey),
             })
           : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
       ),
     );
   }
 
-  if (state.pendingAction?.stage === "checking") {
+  for (const press of checkingPresses) {
     out.push(
       h(
         "div",
         { class: "b-alert b-plan", role: "status" },
         createIcon(doc, "loader-circle", "spin"),
-        h("p", null, "Checking whether the last change was saved…"),
+        h("p", null, `Checking whether ${press.label} was saved…`),
       ),
     );
-  } else if (state.pendingAction?.stage === "failed" && state.transport?.kind !== "unreachable") {
-    const pending = state.pendingAction;
+  }
+
+  // Show any open press not already folded into the single unreachable box above.
+  const shownOpenPresses = state.transport?.kind === "unreachable" ? openPresses.slice(1) : openPresses;
+  for (const press of shownOpenPresses) {
     out.push(
       h(
         "div",
         { class: "b-alert b-alert-error", role: "alert" },
         createIcon(doc, "circle-alert"),
-        h("p", null, pending.error),
+        h("p", null, h("b", null, `Outcome unknown: ${press.label}. `), press.error || "Broam did not answer."),
         btn({
           kind: "b-primary",
+          focusId: `retry-press-${press.scopeKey}`,
           text: "Try again",
-          onclick: () => void runAction({ ...pending, existingChangeId: pending.changeId }),
+          onclick: () => void retryPress(press.scopeKey),
         }),
-        btn({ kind: "b-ghost", text: "Dismiss", onclick: clearPendingAction }),
       ),
     );
   }
@@ -1909,22 +2000,24 @@ function renderLoadingSkeleton(h) {
 }
 
 function renderToast(ctx) {
-  const { doc, h, state, isUnreachable, isUndoStillValid, runUndo, dismissToast } = ctx;
+  const { doc, h, state, isUnreachable, isUndoStillValid, getPress, runUndo, dismissToast } = ctx;
   const toast = state.toast;
   if (!toast) return null;
   const btn = (opts) => createButton(doc, h, opts);
-  const canUndo = !toast.isError && isUndoStillValid(toast);
+  const undoPress = toast.undoChangeId ? getPress(`undo:${toast.undoChangeId}`) : null;
+  const undoBusy = undoPress?.stage === "saving" || undoPress?.stage === "checking";
+  const canUndo = !toast.isError && isUndoStillValid(toast) && !undoPress;
   return h(
     "div",
     { class: `b-toast${toast.isError ? " b-toast-err" : ""}`, role: toast.isError ? "alert" : "status" },
     h("span", null, toast.text),
-    canUndo
+    canUndo || undoBusy
       ? btn({
           kind: "b-ghost",
-          iconName: toast.busy ? "loader-circle" : "undo-2",
-          text: toast.busy ? "Undoing…" : "Undo",
+          iconName: undoBusy ? "loader-circle" : "undo-2",
+          text: undoBusy ? "Undoing…" : "Undo",
           focusId: "toast-undo",
-          disabled: toast.busy || isUnreachable(),
+          disabled: undoBusy || isUnreachable(),
           onclick: () => void runUndo(),
         })
       : null,
@@ -2471,7 +2564,7 @@ function renderEnvironments(ctx, firstRun = false) {
 // === forms.mjs ===
 // Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
 // along with the add/edit form preview and save controller.
-function createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+function createFormsController({ host, signal, state, clearDraft, hasOpenPress, startPress, setPendingFocus, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
 
@@ -2500,8 +2593,6 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
       previewing: false,
       effect: null,
       refusal: null,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
@@ -2542,7 +2633,6 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
     addPreviewController?.abort();
     clearAddTimer();
     form.error = null;
-    form.pendingChangeId = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -2594,7 +2684,7 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
 
   async function submitAddForm() {
     const form = state.addForm;
-    if (!form || form.savingStage) return;
+    if (!form || hasOpenPress("budget.add")) return;
     form.tried = true;
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
@@ -2614,48 +2704,23 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
       return;
     }
 
-    const changeId = form.pendingChangeId ?? newChangeId(win);
-    form.pendingChangeId = changeId;
-    form.savingStage = "saving";
     form.error = null;
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, "budget.add", { budget: built.budget }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.addForm === form) {
-          form.savingStage = stage;
-          render();
-        }
+    const addedName = built.budget.name;
+    const addedShare = built.budget.share;
+    await startPress({
+      scopeKey: "budget.add",
+      action: "budget.add",
+      payload: { budget: built.budget },
+      label: `Add ${addedName}`,
+      summary: `${addedName} added, ${pct(addedShare)}`,
+      onOk: (result) => setPendingFocus(`twist-${result.budget}`),
+      onRefused: (refused) => {
+        if (state.addForm === form) form.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.addForm === form) form.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const addedName = built.budget.name;
-      const addedShare = built.budget.share;
-      const addedId = answer.result.budget;
-      state.addForm = null;
-      setPendingFocus(`twist-${addedId}`);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: `${addedName} added, ${pct(addedShare)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    form.savingStage = null;
-    if (answer.kind === "refused") {
-      form.refusal = answer.refused;
-      form.pendingChangeId = null;
-      await loadOverview({ silent: true });
-    } else if (answer.kind !== "cancelled") {
-      form.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function openEditForm(budget) {
@@ -2665,8 +2730,6 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
       covers: [...(budget.covers ?? [])],
       query: "",
       tried: false,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(`ef-name-${budget.id}`);
@@ -2676,7 +2739,8 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
   async function submitEditForm() {
     const form = state.editForm;
     const budget = state.overview?.division?.budgets.find((b) => b.id === form?.budgetId);
-    if (!form || !budget || form.savingStage) return;
+    const scopeKey = budget ? `budget.edit:${budget.id}` : null;
+    if (!form || !budget || !scopeKey || hasOpenPress(scopeKey)) return;
     form.tried = true;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) {
@@ -2690,45 +2754,22 @@ function createFormsController({ host, signal, win, state, clearDraft, clearToas
       return;
     }
 
-    const changeId = form.pendingChangeId ?? newChangeId(win);
-    form.pendingChangeId = changeId;
-    form.savingStage = "saving";
     form.error = null;
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, "budget.edit", { budget: budget.id, name: form.name.trim(), covers: form.covers }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.editForm === form) {
-          form.savingStage = stage;
-          render();
-        }
+    const savedName = form.name.trim();
+    await startPress({
+      scopeKey,
+      action: "budget.edit",
+      payload: { budget: budget.id, name: savedName, covers: form.covers },
+      label: `Save ${savedName}`,
+      summary: `${savedName} saved`,
+      onOk: () => setPendingFocus(`edit-btn-${budget.id}`),
+      onRefused: (refused) => {
+        if (state.editForm === form) form.error = refused.message;
+      },
+      onLocalError: (message) => {
+        if (state.editForm === form) form.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const savedName = form.name.trim();
-      state.editForm = null;
-      setPendingFocus(`edit-btn-${budget.id}`);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: `${savedName} saved`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    form.savingStage = null;
-    if (answer.kind === "refused") {
-      form.error = answer.refused.message;
-      form.pendingChangeId = null;
-    } else if (answer.kind !== "cancelled") {
-      form.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function dispose() {
@@ -2752,9 +2793,11 @@ function movedUseTextFromPreview(effect) {
 }
 
 function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
-  const { doc, h, state, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
+  const sharePress = getPress("shares");
+  const shareBusy = sharePress?.stage === "saving" || sharePress?.stage === "checking";
   const poolId = draft ? draft.poolId : state.selectedPoolId;
   const hasChanges = Boolean(draft && draft.entries.size > 0);
 
@@ -2829,7 +2872,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   }
 
-  if (draft.savingStage === "checking") {
+  if (sharePress?.stage === "checking") {
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
   } else if (draft.saveError) {
     lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
@@ -2846,13 +2889,13 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
     : btn({
         kind: "b-primary",
         focusId: "save-shares-btn",
-        iconName: draft.savingStage ? "loader-circle" : null,
-        text: draft.savingStage === "checking" ? "Checking…" : draft.savingStage === "saving" ? "Saving…" : draft.pendingChangeId && draft.saveError ? "Try again" : "Save",
-        disabled: Boolean(draft.savingStage) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || (!draft.effect && !draft.pendingChangeId),
+        iconName: shareBusy ? "loader-circle" : null,
+        text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+        disabled: Boolean(sharePress) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || !draft.effect,
         onclick: () => void saveDraft(),
       });
 
-  if (draft.savingStage && primaryBtn.querySelector("svg")) {
+  if (shareBusy && primaryBtn.querySelector("svg")) {
     primaryBtn.querySelector("svg").classList.add("spin");
   }
 
@@ -2864,8 +2907,8 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
       "div",
       { class: "b-acts" },
       primaryBtn,
-      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(draft.savingStage), onclick: resetOne }) : null,
-      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: Boolean(draft.savingStage), onclick: clearDraft }),
+      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(sharePress), onclick: resetOne }) : null,
+      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: shareBusy, onclick: clearDraft }),
     ),
   );
 }
@@ -2961,11 +3004,13 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
 }
 
 function renderAddBudget(ctx) {
-  const { doc, h, state, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const { doc, h, state, getPress, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
+  const addPress = getPress("budget.add");
+  const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = overview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
   const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
@@ -3082,7 +3127,7 @@ function renderAddBudget(ctx) {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   }
 
-  if (form.savingStage === "checking") {
+  if (addPress?.stage === "checking") {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
   } else if (form.error) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
@@ -3237,20 +3282,22 @@ function renderAddBudget(ctx) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(form.savingStage) || form.previewing },
-        form.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        form.savingStage === "checking" ? "Checking…" : form.savingStage === "saving" ? "Adding…" : form.pendingChangeId && form.error ? "Try again" : "Add budget",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(addPress) || form.previewing },
+        addBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
       ),
-      btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(form.savingStage), onclick: closeAddForm }),
+      btn({ kind: "b-ghost", text: "Cancel", disabled: addBusy, onclick: closeAddForm }),
     ),
   );
 }
 
-function renderEditBudget(ctx, budget, division) {
-  const { doc, h, state, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+function renderEditBudget(ctx, budget) {
+  const { doc, h, state, getPress, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
+  const editPress = getPress(`budget.edit:${budget.id}`);
+  const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
   const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
 
@@ -3295,7 +3342,7 @@ function renderEditBudget(ctx, budget, division) {
           }),
           editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
         ),
-        editing.savingStage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
+        editPress?.stage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
         editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
       ),
       renderCovers({
@@ -3323,14 +3370,14 @@ function renderEditBudget(ctx, budget, division) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editing.savingStage) },
-        editing.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        editing.savingStage === "checking" ? "Checking…" : editing.pendingChangeId && editing.error ? "Try again" : "Save",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editPress) },
+        editBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
       ),
       btn({
         kind: "b-ghost",
         text: "Cancel",
-        disabled: Boolean(editing.savingStage),
+        disabled: editBusy,
         onclick: () => {
           state.editForm = null;
           setPendingFocus(`edit-btn-${budget.id}`);
@@ -3341,7 +3388,7 @@ function renderEditBudget(ctx, budget, division) {
         kind: "b-ghost b-danger b-end",
         iconName: "trash-2",
         text: "Remove budget",
-        disabled: Boolean(editing.savingStage) || mutationsDisabled(),
+        disabled: Boolean(editPress) || mutationsDisabled(),
         onclick: () => {
           state.openedBudgetId = null;
           state.editForm = null;
@@ -3539,8 +3586,8 @@ function renderCourse(ctx, budget, division) {
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, state, mutationsDisabled, runAction } = ctx;
-  const busy = state.pendingAction?.key === `lends-${budget.id}`;
+  const { h, hasOpenPress, mutationsDisabled, runAction } = ctx;
+  const busy = hasOpenPress(`lends-${budget.id}`);
   return h(
     "button",
     {
@@ -4001,7 +4048,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
 
 // === limits.mjs ===
 // Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
-function createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+function createLimitsController({ host, signal, state, hasOpenPress, startPress, setPendingFocus, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -4027,8 +4074,6 @@ function createLimitsController({ host, signal, win, state, clearToast, setPendi
       effect: null,
       refusal: null,
       parseError: null,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(workType ? `cap-input-${workType}-${poolId ?? "all"}` : "cap-input-new");
@@ -4055,7 +4100,6 @@ function createLimitsController({ host, signal, win, state, clearToast, setPendi
     capPreviewController?.abort();
     clearCapTimer();
     cap.error = null;
-    cap.pendingChangeId = null;
     cap.effect = null;
 
     const workType = resolvedCapWorkType(cap);
@@ -4110,9 +4154,10 @@ function createLimitsController({ host, signal, win, state, clearToast, setPendi
 
   async function submitCapChange(explicitShare = undefined) {
     const cap = state.capEdit;
-    if (!cap || cap.savingStage) return;
+    if (!cap) return;
     const workType = resolvedCapWorkType(cap);
-    if (!workType) return;
+    const scopeKey = workType ? `cap:${workType}` : null;
+    if (!workType || !scopeKey || hasOpenPress(scopeKey)) return;
 
     let share = explicitShare;
     if (share === undefined) {
@@ -4121,49 +4166,27 @@ function createLimitsController({ host, signal, win, state, clearToast, setPendi
       share = parsed.value;
     }
     const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share }];
-    const changeId = cap.pendingChangeId ?? newChangeId(win);
-    cap.pendingChangeId = changeId;
-    cap.savingStage = "saving";
+    const label =
+      share === null && !cap.poolId
+        ? `${workTypeLabel(workType)}: limit removed`
+        : share === null
+          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
+          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
     cap.error = null;
-    clearToast();
-    render();
 
-    const answer = await submitChange(host, "shares.save", { changes }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.capEdit === cap) {
-          cap.savingStage = stage;
-          render();
-        }
+    await startPress({
+      scopeKey,
+      action: "shares.save",
+      payload: { changes },
+      label,
+      summary: label,
+      onRefused: (refused) => {
+        if (state.capEdit === cap) cap.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.capEdit === cap) cap.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const label =
-        share === null && !cap.poolId
-          ? `${workTypeLabel(workType)}: limit removed`
-          : share === null
-            ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
-            : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
-      state.capEdit = null;
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    cap.savingStage = null;
-    if (answer.kind === "refused") {
-      cap.refusal = answer.refused;
-      cap.pendingChangeId = null;
-    } else if (answer.kind !== "cancelled") {
-      cap.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function dispose() {
@@ -4175,7 +4198,7 @@ function createLimitsController({ host, signal, win, state, clearToast, setPendi
 }
 
 function renderLimits(ctx, division) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
+  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
@@ -4240,7 +4263,9 @@ function renderLimits(ctx, division) {
       lines.push(h("p", { class: "b-dim" }, `Used ${andList(wtInfo.used.map((u) => `${pct(u.used)} of ${poolNameById(division, u.pool)}`))}`));
     }
 
-    if (capEdit.savingStage === "checking") {
+    const capPress = workType ? getPress(`cap:${workType}`) : null;
+    const capBusy = capPress?.stage === "saving" || capPress?.stage === "checking";
+    if (capPress?.stage === "checking") {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
     } else if (capEdit.error) {
       lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
@@ -4259,8 +4284,8 @@ function renderLimits(ctx, division) {
         })
       : btn({
           kind: "b-primary",
-          text: capEdit.savingStage === "checking" ? "Checking…" : capEdit.pendingChangeId && capEdit.error ? "Try again" : existingCap ? "Save" : "Add limit",
-          disabled: Boolean(capEdit.savingStage) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || (!capEdit.effect && !capEdit.pendingChangeId),
+          text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+          disabled: Boolean(capPress) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || !capEdit.effect,
           onclick: () => void submitCapChange(),
         });
 
@@ -4272,10 +4297,10 @@ function renderLimits(ctx, division) {
         "div",
         { class: "b-acts" },
         primary,
-        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) }) : null,
-        btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(capEdit.savingStage), onclick: closeCapEdit }),
+        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) }) : null,
+        btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
         existingCap && !capEdit.poolId
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) })
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) })
           : null,
       ),
     );
@@ -4522,10 +4547,13 @@ function renderWeekBar(ctx, pool, division) {
 }
 
 function renderPromotion(ctx, pool) {
-  const { doc, h, win, host, signal, state, features, mutationsDisabled, setPendingFocus, render, loadOverview, showToast, runAction } = ctx;
+  const { doc, h, state, features, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   if (isFeatureHidden("promotions", features)) return null;
   const btn = (opts) => createButton(doc, h, opts);
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
+  const promoScope = `promo:${pool.id}`;
+  const promoPress = getPress(promoScope);
+  const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
   if (!promo) {
     return h(
       "button",
@@ -4539,8 +4567,6 @@ function renderPromotion(ctx, pool) {
             poolId: pool.id,
             factor: String(pool.promotion?.factor ?? 2),
             untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-            savingStage: null,
-            pendingChangeId: null,
             error: null,
           };
           setPendingFocus(`promo-factor-${pool.id}`);
@@ -4553,7 +4579,7 @@ function renderPromotion(ctx, pool) {
 
   const savePromo = async (event) => {
     event.preventDefault();
-    if (promo.savingStage) return;
+    if (hasOpenPress(promoScope)) return;
     const factor = Number(promo.factor);
     const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
     if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
@@ -4561,43 +4587,22 @@ function renderPromotion(ctx, pool) {
       render();
       return;
     }
-    const changeId = promo.pendingChangeId ?? newChangeId(win);
-    promo.pendingChangeId = changeId;
-    promo.savingStage = "saving";
     promo.error = null;
-    render();
-    const answer = await submitChange(
-      host,
-      "promotion.save",
-      { pool: pool.id, promotion: { factor, until: untilIso } },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.promoForm === promo) {
-            promo.savingStage = stage;
-            render();
-          }
-        },
+    const label = `${pool.name}: ${factor}× until ${formatDate(untilIso)}`;
+    await startPress({
+      scopeKey: promoScope,
+      action: "promotion.save",
+      payload: { pool: pool.id, promotion: { factor, until: untilIso } },
+      label,
+      summary: label,
+      onOk: () => setPendingFocus(`promo-btn-${pool.id}`),
+      onRefused: (refused) => {
+        if (state.promoForm === promo) promo.error = refused.message;
       },
-    );
-    if (signal?.aborted) return;
-    if (answer.ok) {
-      state.promoForm = null;
-      setPendingFocus(`promo-btn-${pool.id}`);
-      await loadOverview({ silent: true });
-      showToast({ text: `${pool.name}: ${factor}× until ${formatDate(untilIso)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-    } else {
-      promo.savingStage = null;
-      if (answer.kind === "refused") {
-        promo.error = answer.refused.message;
-        promo.pendingChangeId = null;
-      } else if (answer.kind !== "cancelled") {
-        promo.error = answer.message;
-      }
-      render();
-    }
+      onLocalError: (message) => {
+        if (state.promoForm === promo) promo.error = message;
+      },
+    });
   };
 
   return h(
@@ -4650,13 +4655,14 @@ function renderPromotion(ctx, pool) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promo.savingStage) },
-        promo.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        promo.savingStage === "checking" ? "Checking…" : promo.pendingChangeId && promo.error ? "Try again" : "Save",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promoPress) },
+        promoBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
       ),
       btn({
         kind: "b-ghost",
         text: "Cancel",
+        disabled: promoBusy,
         onclick: () => {
           state.promoForm = null;
           setPendingFocus(`promo-btn-${pool.id}`);
@@ -4667,7 +4673,7 @@ function renderPromotion(ctx, pool) {
         ? btn({
             kind: "b-ghost b-danger",
             text: "Remove",
-            disabled: Boolean(promo.savingStage),
+            disabled: Boolean(promoPress),
             onclick: () => {
               state.promoForm = null;
               void runAction({
@@ -4841,6 +4847,7 @@ function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow,
 const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
 const TOAST_MS = 8_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function mountBudgetPage({ element, host, signal, features = null }) {
   const doc = element.ownerDocument;
@@ -4873,7 +4880,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     capEdit: null,
     promoForm: null,
     readyForm: null,
-    pendingAction: null,
     toast: null,
     copiedKey: null,
   };
@@ -4886,40 +4892,73 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   let refreshInterval = null;
   let pendingFocusKey = null;
 
+  const getPresses = () => broamStore.getPresses(host);
+  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
+  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const budgetsNotApplied = () => isUnreachable() || Boolean(state.overview?.["xolotl-silent-since"]);
   const mutationsDisabled = () =>
-    state.loading || Boolean(state.transport) || state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking";
+    state.loading ||
+    Boolean(state.transport) ||
+    getPresses().some((p) => p.stage === "saving" || p.stage === "checking");
 
   const clearTimer = (id) => {
     if (id !== null) clearTimeout(id);
     return null;
   };
 
+  function scheduleUntil(deadlineMs, fn) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      fn();
+      return null;
+    }
+    if (remaining > MAX_TIMEOUT_MS) {
+      return setTimeout(() => {
+        toastTimer = scheduleUntil(deadlineMs, fn);
+      }, MAX_TIMEOUT_MS);
+    }
+    return setTimeout(fn, remaining);
+  }
+
   function clearToast() {
     toastTimer = clearTimer(toastTimer);
     state.toast = null;
-  }
-
-  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
-    toastTimer = clearTimer(toastTimer);
-    state.toast = { text, undoChangeId, undoUntil, isError, busy: false, pendingUndoId: null };
-    if (!isError) {
-      const remaining = undoUntil ? Math.max(TOAST_MS, Math.min(60_000, Date.parse(undoUntil) - Date.now())) : TOAST_MS;
-      toastTimer = setTimeout(() => {
-        if (state.toast && !state.toast.busy) {
-          state.toast = null;
-          render();
-        }
-      }, remaining);
-    }
-    render();
   }
 
   function isUndoStillValid(toast) {
     if (!toast?.undoChangeId || !toast.undoUntil) return false;
     const until = Date.parse(toast.undoUntil);
     return Number.isFinite(until) && until > Date.now();
+  }
+
+  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
+    toastTimer = clearTimer(toastTimer);
+    const untilMs = undoUntil ? Date.parse(undoUntil) : NaN;
+    const validUndo = !isError && Boolean(undoChangeId) && Number.isFinite(untilMs) && untilMs > Date.now();
+    state.toast = {
+      text,
+      undoChangeId: validUndo ? undoChangeId : null,
+      undoUntil: validUndo ? undoUntil : null,
+      isError,
+    };
+    if (!isError) {
+      if (validUndo) {
+        toastTimer = scheduleUntil(untilMs, () => {
+          const activeUndo = state.toast?.undoChangeId ? getPress(`undo:${state.toast.undoChangeId}`) : null;
+          if (!activeUndo) {
+            state.toast = null;
+            render();
+          }
+        });
+      } else {
+        toastTimer = setTimeout(() => {
+          state.toast = null;
+          render();
+        }, TOAST_MS);
+      }
+    }
+    render();
   }
 
   function copyCommand(text, copyId) {
@@ -4978,8 +5017,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         effect: null,
         refusal: null,
         parseErrors: new Map(),
-        savingStage: null,
-        pendingChangeId: null,
         saveError: null,
       };
     }
@@ -5015,7 +5052,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     draft.saveError = null;
-    draft.pendingChangeId = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -5082,10 +5118,120 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     render();
   }
 
+  function applyPressCleanup(press) {
+    if (press.scopeKey === "shares") {
+      state.draft = null;
+      return;
+    }
+    if (press.scopeKey === "budget.add") {
+      state.addForm = null;
+      return;
+    }
+    if (press.scopeKey.startsWith("budget.edit:")) {
+      const budgetId = press.scopeKey.slice("budget.edit:".length);
+      if (
+        state.editForm?.budgetId === budgetId &&
+        state.editForm.name.trim() === press.payload.name &&
+        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
+      ) {
+        state.editForm = null;
+      }
+      return;
+    }
+    if (press.scopeKey.startsWith("cap:") && state.capEdit) {
+      const wt = press.scopeKey.slice("cap:".length);
+      if (limits.resolvedCapWorkType(state.capEdit) === wt) state.capEdit = null;
+      return;
+    }
+    if (press.scopeKey.startsWith("promo:")) {
+      const poolId = press.scopeKey.slice("promo:".length);
+      if (state.promoForm?.poolId === poolId) state.promoForm = null;
+    }
+  }
+
+  async function settlePressOutcome(answer, { onOk, onRefused, onLocalError } = {}) {
+    if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") return answer;
+    const press = answer.press;
+
+    if (answer.ok) {
+      state.transport = null;
+      applyPressCleanup(press);
+      onOk?.(answer.result, press);
+      const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
+      await loadOverview({ silent: true });
+      broamStore.notify("change");
+      showToast({
+        text: toastText,
+        undoChangeId: press.isUndo ? null : answer.changeId,
+        undoUntil: press.isUndo ? null : (answer.result?.["undo-until"] ?? null),
+      });
+      return answer;
+    }
+
+    if (answer.kind === "refused") {
+      await loadOverview({ silent: true });
+      if (onRefused) {
+        onRefused(answer.refused, press);
+        render();
+      } else {
+        showToast({ text: answer.refused.message, isError: true });
+      }
+      return answer;
+    }
+
+    if (answer.kind === "payload_too_large") {
+      if (onLocalError) {
+        onLocalError(answer.message, press);
+        render();
+      } else {
+        showToast({ text: answer.message, isError: true });
+      }
+      return answer;
+    }
+
+    if (answer.kind === "unreachable") {
+      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+    return answer;
+  }
+
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, onRefused, onLocalError }) {
+    if (hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
+    clearToast();
+    const answer = await broamStore.startPress({
+      host,
+      scopeKey,
+      action,
+      payload,
+      label,
+      summary,
+      win,
+      signal,
+      isUndo,
+      undoTargetId,
+    });
+    return settlePressOutcome(answer, { onOk, onRefused, onLocalError });
+  }
+
+  async function retryPress(scopeKey) {
+    clearToast();
+    const answer = await broamStore.retryPress(scopeKey, host, { signal });
+    return settlePressOutcome(answer, {
+      onRefused: (refused, press) => {
+        if (press.scopeKey === "shares" && state.draft) state.draft.refusal = refused;
+        else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
+        else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
+        else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
+        else showToast({ text: refused.message, isError: true });
+      },
+    });
+  }
+
   async function saveDraft(explicitChanges = null, summaryText = null) {
     const draft = state.draft;
     if (!draft && !explicitChanges) return;
-    if (draft?.savingStage) return;
+    if (hasOpenPress("shares")) return;
 
     const changes = explicitChanges ?? buildShareChanges(draft).changes;
     if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
@@ -5093,120 +5239,61 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
     const division = activeDraft.effect?.division ?? state.overview?.division;
     const poolId = activeDraft.poolId;
-    const changeId = activeDraft.pendingChangeId ?? newChangeId(win);
-    activeDraft.pendingChangeId = changeId;
+    const label =
+      summaryText ??
+      `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
     activeDraft.saveError = null;
-    activeDraft.savingStage = "saving";
-    clearToast();
-    render();
 
-    const answer = await submitChange(host, "shares.save", { changes }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.draft === activeDraft) {
-          activeDraft.savingStage = stage;
-          render();
-        }
+    await startPress({
+      scopeKey: "shares",
+      action: "shares.save",
+      payload: { changes },
+      label,
+      summary: label,
+      onRefused: (refused) => {
+        if (state.draft === activeDraft) activeDraft.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.draft === activeDraft) activeDraft.saveError = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const label =
-        summaryText ??
-        `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
-      state.draft = null;
-      state.transport = null;
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    activeDraft.savingStage = null;
-    if (answer.kind === "refused") {
-      activeDraft.refusal = answer.refused;
-      activeDraft.pendingChangeId = null;
-      await loadOverview({ silent: true });
-    } else if (answer.kind !== "cancelled") {
-      activeDraft.saveError = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
-  async function runAction({ key, action, payload, summary, afterSuccess, existingChangeId = null }) {
-    if (state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking") return;
-    const changeId = existingChangeId ?? newChangeId(win);
-    state.pendingAction = { key, stage: "saving", changeId, action, payload, summary, error: null };
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, action, payload, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.pendingAction?.key === key) {
-          state.pendingAction.stage = stage;
-          render();
-        }
-      },
+  async function runAction({ key, action, payload, summary, afterSuccess }) {
+    const label = typeof summary === "string" ? summary : action;
+    await startPress({
+      scopeKey: key,
+      action,
+      payload,
+      label,
+      summary,
+      onOk: (result) => afterSuccess?.(result),
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      state.pendingAction = null;
-      state.transport = null;
-      const toastText = typeof summary === "function" ? summary(answer.result) : summary;
-      afterSuccess?.(answer.result);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: toastText, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] ?? null });
-      return;
-    }
-
-    if (answer.kind === "refused") {
-      state.pendingAction = null;
-      await loadOverview({ silent: true });
-      showToast({ text: answer.refused.message, isError: true });
-    } else if (answer.kind !== "cancelled") {
-      state.pendingAction = { key, stage: "failed", changeId, action, payload, summary, error: answer.message };
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-      render();
-    }
   }
 
   async function runUndo() {
     const toast = state.toast;
-    if (!toast || toast.busy || !isUndoStillValid(toast)) return;
-    const changeId = toast.pendingUndoId ?? newChangeId(win);
-    toast.pendingUndoId = changeId;
-    toast.busy = true;
-    render();
-
-    const answer = await submitChange(host, "change.undo", { undo: toast.undoChangeId }, { changeId, signal, win });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: "Undone." });
-      return;
-    }
-    toast.busy = false;
-    if (answer.kind === "refused") showToast({ text: answer.refused.message, isError: true });
-    else if (answer.kind !== "cancelled") showToast({ text: answer.message, isError: true });
+    if (!toast || !isUndoStillValid(toast)) return;
+    const targetId = toast.undoChangeId;
+    const scopeKey = `undo:${targetId}`;
+    if (hasOpenPress(scopeKey)) return;
+    await startPress({
+      scopeKey,
+      action: "change.undo",
+      payload: { undo: targetId },
+      label: `Undo ${toast.text}`,
+      summary: "Undone.",
+      isUndo: true,
+      undoTargetId: targetId,
+    });
   }
 
   const setPendingFocus = (key) => {
     pendingFocusKey = key;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render });
-  const limits = createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render });
+  const forms = createFormsController({ host, signal, win, state, clearDraft, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const limits = createLimitsController({ host, signal, win, state, getPress, hasOpenPress, startPress, setPendingFocus, render });
 
   const ctx = {
     doc,
@@ -5217,6 +5304,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     signal,
     state,
     features,
+    getPresses,
+    getPress,
+    hasOpenPress,
     isUnreachable,
     budgetsNotApplied,
     mutationsDisabled,
@@ -5226,11 +5316,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     loadOverview,
     showToast,
     dismissToast: () => {
-      state.toast = null;
-      render();
-    },
-    clearPendingAction: () => {
-      state.pendingAction = null;
+      clearToast();
       render();
     },
     copyCommand,
@@ -5240,6 +5326,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     clearDraft,
     ...forms,
     ...limits,
+    startPress,
+    retryPress,
     runAction,
     runUndo,
   };
@@ -5356,13 +5444,18 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     resizeObserver.observe(shell);
   }
 
+  const unsubStore = broamStore.subscribe(signal, (reason) => {
+    if (reason === "press" && !signal?.aborted) render();
+  });
+
   refreshInterval = setInterval(() => {
     if (signal?.aborted) return;
-    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || state.pendingAction) return;
+    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || getPresses().length > 0) return;
     void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
+    unsubStore();
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();

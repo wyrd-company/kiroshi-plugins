@@ -1,12 +1,12 @@
 // Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
 // along with the add/edit form preview and save controller.
-import { broamStore, callBroam, submitChange } from "./api.mjs";
+import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
 import { createButton, createIcon } from "./dom.mjs";
-import { andList, newChangeId, parsePercentInput, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
+import { andList, parsePercentInput, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
 
-export function createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+export function createFormsController({ host, signal, state, clearDraft, hasOpenPress, startPress, setPendingFocus, render }) {
   let addPreviewController = null;
   let addPreviewTimer = null;
 
@@ -35,8 +35,6 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
       previewing: false,
       effect: null,
       refusal: null,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
@@ -77,7 +75,6 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
     addPreviewController?.abort();
     clearAddTimer();
     form.error = null;
-    form.pendingChangeId = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -129,7 +126,7 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
 
   async function submitAddForm() {
     const form = state.addForm;
-    if (!form || form.savingStage) return;
+    if (!form || hasOpenPress("budget.add")) return;
     form.tried = true;
     const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
@@ -149,48 +146,23 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
       return;
     }
 
-    const changeId = form.pendingChangeId ?? newChangeId(win);
-    form.pendingChangeId = changeId;
-    form.savingStage = "saving";
     form.error = null;
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, "budget.add", { budget: built.budget }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.addForm === form) {
-          form.savingStage = stage;
-          render();
-        }
+    const addedName = built.budget.name;
+    const addedShare = built.budget.share;
+    await startPress({
+      scopeKey: "budget.add",
+      action: "budget.add",
+      payload: { budget: built.budget },
+      label: `Add ${addedName}`,
+      summary: `${addedName} added, ${pct(addedShare)}`,
+      onOk: (result) => setPendingFocus(`twist-${result.budget}`),
+      onRefused: (refused) => {
+        if (state.addForm === form) form.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.addForm === form) form.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const addedName = built.budget.name;
-      const addedShare = built.budget.share;
-      const addedId = answer.result.budget;
-      state.addForm = null;
-      setPendingFocus(`twist-${addedId}`);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: `${addedName} added, ${pct(addedShare)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    form.savingStage = null;
-    if (answer.kind === "refused") {
-      form.refusal = answer.refused;
-      form.pendingChangeId = null;
-      await loadOverview({ silent: true });
-    } else if (answer.kind !== "cancelled") {
-      form.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function openEditForm(budget) {
@@ -200,8 +172,6 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
       covers: [...(budget.covers ?? [])],
       query: "",
       tried: false,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(`ef-name-${budget.id}`);
@@ -211,7 +181,8 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
   async function submitEditForm() {
     const form = state.editForm;
     const budget = state.overview?.division?.budgets.find((b) => b.id === form?.budgetId);
-    if (!form || !budget || form.savingStage) return;
+    const scopeKey = budget ? `budget.edit:${budget.id}` : null;
+    if (!form || !budget || !scopeKey || hasOpenPress(scopeKey)) return;
     form.tried = true;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
     if (!form.name.trim()) {
@@ -225,45 +196,22 @@ export function createFormsController({ host, signal, win, state, clearDraft, cl
       return;
     }
 
-    const changeId = form.pendingChangeId ?? newChangeId(win);
-    form.pendingChangeId = changeId;
-    form.savingStage = "saving";
     form.error = null;
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, "budget.edit", { budget: budget.id, name: form.name.trim(), covers: form.covers }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.editForm === form) {
-          form.savingStage = stage;
-          render();
-        }
+    const savedName = form.name.trim();
+    await startPress({
+      scopeKey,
+      action: "budget.edit",
+      payload: { budget: budget.id, name: savedName, covers: form.covers },
+      label: `Save ${savedName}`,
+      summary: `${savedName} saved`,
+      onOk: () => setPendingFocus(`edit-btn-${budget.id}`),
+      onRefused: (refused) => {
+        if (state.editForm === form) form.error = refused.message;
+      },
+      onLocalError: (message) => {
+        if (state.editForm === form) form.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const savedName = form.name.trim();
-      state.editForm = null;
-      setPendingFocus(`edit-btn-${budget.id}`);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: `${savedName} saved`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    form.savingStage = null;
-    if (answer.kind === "refused") {
-      form.error = answer.refused.message;
-      form.pendingChangeId = null;
-    } else if (answer.kind !== "cancelled") {
-      form.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function dispose() {
@@ -287,9 +235,11 @@ function movedUseTextFromPreview(effect) {
 }
 
 export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
-  const { doc, h, state, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
+  const sharePress = getPress("shares");
+  const shareBusy = sharePress?.stage === "saving" || sharePress?.stage === "checking";
   const poolId = draft ? draft.poolId : state.selectedPoolId;
   const hasChanges = Boolean(draft && draft.entries.size > 0);
 
@@ -364,7 +314,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   }
 
-  if (draft.savingStage === "checking") {
+  if (sharePress?.stage === "checking") {
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
   } else if (draft.saveError) {
     lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
@@ -381,13 +331,13 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     : btn({
         kind: "b-primary",
         focusId: "save-shares-btn",
-        iconName: draft.savingStage ? "loader-circle" : null,
-        text: draft.savingStage === "checking" ? "Checking…" : draft.savingStage === "saving" ? "Saving…" : draft.pendingChangeId && draft.saveError ? "Try again" : "Save",
-        disabled: Boolean(draft.savingStage) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || (!draft.effect && !draft.pendingChangeId),
+        iconName: shareBusy ? "loader-circle" : null,
+        text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+        disabled: Boolean(sharePress) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || !draft.effect,
         onclick: () => void saveDraft(),
       });
 
-  if (draft.savingStage && primaryBtn.querySelector("svg")) {
+  if (shareBusy && primaryBtn.querySelector("svg")) {
     primaryBtn.querySelector("svg").classList.add("spin");
   }
 
@@ -399,8 +349,8 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
       "div",
       { class: "b-acts" },
       primaryBtn,
-      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(draft.savingStage), onclick: resetOne }) : null,
-      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: Boolean(draft.savingStage), onclick: clearDraft }),
+      canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(sharePress), onclick: resetOne }) : null,
+      btn({ kind: "b-ghost", focusId: "cancel-shares-btn", text: "Cancel", disabled: shareBusy, onclick: clearDraft }),
     ),
   );
 }
@@ -496,11 +446,13 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
 }
 
 export function renderAddBudget(ctx) {
-  const { doc, h, state, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const { doc, h, state, getPress, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
+  const addPress = getPress("budget.add");
+  const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = overview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
   const products = baseDivision.budgets.filter((b) => b.product === null && b.id !== "unassigned");
@@ -617,7 +569,7 @@ export function renderAddBudget(ctx) {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   }
 
-  if (form.savingStage === "checking") {
+  if (addPress?.stage === "checking") {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
   } else if (form.error) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
@@ -772,20 +724,22 @@ export function renderAddBudget(ctx) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(form.savingStage) || form.previewing },
-        form.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        form.savingStage === "checking" ? "Checking…" : form.savingStage === "saving" ? "Adding…" : form.pendingChangeId && form.error ? "Try again" : "Add budget",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(addPress) || form.previewing },
+        addBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
       ),
-      btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(form.savingStage), onclick: closeAddForm }),
+      btn({ kind: "b-ghost", text: "Cancel", disabled: addBusy, onclick: closeAddForm }),
     ),
   );
 }
 
-export function renderEditBudget(ctx, budget, division) {
-  const { doc, h, state, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
+export function renderEditBudget(ctx, budget) {
+  const { doc, h, state, getPress, mutationsDisabled, setPendingFocus, submitEditForm, runAction, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const editing = state.editForm;
+  const editPress = getPress(`budget.edit:${budget.id}`);
+  const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
   const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
 
@@ -830,7 +784,7 @@ export function renderEditBudget(ctx, budget, division) {
           }),
           editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
         ),
-        editing.savingStage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
+        editPress?.stage === "checking" ? h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…") : null,
         editing.error ? h("p", { class: "b-error", role: "alert" }, editing.error) : null,
       ),
       renderCovers({
@@ -858,14 +812,14 @@ export function renderEditBudget(ctx, budget, division) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editing.savingStage) },
-        editing.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        editing.savingStage === "checking" ? "Checking…" : editing.pendingChangeId && editing.error ? "Try again" : "Save",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(editPress) },
+        editBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
       ),
       btn({
         kind: "b-ghost",
         text: "Cancel",
-        disabled: Boolean(editing.savingStage),
+        disabled: editBusy,
         onclick: () => {
           state.editForm = null;
           setPendingFocus(`edit-btn-${budget.id}`);
@@ -876,7 +830,7 @@ export function renderEditBudget(ctx, budget, division) {
         kind: "b-ghost b-danger b-end",
         iconName: "trash-2",
         text: "Remove budget",
-        disabled: Boolean(editing.savingStage) || mutationsDisabled(),
+        disabled: Boolean(editPress) || mutationsDisabled(),
         onclick: () => {
           state.openedBudgetId = null;
           state.editForm = null;

@@ -145,17 +145,21 @@ export async function fetchThreads(host, threads, { signal } = {}) {
 
 /**
  * Session-scoped store shared between the budget page and thread fields (and future details/composer).
- * Resets automatically when Kiroshi replaces the settings snapshot on a new sign-in.
+ * Holds immutable open press records (action, exact payload, change-id, session) so each press
+ * outlasts draft edits, closed forms, and leaving the page until its outcome is known, and resets
+ * completely when another person signs in.
  */
 export const broamStore = {
-  session: null,
+  session: undefined,
   overview: null,
+  presses: new Map(),
   listeners: new Set(),
 
   syncSession(host) {
     const snapshot = typeof host?.getSettings === "function" ? host.getSettings() : undefined;
     if (snapshot !== undefined && snapshot !== this.session) {
       this.overview = null;
+      this.presses.clear();
       this.session = snapshot;
     }
   },
@@ -163,6 +167,86 @@ export const broamStore = {
   setOverview(overview) {
     this.overview = overview;
     this.notify("overview");
+  },
+
+  getPresses(host) {
+    if (host) this.syncSession(host);
+    return [...this.presses.values()].filter((press) => press.session === this.session);
+  },
+
+  getPress(scopeKey, host) {
+    if (host) this.syncSession(host);
+    const press = this.presses.get(scopeKey) ?? null;
+    return press && press.session === this.session ? press : null;
+  },
+
+  hasOpenPress(scopeKey, host) {
+    return Boolean(this.getPress(scopeKey, host));
+  },
+
+  async startPress({ host, scopeKey, action, payload, label, summary, win, signal, isUndo = false, undoTargetId = null }) {
+    this.syncSession(host);
+    const existing = this.getPress(scopeKey);
+    if (existing) return { ok: false, kind: "blocked", press: existing };
+
+    const id = newChangeId(win);
+    const press = {
+      id,
+      scopeKey,
+      action,
+      payload: structuredClone(payload),
+      label,
+      summary: summary ?? label,
+      session: this.session,
+      stage: "saving",
+      error: null,
+      isUndo,
+      undoTargetId,
+    };
+    this.presses.set(scopeKey, press);
+    this.notify("press");
+    return this._runPress(press, host, signal);
+  },
+
+  async retryPress(scopeKey, host, { signal } = {}) {
+    this.syncSession(host);
+    const press = this.getPress(scopeKey);
+    if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
+    return this._runPress(press, host, signal);
+  },
+
+  async _runPress(press, host, signal) {
+    press.stage = "saving";
+    press.error = null;
+    this.notify("press");
+
+    const answer = await submitChange(host, press.action, press.payload, {
+      changeId: press.id,
+      signal,
+      onStage: (stage) => {
+        if (this.presses.get(press.scopeKey) === press && press.session === this.session) {
+          press.stage = stage;
+          this.notify("press");
+        }
+      },
+    });
+
+    if (press.session !== this.session) {
+      return { ok: false, kind: "session_changed", press };
+    }
+
+    if (answer.ok || answer.kind === "refused" || answer.kind === "payload_too_large") {
+      if (this.presses.get(press.scopeKey) === press) {
+        this.presses.delete(press.scopeKey);
+      }
+      this.notify("press");
+      return { ...answer, changeId: press.id, press };
+    }
+
+    press.stage = "open";
+    press.error = answer.kind === "cancelled" ? "Left the page before Broam answered." : answer.message;
+    this.notify("press");
+    return { ...answer, changeId: press.id, press };
   },
 
   notify(reason = "change") {

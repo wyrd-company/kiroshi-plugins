@@ -185,8 +185,8 @@ function renderCourse(ctx, budget, division) {
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, state, mutationsDisabled, runAction } = ctx;
-  const busy = state.pendingAction?.key === `lends-${budget.id}`;
+  const { h, hasOpenPress, mutationsDisabled, runAction } = ctx;
+  const busy = hasOpenPress(`lends-${budget.id}`);
   return h(
     "button",
     {

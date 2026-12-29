@@ -1,12 +1,12 @@
 // Budget page controller (`sidebar-page` contribution for `wyrd.broam`).
 // Holds top-level overview, share-draft, action, and undo state, and composes the focused section modules:
 // banners.mjs, week.mjs, forms.mjs, budgets.mjs, limits.mjs, lists.mjs, and environments.mjs.
-import { broamStore, callBroam, submitChange } from "./api.mjs";
+import { broamStore, callBroam } from "./api.mjs";
 import { renderBanners, renderLoadingSkeleton, renderToast } from "./banners.mjs";
 import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { andList, formatLongTime, newChangeId, parsePercentInput, pct, poolNameById, targetKey, targetName } from "./format.mjs";
+import { andList, formatLongTime, parsePercentInput, pct, poolNameById, targetKey, targetName } from "./format.mjs";
 import { createFormsController, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
@@ -16,6 +16,7 @@ import { renderFirstRun, renderOtherWindows, renderPoolHead } from "./week.mjs";
 const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
 const TOAST_MS = 8_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export function mountBudgetPage({ element, host, signal, features = null }) {
   const doc = element.ownerDocument;
@@ -48,7 +49,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     capEdit: null,
     promoForm: null,
     readyForm: null,
-    pendingAction: null,
     toast: null,
     copiedKey: null,
   };
@@ -61,40 +61,73 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   let refreshInterval = null;
   let pendingFocusKey = null;
 
+  const getPresses = () => broamStore.getPresses(host);
+  const getPress = (scopeKey) => broamStore.getPress(scopeKey, host);
+  const hasOpenPress = (scopeKey) => broamStore.hasOpenPress(scopeKey, host);
   const isUnreachable = () => state.transport?.kind === "unreachable";
   const budgetsNotApplied = () => isUnreachable() || Boolean(state.overview?.["xolotl-silent-since"]);
   const mutationsDisabled = () =>
-    state.loading || Boolean(state.transport) || state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking";
+    state.loading ||
+    Boolean(state.transport) ||
+    getPresses().some((p) => p.stage === "saving" || p.stage === "checking");
 
   const clearTimer = (id) => {
     if (id !== null) clearTimeout(id);
     return null;
   };
 
+  function scheduleUntil(deadlineMs, fn) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      fn();
+      return null;
+    }
+    if (remaining > MAX_TIMEOUT_MS) {
+      return setTimeout(() => {
+        toastTimer = scheduleUntil(deadlineMs, fn);
+      }, MAX_TIMEOUT_MS);
+    }
+    return setTimeout(fn, remaining);
+  }
+
   function clearToast() {
     toastTimer = clearTimer(toastTimer);
     state.toast = null;
-  }
-
-  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
-    toastTimer = clearTimer(toastTimer);
-    state.toast = { text, undoChangeId, undoUntil, isError, busy: false, pendingUndoId: null };
-    if (!isError) {
-      const remaining = undoUntil ? Math.max(TOAST_MS, Math.min(60_000, Date.parse(undoUntil) - Date.now())) : TOAST_MS;
-      toastTimer = setTimeout(() => {
-        if (state.toast && !state.toast.busy) {
-          state.toast = null;
-          render();
-        }
-      }, remaining);
-    }
-    render();
   }
 
   function isUndoStillValid(toast) {
     if (!toast?.undoChangeId || !toast.undoUntil) return false;
     const until = Date.parse(toast.undoUntil);
     return Number.isFinite(until) && until > Date.now();
+  }
+
+  function showToast({ text, undoChangeId = null, undoUntil = null, isError = false }) {
+    toastTimer = clearTimer(toastTimer);
+    const untilMs = undoUntil ? Date.parse(undoUntil) : NaN;
+    const validUndo = !isError && Boolean(undoChangeId) && Number.isFinite(untilMs) && untilMs > Date.now();
+    state.toast = {
+      text,
+      undoChangeId: validUndo ? undoChangeId : null,
+      undoUntil: validUndo ? undoUntil : null,
+      isError,
+    };
+    if (!isError) {
+      if (validUndo) {
+        toastTimer = scheduleUntil(untilMs, () => {
+          const activeUndo = state.toast?.undoChangeId ? getPress(`undo:${state.toast.undoChangeId}`) : null;
+          if (!activeUndo) {
+            state.toast = null;
+            render();
+          }
+        });
+      } else {
+        toastTimer = setTimeout(() => {
+          state.toast = null;
+          render();
+        }, TOAST_MS);
+      }
+    }
+    render();
   }
 
   function copyCommand(text, copyId) {
@@ -153,8 +186,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         effect: null,
         refusal: null,
         parseErrors: new Map(),
-        savingStage: null,
-        pendingChangeId: null,
         saveError: null,
       };
     }
@@ -190,7 +221,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     draft.saveError = null;
-    draft.pendingChangeId = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -257,10 +287,120 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     render();
   }
 
+  function applyPressCleanup(press) {
+    if (press.scopeKey === "shares") {
+      state.draft = null;
+      return;
+    }
+    if (press.scopeKey === "budget.add") {
+      state.addForm = null;
+      return;
+    }
+    if (press.scopeKey.startsWith("budget.edit:")) {
+      const budgetId = press.scopeKey.slice("budget.edit:".length);
+      if (
+        state.editForm?.budgetId === budgetId &&
+        state.editForm.name.trim() === press.payload.name &&
+        JSON.stringify(state.editForm.covers) === JSON.stringify(press.payload.covers)
+      ) {
+        state.editForm = null;
+      }
+      return;
+    }
+    if (press.scopeKey.startsWith("cap:") && state.capEdit) {
+      const wt = press.scopeKey.slice("cap:".length);
+      if (limits.resolvedCapWorkType(state.capEdit) === wt) state.capEdit = null;
+      return;
+    }
+    if (press.scopeKey.startsWith("promo:")) {
+      const poolId = press.scopeKey.slice("promo:".length);
+      if (state.promoForm?.poolId === poolId) state.promoForm = null;
+    }
+  }
+
+  async function settlePressOutcome(answer, { onOk, onRefused, onLocalError } = {}) {
+    if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") return answer;
+    const press = answer.press;
+
+    if (answer.ok) {
+      state.transport = null;
+      applyPressCleanup(press);
+      onOk?.(answer.result, press);
+      const toastText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
+      await loadOverview({ silent: true });
+      broamStore.notify("change");
+      showToast({
+        text: toastText,
+        undoChangeId: press.isUndo ? null : answer.changeId,
+        undoUntil: press.isUndo ? null : (answer.result?.["undo-until"] ?? null),
+      });
+      return answer;
+    }
+
+    if (answer.kind === "refused") {
+      await loadOverview({ silent: true });
+      if (onRefused) {
+        onRefused(answer.refused, press);
+        render();
+      } else {
+        showToast({ text: answer.refused.message, isError: true });
+      }
+      return answer;
+    }
+
+    if (answer.kind === "payload_too_large") {
+      if (onLocalError) {
+        onLocalError(answer.message, press);
+        render();
+      } else {
+        showToast({ text: answer.message, isError: true });
+      }
+      return answer;
+    }
+
+    if (answer.kind === "unreachable") {
+      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+    }
+    render();
+    return answer;
+  }
+
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, onRefused, onLocalError }) {
+    if (hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
+    clearToast();
+    const answer = await broamStore.startPress({
+      host,
+      scopeKey,
+      action,
+      payload,
+      label,
+      summary,
+      win,
+      signal,
+      isUndo,
+      undoTargetId,
+    });
+    return settlePressOutcome(answer, { onOk, onRefused, onLocalError });
+  }
+
+  async function retryPress(scopeKey) {
+    clearToast();
+    const answer = await broamStore.retryPress(scopeKey, host, { signal });
+    return settlePressOutcome(answer, {
+      onRefused: (refused, press) => {
+        if (press.scopeKey === "shares" && state.draft) state.draft.refusal = refused;
+        else if (press.scopeKey === "budget.add" && state.addForm) state.addForm.refusal = refused;
+        else if (press.scopeKey.startsWith("budget.edit:") && state.editForm) state.editForm.error = refused.message;
+        else if (press.scopeKey.startsWith("cap:") && state.capEdit) state.capEdit.refusal = refused;
+        else showToast({ text: refused.message, isError: true });
+      },
+    });
+  }
+
   async function saveDraft(explicitChanges = null, summaryText = null) {
     const draft = state.draft;
     if (!draft && !explicitChanges) return;
-    if (draft?.savingStage) return;
+    if (hasOpenPress("shares")) return;
 
     const changes = explicitChanges ?? buildShareChanges(draft).changes;
     if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
@@ -268,120 +408,61 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
     const division = activeDraft.effect?.division ?? state.overview?.division;
     const poolId = activeDraft.poolId;
-    const changeId = activeDraft.pendingChangeId ?? newChangeId(win);
-    activeDraft.pendingChangeId = changeId;
+    const label =
+      summaryText ??
+      `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
     activeDraft.saveError = null;
-    activeDraft.savingStage = "saving";
-    clearToast();
-    render();
 
-    const answer = await submitChange(host, "shares.save", { changes }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.draft === activeDraft) {
-          activeDraft.savingStage = stage;
-          render();
-        }
+    await startPress({
+      scopeKey: "shares",
+      action: "shares.save",
+      payload: { changes },
+      label,
+      summary: label,
+      onRefused: (refused) => {
+        if (state.draft === activeDraft) activeDraft.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.draft === activeDraft) activeDraft.saveError = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const label =
-        summaryText ??
-        `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
-      state.draft = null;
-      state.transport = null;
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    activeDraft.savingStage = null;
-    if (answer.kind === "refused") {
-      activeDraft.refusal = answer.refused;
-      activeDraft.pendingChangeId = null;
-      await loadOverview({ silent: true });
-    } else if (answer.kind !== "cancelled") {
-      activeDraft.saveError = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
-  async function runAction({ key, action, payload, summary, afterSuccess, existingChangeId = null }) {
-    if (state.pendingAction?.stage === "saving" || state.pendingAction?.stage === "checking") return;
-    const changeId = existingChangeId ?? newChangeId(win);
-    state.pendingAction = { key, stage: "saving", changeId, action, payload, summary, error: null };
-    clearToast();
-    render();
-
-    const answer = await submitChange(host, action, payload, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.pendingAction?.key === key) {
-          state.pendingAction.stage = stage;
-          render();
-        }
-      },
+  async function runAction({ key, action, payload, summary, afterSuccess }) {
+    const label = typeof summary === "string" ? summary : action;
+    await startPress({
+      scopeKey: key,
+      action,
+      payload,
+      label,
+      summary,
+      onOk: (result) => afterSuccess?.(result),
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      state.pendingAction = null;
-      state.transport = null;
-      const toastText = typeof summary === "function" ? summary(answer.result) : summary;
-      afterSuccess?.(answer.result);
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: toastText, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] ?? null });
-      return;
-    }
-
-    if (answer.kind === "refused") {
-      state.pendingAction = null;
-      await loadOverview({ silent: true });
-      showToast({ text: answer.refused.message, isError: true });
-    } else if (answer.kind !== "cancelled") {
-      state.pendingAction = { key, stage: "failed", changeId, action, payload, summary, error: answer.message };
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-      render();
-    }
   }
 
   async function runUndo() {
     const toast = state.toast;
-    if (!toast || toast.busy || !isUndoStillValid(toast)) return;
-    const changeId = toast.pendingUndoId ?? newChangeId(win);
-    toast.pendingUndoId = changeId;
-    toast.busy = true;
-    render();
-
-    const answer = await submitChange(host, "change.undo", { undo: toast.undoChangeId }, { changeId, signal, win });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: "Undone." });
-      return;
-    }
-    toast.busy = false;
-    if (answer.kind === "refused") showToast({ text: answer.refused.message, isError: true });
-    else if (answer.kind !== "cancelled") showToast({ text: answer.message, isError: true });
+    if (!toast || !isUndoStillValid(toast)) return;
+    const targetId = toast.undoChangeId;
+    const scopeKey = `undo:${targetId}`;
+    if (hasOpenPress(scopeKey)) return;
+    await startPress({
+      scopeKey,
+      action: "change.undo",
+      payload: { undo: targetId },
+      label: `Undo ${toast.text}`,
+      summary: "Undone.",
+      isUndo: true,
+      undoTargetId: targetId,
+    });
   }
 
   const setPendingFocus = (key) => {
     pendingFocusKey = key;
   };
 
-  const forms = createFormsController({ host, signal, win, state, clearDraft, clearToast, setPendingFocus, loadOverview, showToast, render });
-  const limits = createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render });
+  const forms = createFormsController({ host, signal, win, state, clearDraft, getPress, hasOpenPress, startPress, setPendingFocus, render });
+  const limits = createLimitsController({ host, signal, win, state, getPress, hasOpenPress, startPress, setPendingFocus, render });
 
   const ctx = {
     doc,
@@ -392,6 +473,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     signal,
     state,
     features,
+    getPresses,
+    getPress,
+    hasOpenPress,
     isUnreachable,
     budgetsNotApplied,
     mutationsDisabled,
@@ -401,11 +485,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     loadOverview,
     showToast,
     dismissToast: () => {
-      state.toast = null;
-      render();
-    },
-    clearPendingAction: () => {
-      state.pendingAction = null;
+      clearToast();
       render();
     },
     copyCommand,
@@ -415,6 +495,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     clearDraft,
     ...forms,
     ...limits,
+    startPress,
+    retryPress,
     runAction,
     runUndo,
   };
@@ -531,13 +613,18 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     resizeObserver.observe(shell);
   }
 
+  const unsubStore = broamStore.subscribe(signal, (reason) => {
+    if (reason === "press" && !signal?.aborted) render();
+  });
+
   refreshInterval = setInterval(() => {
     if (signal?.aborted) return;
-    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || state.pendingAction) return;
+    if (state.draft || state.addForm || state.editForm || state.capEdit || state.promoForm || getPresses().length > 0) return;
     void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
+    unsubStore();
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();

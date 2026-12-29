@@ -1,10 +1,10 @@
 // Limits by type of work: desktop tbody and phone card section with its own inline cap editor controller.
-import { broamStore, callBroam, submitChange } from "./api.mjs";
+import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
-import { andList, formatReopens, newChangeId, parsePercentInput, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
+import { andList, formatReopens, parsePercentInput, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
 
-export function createLimitsController({ host, signal, win, state, clearToast, setPendingFocus, loadOverview, showToast, render }) {
+export function createLimitsController({ host, signal, state, hasOpenPress, startPress, setPendingFocus, render }) {
   let capPreviewController = null;
   let capPreviewTimer = null;
 
@@ -30,8 +30,6 @@ export function createLimitsController({ host, signal, win, state, clearToast, s
       effect: null,
       refusal: null,
       parseError: null,
-      savingStage: null,
-      pendingChangeId: null,
       error: null,
     };
     setPendingFocus(workType ? `cap-input-${workType}-${poolId ?? "all"}` : "cap-input-new");
@@ -58,7 +56,6 @@ export function createLimitsController({ host, signal, win, state, clearToast, s
     capPreviewController?.abort();
     clearCapTimer();
     cap.error = null;
-    cap.pendingChangeId = null;
     cap.effect = null;
 
     const workType = resolvedCapWorkType(cap);
@@ -113,9 +110,10 @@ export function createLimitsController({ host, signal, win, state, clearToast, s
 
   async function submitCapChange(explicitShare = undefined) {
     const cap = state.capEdit;
-    if (!cap || cap.savingStage) return;
+    if (!cap) return;
     const workType = resolvedCapWorkType(cap);
-    if (!workType) return;
+    const scopeKey = workType ? `cap:${workType}` : null;
+    if (!workType || !scopeKey || hasOpenPress(scopeKey)) return;
 
     let share = explicitShare;
     if (share === undefined) {
@@ -124,49 +122,27 @@ export function createLimitsController({ host, signal, win, state, clearToast, s
       share = parsed.value;
     }
     const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share }];
-    const changeId = cap.pendingChangeId ?? newChangeId(win);
-    cap.pendingChangeId = changeId;
-    cap.savingStage = "saving";
+    const label =
+      share === null && !cap.poolId
+        ? `${workTypeLabel(workType)}: limit removed`
+        : share === null
+          ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
+          : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
     cap.error = null;
-    clearToast();
-    render();
 
-    const answer = await submitChange(host, "shares.save", { changes }, {
-      changeId,
-      signal,
-      win,
-      onStage: (stage) => {
-        if (state.capEdit === cap) {
-          cap.savingStage = stage;
-          render();
-        }
+    await startPress({
+      scopeKey,
+      action: "shares.save",
+      payload: { changes },
+      label,
+      summary: label,
+      onRefused: (refused) => {
+        if (state.capEdit === cap) cap.refusal = refused;
+      },
+      onLocalError: (message) => {
+        if (state.capEdit === cap) cap.error = message;
       },
     });
-    if (signal?.aborted) return;
-
-    if (answer.ok) {
-      const label =
-        share === null && !cap.poolId
-          ? `${workTypeLabel(workType)}: limit removed`
-          : share === null
-            ? `${workTypeLabel(workType)}: same as everywhere on ${poolNameById(state.overview.division, cap.poolId)}`
-            : `${workTypeLabel(workType)}: at most ${pct(share)}${cap.poolId ? ` on ${poolNameById(state.overview.division, cap.poolId)}` : ""}`;
-      state.capEdit = null;
-      await loadOverview({ silent: true });
-      broamStore.notify("change");
-      showToast({ text: label, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-      return;
-    }
-
-    cap.savingStage = null;
-    if (answer.kind === "refused") {
-      cap.refusal = answer.refused;
-      cap.pendingChangeId = null;
-    } else if (answer.kind !== "cancelled") {
-      cap.error = answer.message;
-      if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
-    }
-    render();
   }
 
   function dispose() {
@@ -178,7 +154,7 @@ export function createLimitsController({ host, signal, win, state, clearToast, s
 }
 
 export function renderLimits(ctx, division) {
-  const { doc, h, state, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
+  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
@@ -243,7 +219,9 @@ export function renderLimits(ctx, division) {
       lines.push(h("p", { class: "b-dim" }, `Used ${andList(wtInfo.used.map((u) => `${pct(u.used)} of ${poolNameById(division, u.pool)}`))}`));
     }
 
-    if (capEdit.savingStage === "checking") {
+    const capPress = workType ? getPress(`cap:${workType}`) : null;
+    const capBusy = capPress?.stage === "saving" || capPress?.stage === "checking";
+    if (capPress?.stage === "checking") {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
     } else if (capEdit.error) {
       lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
@@ -262,8 +240,8 @@ export function renderLimits(ctx, division) {
         })
       : btn({
           kind: "b-primary",
-          text: capEdit.savingStage === "checking" ? "Checking…" : capEdit.pendingChangeId && capEdit.error ? "Try again" : existingCap ? "Save" : "Add limit",
-          disabled: Boolean(capEdit.savingStage) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || (!capEdit.effect && !capEdit.pendingChangeId),
+          text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+          disabled: Boolean(capPress) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || !capEdit.effect,
           onclick: () => void submitCapChange(),
         });
 
@@ -275,10 +253,10 @@ export function renderLimits(ctx, division) {
         "div",
         { class: "b-acts" },
         primary,
-        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) }) : null,
-        btn({ kind: "b-ghost", text: "Cancel", disabled: Boolean(capEdit.savingStage), onclick: closeCapEdit }),
+        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) }) : null,
+        btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
         existingCap && !capEdit.poolId
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capEdit.savingStage), onclick: () => void submitCapChange(null) })
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) })
           : null,
       ),
     );

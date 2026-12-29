@@ -1,8 +1,7 @@
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
-import { submitChange } from "./api.mjs";
 import { isFeatureHidden } from "./constants.mjs";
 import { createButton, createIcon, createProviderMark, renderCopyCommand, renderSection } from "./dom.mjs";
-import { formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, newChangeId, pct, round1 } from "./format.mjs";
+import { formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1 } from "./format.mjs";
 
 function defaultPromotionUntilIso() {
   const d = new Date(Date.now() + 7 * 86_400_000);
@@ -73,10 +72,13 @@ export function renderWeekBar(ctx, pool, division) {
 }
 
 export function renderPromotion(ctx, pool) {
-  const { doc, h, win, host, signal, state, features, mutationsDisabled, setPendingFocus, render, loadOverview, showToast, runAction } = ctx;
+  const { doc, h, state, features, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   if (isFeatureHidden("promotions", features)) return null;
   const btn = (opts) => createButton(doc, h, opts);
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
+  const promoScope = `promo:${pool.id}`;
+  const promoPress = getPress(promoScope);
+  const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
   if (!promo) {
     return h(
       "button",
@@ -90,8 +92,6 @@ export function renderPromotion(ctx, pool) {
             poolId: pool.id,
             factor: String(pool.promotion?.factor ?? 2),
             untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-            savingStage: null,
-            pendingChangeId: null,
             error: null,
           };
           setPendingFocus(`promo-factor-${pool.id}`);
@@ -104,7 +104,7 @@ export function renderPromotion(ctx, pool) {
 
   const savePromo = async (event) => {
     event.preventDefault();
-    if (promo.savingStage) return;
+    if (hasOpenPress(promoScope)) return;
     const factor = Number(promo.factor);
     const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
     if (!Number.isFinite(factor) || factor <= 1 || Number.isNaN(Date.parse(untilIso))) {
@@ -112,43 +112,22 @@ export function renderPromotion(ctx, pool) {
       render();
       return;
     }
-    const changeId = promo.pendingChangeId ?? newChangeId(win);
-    promo.pendingChangeId = changeId;
-    promo.savingStage = "saving";
     promo.error = null;
-    render();
-    const answer = await submitChange(
-      host,
-      "promotion.save",
-      { pool: pool.id, promotion: { factor, until: untilIso } },
-      {
-        changeId,
-        signal,
-        win,
-        onStage: (stage) => {
-          if (state.promoForm === promo) {
-            promo.savingStage = stage;
-            render();
-          }
-        },
+    const label = `${pool.name}: ${factor}× until ${formatDate(untilIso)}`;
+    await startPress({
+      scopeKey: promoScope,
+      action: "promotion.save",
+      payload: { pool: pool.id, promotion: { factor, until: untilIso } },
+      label,
+      summary: label,
+      onOk: () => setPendingFocus(`promo-btn-${pool.id}`),
+      onRefused: (refused) => {
+        if (state.promoForm === promo) promo.error = refused.message;
       },
-    );
-    if (signal?.aborted) return;
-    if (answer.ok) {
-      state.promoForm = null;
-      setPendingFocus(`promo-btn-${pool.id}`);
-      await loadOverview({ silent: true });
-      showToast({ text: `${pool.name}: ${factor}× until ${formatDate(untilIso)}`, undoChangeId: answer.changeId, undoUntil: answer.result["undo-until"] });
-    } else {
-      promo.savingStage = null;
-      if (answer.kind === "refused") {
-        promo.error = answer.refused.message;
-        promo.pendingChangeId = null;
-      } else if (answer.kind !== "cancelled") {
-        promo.error = answer.message;
-      }
-      render();
-    }
+      onLocalError: (message) => {
+        if (state.promoForm === promo) promo.error = message;
+      },
+    });
   };
 
   return h(
@@ -201,13 +180,14 @@ export function renderPromotion(ctx, pool) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promo.savingStage) },
-        promo.savingStage ? createIcon(doc, "loader-circle", "spin") : null,
-        promo.savingStage === "checking" ? "Checking…" : promo.pendingChangeId && promo.error ? "Try again" : "Save",
+        { type: "submit", class: "b-btn b-primary", disabled: Boolean(promoPress) },
+        promoBusy ? createIcon(doc, "loader-circle", "spin") : null,
+        promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
       ),
       btn({
         kind: "b-ghost",
         text: "Cancel",
+        disabled: promoBusy,
         onclick: () => {
           state.promoForm = null;
           setPendingFocus(`promo-btn-${pool.id}`);
@@ -218,7 +198,7 @@ export function renderPromotion(ctx, pool) {
         ? btn({
             kind: "b-ghost b-danger",
             text: "Remove",
-            disabled: Boolean(promo.savingStage),
+            disabled: Boolean(promoPress),
             onclick: () => {
               state.promoForm = null;
               void runAction({

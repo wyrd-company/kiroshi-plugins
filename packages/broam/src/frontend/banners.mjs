@@ -10,10 +10,13 @@ export function formatAccountsLeftOut(entries) {
 }
 
 export function renderBanners(ctx) {
-  const { doc, h, root, host, state, mutationsDisabled, loadOverview, runAction, openAddForm, clearPendingAction } = ctx;
+  const { doc, h, root, host, state, mutationsDisabled, getPresses, retryPress, loadOverview, openAddForm } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
+  const presses = getPresses();
+  const checkingPresses = presses.filter((p) => p.stage === "checking");
+  const openPresses = presses.filter((p) => p.stage === "open");
 
   if (state.transport?.kind === "denied") {
     const detail =
@@ -51,51 +54,55 @@ export function renderBanners(ctx) {
       ),
     );
   } else if (state.transport?.kind === "unreachable") {
-    // One box, one button, one age: if a single-press change failed because Broam is unreachable,
-    // its retry button lives here (reusing the same change-id) rather than in a duplicate alert box.
-    const failedPending = state.pendingAction?.stage === "failed" ? state.pendingAction : null;
+    // One box, one button, one age: if an open press failed because Broam is unreachable,
+    // name that exact press and retry its immutable record here.
+    const firstOpen = openPresses[0] ?? null;
     const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
+    const pendingNote = firstOpen ? ` Outcome unknown: ${firstOpen.label}.` : "";
     out.push(
       h(
         "div",
         { class: "b-alert", role: "status" },
         createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age),
-        failedPending
+        h("p", null, h("b", null, "Broam can’t be reached. "), "Budgets not applied. Held threads free within 15 seconds.", age, pendingNote),
+        firstOpen
           ? btn({
               kind: "b-primary",
-              focusId: "retry-overview-btn",
+              focusId: `retry-press-${firstOpen.scopeKey}`,
               text: "Try again",
-              onclick: () => void runAction({ ...failedPending, existingChangeId: failedPending.changeId }),
+              onclick: () => void retryPress(firstOpen.scopeKey),
             })
           : btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
       ),
     );
   }
 
-  if (state.pendingAction?.stage === "checking") {
+  for (const press of checkingPresses) {
     out.push(
       h(
         "div",
         { class: "b-alert b-plan", role: "status" },
         createIcon(doc, "loader-circle", "spin"),
-        h("p", null, "Checking whether the last change was saved…"),
+        h("p", null, `Checking whether ${press.label} was saved…`),
       ),
     );
-  } else if (state.pendingAction?.stage === "failed" && state.transport?.kind !== "unreachable") {
-    const pending = state.pendingAction;
+  }
+
+  // Show any open press not already folded into the single unreachable box above.
+  const shownOpenPresses = state.transport?.kind === "unreachable" ? openPresses.slice(1) : openPresses;
+  for (const press of shownOpenPresses) {
     out.push(
       h(
         "div",
         { class: "b-alert b-alert-error", role: "alert" },
         createIcon(doc, "circle-alert"),
-        h("p", null, pending.error),
+        h("p", null, h("b", null, `Outcome unknown: ${press.label}. `), press.error || "Broam did not answer."),
         btn({
           kind: "b-primary",
+          focusId: `retry-press-${press.scopeKey}`,
           text: "Try again",
-          onclick: () => void runAction({ ...pending, existingChangeId: pending.changeId }),
+          onclick: () => void retryPress(press.scopeKey),
         }),
-        btn({ kind: "b-ghost", text: "Dismiss", onclick: clearPendingAction }),
       ),
     );
   }
@@ -204,22 +211,24 @@ export function renderLoadingSkeleton(h) {
 }
 
 export function renderToast(ctx) {
-  const { doc, h, state, isUnreachable, isUndoStillValid, runUndo, dismissToast } = ctx;
+  const { doc, h, state, isUnreachable, isUndoStillValid, getPress, runUndo, dismissToast } = ctx;
   const toast = state.toast;
   if (!toast) return null;
   const btn = (opts) => createButton(doc, h, opts);
-  const canUndo = !toast.isError && isUndoStillValid(toast);
+  const undoPress = toast.undoChangeId ? getPress(`undo:${toast.undoChangeId}`) : null;
+  const undoBusy = undoPress?.stage === "saving" || undoPress?.stage === "checking";
+  const canUndo = !toast.isError && isUndoStillValid(toast) && !undoPress;
   return h(
     "div",
     { class: `b-toast${toast.isError ? " b-toast-err" : ""}`, role: toast.isError ? "alert" : "status" },
     h("span", null, toast.text),
-    canUndo
+    canUndo || undoBusy
       ? btn({
           kind: "b-ghost",
-          iconName: toast.busy ? "loader-circle" : "undo-2",
-          text: toast.busy ? "Undoing…" : "Undo",
+          iconName: undoBusy ? "loader-circle" : "undo-2",
+          text: undoBusy ? "Undoing…" : "Undo",
           focusId: "toast-undo",
-          disabled: toast.busy || isUnreachable(),
+          disabled: undoBusy || isUnreachable(),
           onclick: () => void runUndo(),
         })
       : null,
