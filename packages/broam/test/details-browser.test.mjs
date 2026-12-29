@@ -176,7 +176,34 @@ const DETAILS_HOST_HTML = `<!doctype html>
       };
       return window.__detailsTest;
     };
-    mount();
+    window.__mountDetails = mount;
+    if (!new URLSearchParams(location.search).has("noAutoMount")) {
+      mount();
+    } else {
+      window.__detailsTest = {
+        mountFields: (threadIds) => {
+          const fac = new AbortController();
+          const published = [];
+          const choices = [];
+          const failures = [];
+          const threads = threadIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }));
+          const obs = budgetField.observe({
+            threads,
+            signal: fac.signal,
+            callOperation: baseHost.callOperation,
+            getSettings: baseHost.getSettings,
+            onSettingsChange: baseHost.onSettingsChange,
+            sink: {
+              setChoices: (c) => choices.push(c),
+              set: (entries) => published.push(entries),
+              fail: (msg) => failures.push(msg),
+            },
+          });
+          window.__fieldsTest = { published, choices, failures, dispose: () => { fac.abort(); obs?.dispose?.(); } };
+          return window.__fieldsTest;
+        },
+      };
+    }
   </script>
 </body>
 </html>`;
@@ -983,6 +1010,21 @@ test("Chromium review repros 2 & 5 (r5090317640, r5090318313): split caller mism
   // Crucially: fields must NEVER have published a mixed Ana+Ben batch (`storefront` + `billing` together)!
   const mixedBatch = await page.evaluate(`window.__fieldsTest.published.some((batch) => batch.some((e) => e.value === "storefront") && batch.some((e) => e.value === "billing"))`);
   assert.equal(mixedBatch, false, "split caller mismatch must never publish mixed Ana+Ben rows");
+
+  // Cold-start repro 5 (unmasked): fresh page where broamStore.callerKey is still null (no prior details/overview read).
+  // A size-triggered split returning Ana on the left half and Ben on the right half MUST be dropped by mergeThreadParts!
+  caller = "caller-ana-shared";
+  splitMismatchOnce = true;
+  splitStep = 0;
+  const pageCold = await browser.newPage({ width: 1280, height: 900 });
+  t.after(async () => {
+    await pageCold.close();
+  });
+  await pageCold.goto(`${harness.url}?noAutoMount=1`);
+  await pageCold.evaluate(`window.__detailsTest.mountFields(["thread-a", "thread-b"])`);
+  await waitFor(pageCold, 'window.__fieldsTest.published.some((batch) => batch.length === 2 && batch.every((e) => e.value === "billing"))');
+  const coldMixed = await pageCold.evaluate(`window.__fieldsTest.published.some((batch) => batch.some((e) => e.value === "storefront") && batch.some((e) => e.value === "billing"))`);
+  assert.equal(coldMixed, false, "cold-start split caller mismatch must never publish mixed Ana+Ben rows");
 });
 
 test("Chromium review repro 3 (r5090317896): delayed refusal/open press stays bound to initiating thread and never leaks across thread switches", async (t) => {
