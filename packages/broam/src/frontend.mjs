@@ -1320,8 +1320,11 @@ function replacementFocusKeys(key) {
   if (key.startsWith("details-withdraw:")) {
     return ["details-active-override-head", "details-head"];
   }
-  if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-save" || key === "details-label-cancel") {
+  if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-cancel") {
     return ["details-label-btn", "details-head"];
+  }
+  if (key.startsWith("details-label-save:") || key === "details-label-save") {
+    return ["details-head", "details-label-btn"];
   }
   if (key === "details-label-btn") {
     return ["details-head", "details-retry-btn"];
@@ -1397,12 +1400,14 @@ function restoreFocus(root, saved, explicitKeys = [], { allowFocusEntry = false 
   if (saved.key) {
     const exact = findFocusNode(root, saved.key, saved.byId);
     if (isUsableFocusable(exact)) {
-      if (safeActiveElement(root) !== exact) exact.focus();
-      if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
-        try {
-          exact.setSelectionRange(saved.start, saved.end);
-        } catch {
-          // Some input types do not support selection ranges.
+      if (safeActiveElement(root) !== exact) {
+        exact.focus();
+        if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
+          try {
+            exact.setSelectionRange(saved.start, saved.end);
+          } catch {
+            // Some input types do not support selection ranges.
+          }
         }
       }
       return nodeFocusKey(exact);
@@ -7686,9 +7691,7 @@ const overrideContextOf = (drawn) => {
 
 const retryPressFocusKey = (press) => controlIdentityKey("details-retry-press", { scopeKey: press.scopeKey, changeId: press.changeId });
 const dismissPressFocusKey = (press) => controlIdentityKey("details-dismiss-press", { scopeKey: press.scopeKey, changeId: press.changeId });
-
-const NON_LOCKING_KEYS = new Set(["Escape", "Tab", "Shift", "Control", "Alt", "Meta"]);
-const CONTROL_SELECTOR = 'button, input, select, textarea, [tabindex="0"]';
+const labelSaveFocusKey = (baseLabel) => controlIdentityKey("details-label-save", { saw: baseLabel ?? null });
 
 function patchChildren(parent, nextNodes) {
   const next = nextNodes.flat(Infinity).filter(Boolean);
@@ -7797,10 +7800,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     pointerInOverrideList: false,
     focusInOverrideList: false,
     pinnedAmountOrder: null,
+    pinnedAppendedAmounts: [],
     pinnedOverrideContext: null,
-    deferredRender: false,
-    pendingThreadOutcome: null, // { kind: "ok", view, fetchedAt } | { kind: "transport", transport }
-    pendingChoices: null, // { budgets, workTypes }
   };
 
   let threadController = null;
@@ -7813,211 +7814,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
   let lastSettledBySelf = null;
   const activePressFocus = new Map();
   const nodeCache = new Map();
-
-  // Single interaction lock so nothing is drawn while a pointer is down in the details,
-  // between keydown and keyup on a control, or while composing text in a field.
-  const interaction = {
-    pointerDown: false,
-    heldKeys: new Set(),
-    composing: false,
-    pointerReleaseTimer: null,
-    keyReleaseTimer: null,
-  };
-
-  const clearReleaseTimers = () => {
-    if (interaction.pointerReleaseTimer !== null) {
-      clearTimeout(interaction.pointerReleaseTimer);
-      interaction.pointerReleaseTimer = null;
-    }
-    if (interaction.keyReleaseTimer !== null) {
-      clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = null;
-    }
-  };
-
-  const resetInteractionState = () => {
-    clearReleaseTimers();
-    interaction.pointerDown = false;
-    interaction.heldKeys.clear();
-    interaction.composing = false;
-    state.deferredRender = false;
-    state.pendingThreadOutcome = null;
-    state.pendingChoices = null;
-  };
-
-  const isInteractionLocked = () => interaction.pointerDown || interaction.heldKeys.size > 0 || interaction.composing;
-
-  function applyThreadView(view, fetchedAt) {
-    state.callerVerified = true;
-    state.threadView = view;
-    state.fetchedAt = fetchedAt;
-    state.transport = null;
-    if (state.labelForm) {
-      reconcileLabelForm(view);
-    }
-    if (view.state === "free") {
-      state.otherForm = null;
-    } else if (state.otherForm && state.otherForm.contextKey !== overrideContextOf(view).key) {
-      state.otherForm = null;
-    }
-    if (view.overrides?.some((o) => o.state === "open")) {
-      state.lastWithdrawn = false;
-    }
-  }
-
-  function flushDeferredRender() {
-    if (signal?.aborted || isInteractionLocked()) return;
-    let shouldRender = state.deferredRender;
-    if (state.pendingThreadOutcome) {
-      const pending = state.pendingThreadOutcome;
-      state.pendingThreadOutcome = null;
-      if (pending.kind === "ok") {
-        applyThreadView(pending.view, pending.fetchedAt);
-      } else if (pending.kind === "transport") {
-        state.transport = pending.transport;
-      }
-      shouldRender = true;
-    }
-    if (state.pendingChoices) {
-      const pending = state.pendingChoices;
-      state.pendingChoices = null;
-      state.choices = pending;
-      if (state.labelForm) state.labelForm.choicesLoading = false;
-      shouldRender = true;
-    }
-    if (shouldRender) {
-      state.deferredRender = false;
-      render();
-    }
-  }
-
-  const releasePointer = () => {
-    if (interaction.pointerReleaseTimer !== null) {
-      clearTimeout(interaction.pointerReleaseTimer);
-      interaction.pointerReleaseTimer = null;
-    }
-    if (!interaction.pointerDown) return;
-    interaction.pointerDown = false;
-    flushDeferredRender();
-  };
-
-  const releaseKey = (keyId) => {
-    if (keyId !== undefined) interaction.heldKeys.delete(keyId);
-    else interaction.heldKeys.clear();
-    if (interaction.heldKeys.size === 0 && interaction.keyReleaseTimer !== null) {
-      clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = null;
-    }
-    flushDeferredRender();
-  };
-
-  const onShellPointerDown = (e) => {
-    if (typeof e.button === "number" && e.button !== 0) return;
-    if (interaction.pointerReleaseTimer !== null) {
-      clearTimeout(interaction.pointerReleaseTimer);
-      interaction.pointerReleaseTimer = null;
-    }
-    interaction.pointerDown = true;
-  };
-  const onShellPointerLeave = () => {
-    if (interaction.pointerDown) releasePointer();
-  };
-  const onShellClick = () => {
-    if (!interaction.pointerDown && interaction.heldKeys.size === 0) return;
-    // Defer to a macrotask (not a microtask) so the browser's native default action
-    // for `click` on `<button type="submit">` dispatches `submit` before deferred renders flush.
-    if (interaction.pointerDown) {
-      if (interaction.pointerReleaseTimer !== null) clearTimeout(interaction.pointerReleaseTimer);
-      interaction.pointerReleaseTimer = setTimeout(releasePointer, 0);
-      interaction.pointerReleaseTimer?.unref?.();
-    }
-    if (interaction.keyReleaseTimer !== null) {
-      clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = setTimeout(() => releaseKey(), 0);
-      interaction.keyReleaseTimer?.unref?.();
-    }
-  };
-  const onGlobalPointerUp = () => {
-    if (!interaction.pointerDown) return;
-    if (interaction.pointerReleaseTimer !== null) clearTimeout(interaction.pointerReleaseTimer);
-    interaction.pointerReleaseTimer = setTimeout(releasePointer, 0);
-    interaction.pointerReleaseTimer?.unref?.();
-  };
-  const onGlobalPointerCancel = () => {
-    if (interaction.pointerDown) releasePointer();
-  };
-  const onShellKeyDown = (e) => {
-    if (e.key === "Escape") {
-      interaction.heldKeys.clear();
-      return;
-    }
-    if (NON_LOCKING_KEYS.has(e.key)) return;
-    const target = e.target;
-    if (!target || typeof target.closest !== "function" || !target.closest(CONTROL_SELECTOR)) return;
-    const keyId = e.code || e.key;
-    if (interaction.keyReleaseTimer !== null) {
-      clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = null;
-    }
-    interaction.heldKeys.add(keyId);
-  };
-  const onGlobalKeyUp = (e) => {
-    if (interaction.heldKeys.size === 0) return;
-    const keyId = e.code || e.key;
-    if (!interaction.heldKeys.has(keyId) && interaction.heldKeys.size > 0) {
-      // Fall back to clearing if synthetic keyup omits code/key match.
-      if (interaction.keyReleaseTimer !== null) clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = setTimeout(() => releaseKey(), 0);
-      interaction.keyReleaseTimer?.unref?.();
-      return;
-    }
-    if (interaction.keyReleaseTimer !== null) clearTimeout(interaction.keyReleaseTimer);
-    interaction.keyReleaseTimer = setTimeout(() => releaseKey(keyId), 0);
-    interaction.keyReleaseTimer?.unref?.();
-  };
-  const onShellCompositionStart = () => {
-    interaction.composing = true;
-  };
-  const onShellCompositionEnd = () => {
-    if (!interaction.composing) return;
-    interaction.composing = false;
-    queueMicrotask(flushDeferredRender);
-  };
-  const onShellFocusOut = (e) => {
-    const next = e.relatedTarget;
-    if (next && shell.contains(next)) return;
-    const hadLock = interaction.heldKeys.size > 0 || interaction.composing;
-    interaction.heldKeys.clear();
-    interaction.composing = false;
-    if (interaction.keyReleaseTimer !== null) {
-      clearTimeout(interaction.keyReleaseTimer);
-      interaction.keyReleaseTimer = null;
-    }
-    if (hadLock) flushDeferredRender();
-  };
-  const onWindowBlur = () => {
-    const hadLock = isInteractionLocked();
-    clearReleaseTimers();
-    interaction.pointerDown = false;
-    interaction.heldKeys.clear();
-    interaction.composing = false;
-    if (hadLock) flushDeferredRender();
-  };
-
-  shell.addEventListener("pointerdown", onShellPointerDown, true);
-  shell.addEventListener("mousedown", onShellPointerDown, true);
-  shell.addEventListener("pointerleave", onShellPointerLeave);
-  shell.addEventListener("mouseleave", onShellPointerLeave);
-  shell.addEventListener("click", onShellClick);
-  shell.addEventListener("keydown", onShellKeyDown, true);
-  shell.addEventListener("compositionstart", onShellCompositionStart, true);
-  shell.addEventListener("compositionend", onShellCompositionEnd, true);
-  shell.addEventListener("focusout", onShellFocusOut);
-  win?.addEventListener("pointerup", onGlobalPointerUp, true);
-  win?.addEventListener("mouseup", onGlobalPointerUp, true);
-  win?.addEventListener("pointercancel", onGlobalPointerCancel, true);
-  win?.addEventListener("keyup", onGlobalKeyUp, true);
-  win?.addEventListener("blur", onWindowBlur);
 
   function reuseNode(key, createFn, updateFn) {
     let node = nodeCache.get(key);
@@ -8041,10 +7837,12 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     if (!latest || !state.pinnedAmountOrder) return;
     const normalized = latest.map((a) => round1(a));
     const same =
+      state.pinnedAppendedAmounts.length === 0 &&
       normalized.length === state.pinnedAmountOrder.length &&
       normalized.every((v, i) => v === state.pinnedAmountOrder[i]);
     if (!same) {
       state.pinnedAmountOrder = null;
+      state.pinnedAppendedAmounts = [];
       render();
     }
   }
@@ -8056,17 +7854,21 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const focusInside = state.focusInOverrideList || Boolean(active && overGroup?.contains(active));
     if ((state.pointerInOverrideList || focusInside) && state.pinnedAmountOrder && state.pinnedOverrideContext === contextKey) {
       const incomingSet = new Set(incoming);
-      const kept = state.pinnedAmountOrder.filter((a) => incomingSet.has(a));
-      const keptSet = new Set(kept);
+      const keptPinned = state.pinnedAmountOrder.filter((a) => incomingSet.has(a));
+      const keptPinnedSet = new Set(keptPinned);
+      const keptAppended = state.pinnedAppendedAmounts.filter((a) => incomingSet.has(a) && !keptPinnedSet.has(a));
+      const seen = new Set([...keptPinned, ...keptAppended]);
       for (const a of incoming) {
-        if (!keptSet.has(a)) kept.push(a);
+        if (!seen.has(a)) keptAppended.push(a);
       }
-      state.pinnedAmountOrder = kept;
-      return kept;
+      state.pinnedAmountOrder = keptPinned;
+      state.pinnedAppendedAmounts = keptAppended;
+      return { pinned: keptPinned, appended: keptAppended };
     }
     state.pinnedAmountOrder = [...incoming];
+    state.pinnedAppendedAmounts = [];
     state.pinnedOverrideContext = contextKey;
-    return incoming;
+    return { pinned: incoming, appended: [] };
   }
 
   const isVisible = () => doc.visibilityState !== "hidden";
@@ -8121,7 +7923,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         clearElapsedTicker();
         return;
       }
-      if (isInteractionLocked()) return;
       const node = shell.querySelector("[data-elapsed-since]");
       const since = node?.getAttribute("data-elapsed-since");
       if (node && since) {
@@ -8161,7 +7962,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
     clearElapsedTicker();
-    resetInteractionState();
     activePressFocus.clear();
     nodeCache.clear();
     state.callerVerified = false;
@@ -8176,6 +7976,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     state.pointerInOverrideList = false;
     state.focusInOverrideList = false;
     state.pinnedAmountOrder = null;
+    state.pinnedAppendedAmounts = [];
     state.pinnedOverrideContext = null;
   }
 
@@ -8243,16 +8044,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (answer.sessionId !== broamStore.sessionId) return;
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed || callerSync.sessionId !== broamStore.sessionId) return;
-      const nextChoices = {
+      state.choices = {
         budgets: answer.result.budgets ?? [],
         workTypes: answer.result["work-types"] ?? [],
       };
-      if (isInteractionLocked()) {
-        state.pendingChoices = nextChoices;
-        render();
-        return;
-      }
-      state.choices = nextChoices;
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
       }
@@ -8297,24 +8092,24 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (answer.sessionId !== broamStore.sessionId) return;
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed || callerSync.sessionId !== broamStore.sessionId) return;
-      const fetchedAt = new Date().toISOString();
-      if (isInteractionLocked() && state.callerVerified) {
-        state.pendingThreadOutcome = { kind: "ok", view: answer.result, fetchedAt };
-        render();
-        schedulePoll();
-        return;
+      state.callerVerified = true;
+      state.threadView = answer.result;
+      state.fetchedAt = new Date().toISOString();
+      state.transport = null;
+      if (state.labelForm) {
+        reconcileLabelForm(answer.result);
       }
-      applyThreadView(answer.result, fetchedAt);
+      if (answer.result.state === "free") {
+        state.otherForm = null;
+      } else if (state.otherForm && state.otherForm.contextKey !== overrideContextOf(answer.result).key) {
+        state.otherForm = null;
+      }
+      if (answer.result.overrides?.some((o) => o.state === "open")) {
+        state.lastWithdrawn = false;
+      }
     } else if (answer.kind === "refused") {
       if (answer.sessionId !== broamStore.sessionId) return;
-      const transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
-      if (isInteractionLocked() && state.callerVerified) {
-        state.pendingThreadOutcome = { kind: "transport", transport };
-        render();
-        schedulePoll();
-        return;
-      }
-      state.transport = transport;
+      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
       if (!state.callerVerified) {
         state.threadView = null;
         state.drawnThread = null;
@@ -8326,14 +8121,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       state.drawnThread = null;
     } else if (answer.kind !== "cancelled") {
       if (answer.sessionId !== broamStore.sessionId) return;
-      const transport = { kind: answer.kind, code: answer.code, message: answer.message };
-      if (isInteractionLocked() && state.callerVerified) {
-        state.pendingThreadOutcome = { kind: "transport", transport };
-        render();
-        schedulePoll();
-        return;
-      }
-      state.transport = transport;
+      state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
     }
     render();
     schedulePoll();
@@ -8379,7 +8167,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         state.placeError = { place: place ?? "top", code: answer.refused.code, message: answer.refused.message };
       }
       if (focusStillHere && place === "label") {
-        setPendingFocus(["details-label-budget", "details-label-save"], { allowFocusEntry: false });
+        setPendingFocus(["details-label-budget", state.labelForm ? labelSaveFocusKey(state.labelForm.baseLabel) : null], { allowFocusEntry: false });
       }
       render();
       void loadThread({ silent: true });
@@ -8774,7 +8562,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
-            if (interaction.pointerDown) releasePointer();
             render();
           };
         },
@@ -8811,7 +8598,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
-            if (interaction.pointerDown) releasePointer();
             render();
           };
         },
@@ -8851,9 +8637,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       );
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
+      const saveKey = labelSaveFocusKey(form.baseLabel);
       const saveBtn = reuseNode(
-        "details-label-save",
-        () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": "details-label-save" }, "Save"),
+        saveKey,
+        () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "label-save" }, "Save"),
         (btn) => {
           btn.disabled = !canSendChange();
           if (labelBusy) btn.setAttribute("aria-busy", "true");
@@ -8935,18 +8722,19 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const labelBtn = reuseNode(
       "details-label-btn",
       () => {
-        const btn = h("button", { type: "button", class: "w-label", "data-focus": "details-label-btn" });
+        const icon = createIcon(doc, "tag");
+        const summaryEl = h("span");
+        const actionEl = h("em");
+        const btn = h("button", { type: "button", class: "w-label", "data-focus": "details-label-btn" }, icon, summaryEl, actionEl);
+        btn._els = { summaryEl, actionEl };
         btn.addEventListener("click", () => btn._onPress?.());
         return btn;
       },
       (btn) => {
         btn.disabled = !canSendChange();
         btn._onPress = () => openLabelForm(drawn);
-        const sig = `${labelSummary}\0${actionWord}`;
-        if (btn._labelSig !== sig) {
-          btn._labelSig = sig;
-          patchChildren(btn, [createIcon(doc, "tag"), h("span", null, labelSummary), h("em", null, actionWord)]);
-        }
+        if (btn._els.summaryEl.textContent !== labelSummary) btn._els.summaryEl.textContent = labelSummary;
+        if (btn._els.actionEl.textContent !== actionWord) btn._els.actionEl.textContent = actionWord;
       },
     );
     return [renderPressFeedback("label", presses), labelBtn];
@@ -8981,6 +8769,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           inputmode: "decimal",
           autocomplete: "off",
         });
+        inp.value = form.text;
         inp.addEventListener("input", (e) => inp._onInput?.(e));
         inp.addEventListener("keydown", (e) => {
           if (e.key === "Enter" && e.isComposing) e.preventDefault();
@@ -8988,7 +8777,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         return inp;
       },
       (inp) => {
-        if (inp.value !== form.text) inp.value = form.text;
+        // Never write to a text field while somebody is in it, so typing and IME composition are never disturbed.
+        if (safeActiveElement(root) !== inp && inp.value !== form.text) inp.value = form.text;
         if (showInvalid) inp.setAttribute("aria-invalid", "true");
         else inp.removeAttribute("aria-invalid");
         if (hintText) inp.setAttribute("aria-describedby", hintId);
@@ -9092,7 +8882,12 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       return reuseNode(
         focusId,
         () => {
-          const btn = h("button", { type: "button", "data-focus": focusId, "data-amount": buttonKey });
+          const leftBold = h("b");
+          const leftSub = h("small");
+          const leftSpan = h("span", null, leftBold);
+          const rightSmall = h("small");
+          const btn = h("button", { type: "button", "data-focus": focusId, "data-amount": buttonKey }, leftSpan, rightSmall);
+          btn._els = { leftBold, leftSub, leftSpan, rightSmall };
           btn.addEventListener("click", () => btn._onPress?.());
           return btn;
         },
@@ -9106,20 +8901,40 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
             if (!canSendChange()) return;
             pressOverride(payload, buttonKey);
           };
-          const sig = `${leftText}\0${rightText}\0${subText ?? ""}\0${busyKey === buttonKey}`;
-          if (btn._btnSig !== sig) {
-            btn._btnSig = sig;
-            patchChildren(btn, [
-              h("span", null, h("b", null, leftText), subText ? h("small", null, subText) : null),
-              h("small", null, busyKey === buttonKey ? createIcon(doc, "loader-circle", "spin") : rightText),
-            ]);
+          const { leftBold, leftSub, leftSpan, rightSmall } = btn._els;
+          if (leftBold.textContent !== leftText) leftBold.textContent = leftText;
+          if (subText) {
+            if (leftSub.textContent !== subText) leftSub.textContent = subText;
+            if (leftSub.parentNode !== leftSpan) leftSpan.append(leftSub);
+          } else if (leftSub.parentNode === leftSpan) {
+            leftSpan.removeChild(leftSub);
+          }
+          const isBusyBtn = busyKey === buttonKey;
+          if (isBusyBtn) {
+            if (btn._busySpin !== true) {
+              btn._busySpin = true;
+              rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
+            }
+          } else {
+            if (btn._busySpin || rightSmall.textContent !== rightText) {
+              btn._busySpin = false;
+              rightSmall.textContent = rightText;
+            }
           }
         },
       );
     };
 
-    const displayedAmounts = resolveDisplayedAmounts(drawn, offer.amounts, ctx.key);
+    const { pinned: pinnedAmounts, appended: appendedAmounts } = resolveDisplayedAmounts(drawn, offer.amounts, ctx.key);
     const noLimitDay = offer.until ? formatShortDay(offer.until) : "";
+    const makePresetButton = (amount) =>
+      amountButton(
+        amount,
+        pct(amount),
+        reserveLeavesText(offer["reserve-left"], amount),
+        formatLasts(offer["minutes-for-each-percent"], amount),
+        highNeed !== null && round1(amount) === round1(highNeed),
+      );
 
     const heading = reuseNode("details-override-head", () =>
       h(
@@ -9181,17 +8996,10 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     patchChildren(group, [
       heading,
       ...renderPressFeedback("override", presses),
-      ...displayedAmounts.map((amount) =>
-        amountButton(
-          amount,
-          pct(amount),
-          reserveLeavesText(offer["reserve-left"], amount),
-          formatLasts(offer["minutes-for-each-percent"], amount),
-          highNeed !== null && round1(amount) === round1(highNeed),
-        ),
-      ),
+      ...pinnedAmounts.map(makePresetButton),
       anotherControl,
       amountButton("no-limit", noLimitDay ? `No limit until ${noLimitDay}` : "No limit", "", null, false),
+      ...appendedAmounts.map(makePresetButton),
     ]);
     return group;
   }
@@ -9208,7 +9016,14 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const moveBtn = reuseNode(
       focusId,
       () => {
-        const btn = h("button", { type: "button", class: "w-amount", "data-focus": focusId });
+        const mark = createProviderMark(doc, ap.pool.provider, 14);
+        const providerBold = h("b");
+        const modelSpan = h("span", { class: "w-go-model" });
+        const goText = h("span", { class: "w-go-text" }, providerBold, modelSpan);
+        const goWrap = h("span", { class: "w-go" }, mark, goText);
+        const rightSmall = h("small");
+        const btn = h("button", { type: "button", class: "w-amount", "data-focus": focusId }, goWrap, rightSmall);
+        btn._els = { providerBold, modelSpan, rightSmall };
         btn.addEventListener("click", () => btn._onPress?.());
         return btn;
       },
@@ -9221,23 +9036,19 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           if (!canSendChange()) return;
           pressMove(payload, ap["provider-name"]);
         };
-        const sig = `${ap.pool?.provider ?? ""}\0${ap["provider-name"]}\0${ap["model-name"]}\0${ap.left}\0${isBusyMove}`;
-        if (btn._btnSig !== sig) {
-          btn._btnSig = sig;
-          patchChildren(btn, [
-            h(
-              "span",
-              { class: "w-go" },
-              createProviderMark(doc, ap.pool.provider, 14),
-              h(
-                "span",
-                { class: "w-go-text" },
-                h("b", null, `Continue with ${ap["provider-name"]}`),
-                h("span", { class: "w-go-model" }, ap["model-name"]),
-              ),
-            ),
-            h("small", null, isBusyMove ? createIcon(doc, "loader-circle", "spin") : `${pct(ap.left)} left`),
-          ]);
+        const { providerBold, modelSpan, rightSmall } = btn._els;
+        const providerLabel = `Continue with ${ap["provider-name"]}`;
+        if (providerBold.textContent !== providerLabel) providerBold.textContent = providerLabel;
+        if (modelSpan.textContent !== ap["model-name"]) modelSpan.textContent = ap["model-name"];
+        const leftText = `${pct(ap.left)} left`;
+        if (isBusyMove) {
+          if (btn._busySpin !== true) {
+            btn._busySpin = true;
+            rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
+          }
+        } else if (btn._busySpin || rightSmall.textContent !== leftText) {
+          btn._busySpin = false;
+          rightSmall.textContent = leftText;
         }
       },
     );
@@ -9306,11 +9117,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
   }
 
   function render() {
-    if (isInteractionLocked()) {
-      state.deferredRender = true;
-      return;
-    }
-    state.deferredRender = false;
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
     const allowFocusEntry = pendingAllowFocusEntry;
@@ -9729,12 +9535,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     unsubSettings();
     unsubStore();
     doc.removeEventListener("visibilitychange", onVisibilityChange);
-    win?.removeEventListener("pointerup", onGlobalPointerUp, true);
-    win?.removeEventListener("mouseup", onGlobalPointerUp, true);
-    win?.removeEventListener("pointercancel", onGlobalPointerCancel, true);
-    win?.removeEventListener("keyup", onGlobalKeyUp, true);
-    win?.removeEventListener("blur", onWindowBlur);
-    resetInteractionState();
     threadController?.abort();
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
@@ -9764,7 +9564,6 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       choicesController?.abort();
       pollTimer = clearTimer(pollTimer);
       clearElapsedTicker();
-      resetInteractionState();
       activePressFocus.clear();
       nodeCache.clear();
       state.loading = Boolean(state.scope.isServerThread && nextRef);

@@ -231,8 +231,11 @@ function replacementFocusKeys(key) {
   if (key.startsWith("details-withdraw:")) {
     return ["details-active-override-head", "details-head"];
   }
-  if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-save" || key === "details-label-cancel") {
+  if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-cancel") {
     return ["details-label-btn", "details-head"];
+  }
+  if (key.startsWith("details-label-save:") || key === "details-label-save") {
+    return ["details-head", "details-label-btn"];
   }
   if (key === "details-label-btn") {
     return ["details-head", "details-retry-btn"];
@@ -308,12 +311,14 @@ export function restoreFocus(root, saved, explicitKeys = [], { allowFocusEntry =
   if (saved.key) {
     const exact = findFocusNode(root, saved.key, saved.byId);
     if (isUsableFocusable(exact)) {
-      if (safeActiveElement(root) !== exact) exact.focus();
-      if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
-        try {
-          exact.setSelectionRange(saved.start, saved.end);
-        } catch {
-          // Some input types do not support selection ranges.
+      if (safeActiveElement(root) !== exact) {
+        exact.focus();
+        if (saved.start !== null && saved.end !== null && typeof exact.setSelectionRange === "function") {
+          try {
+            exact.setSelectionRange(saved.start, saved.end);
+          } catch {
+            // Some input types do not support selection ranges.
+          }
         }
       }
       return nodeFocusKey(exact);
