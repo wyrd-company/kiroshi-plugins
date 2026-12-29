@@ -4,7 +4,7 @@ import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
 import { createButton, createIcon } from "./dom.mjs";
-import { andList, parsePercentInput, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
+import { andList, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, targetKey, targetName } from "./format.mjs";
 
 export function createFormsController({ host, signal, state, clearDraft, hasOpenPress, startPress, setPendingFocus, render }) {
   let addPreviewController = null;
@@ -34,6 +34,8 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       tried: false,
       previewing: false,
       effect: null,
+      previewedKey: null,
+      previewError: null,
       refusal: null,
       error: null,
     };
@@ -75,6 +77,8 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
     addPreviewController?.abort();
     clearAddTimer();
     form.error = null;
+    form.previewError = null;
+    form.previewedKey = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -93,25 +97,31 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       return;
     }
 
+    const sig = payloadSignature({ budget: built.budget });
     const run = async () => {
       const controller = new AbortController();
       addPreviewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       form.previewing = true;
       form.refusal = null;
+      form.previewError = null;
       render();
       const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.addForm !== form) return;
       form.previewing = false;
       if (answer.ok) {
         form.effect = answer.result;
+        form.previewedKey = sig;
+        form.previewError = null;
         form.refusal = null;
       } else if (answer.kind === "refused") {
         form.effect = null;
+        form.previewedKey = null;
         form.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         form.effect = null;
-        form.error = answer.message;
+        form.previewedKey = null;
+        form.previewError = answer.message;
       }
       render();
     };
@@ -122,6 +132,16 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       render();
       addPreviewTimer = setTimeout(() => void run(), 150);
     }
+  }
+
+  function canSubmitAddForm(form = state.addForm) {
+    if (!form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
+    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+    if (!form.name.trim()) return false;
+    if (!isEpic && form.covers.length === 0) return false;
+    const built = buildNewBudgetPayload(form);
+    if (!built.ok) return false;
+    return form.previewedKey === payloadSignature({ budget: built.budget });
   }
 
   async function submitAddForm() {
@@ -145,6 +165,11 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       render();
       return;
     }
+    if (!canSubmitAddForm(form)) {
+      if (form.previewError) setPendingFocus("retry-add-preview-btn");
+      render();
+      return;
+    }
 
     form.error = null;
     const addedName = built.budget.name;
@@ -157,7 +182,11 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
       summary: `${addedName} added, ${pct(addedShare)}`,
       onOk: (result) => setPendingFocus(`twist-${result.budget}`),
       onRefused: (refused) => {
-        if (state.addForm === form) form.refusal = refused;
+        if (state.addForm === form) {
+          form.refusal = refused;
+          form.effect = null;
+          form.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
         if (state.addForm === form) form.error = message;
@@ -219,7 +248,7 @@ export function createFormsController({ host, signal, state, clearDraft, hasOpen
     clearAddTimer();
   }
 
-  return { openAddForm, closeAddForm, scheduleAddPreview, submitAddForm, openEditForm, submitEditForm, dispose };
+  return { openAddForm, closeAddForm, scheduleAddPreview, canSubmitAddForm, submitAddForm, openEditForm, submitEditForm, dispose };
 }
 
 /** Summarises how much of this week's use Broam's preview shows moving into the new budget. */
@@ -235,7 +264,7 @@ function movedUseTextFromPreview(effect) {
 }
 
 export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
-  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
   const sharePress = getPress("shares");
@@ -261,7 +290,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 
   const resetOne = () => {
     if (!target || !poolId) return;
-    void saveDraft([{ target, pool: poolId, share: null }], `${targetName(baseDivision, target)} same as everywhere on ${poolNameById(baseDivision, poolId)}`);
+    previewShareResets([target], poolId);
   };
 
   if (!hasChanges) {
@@ -316,6 +345,8 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 
   if (sharePress?.stage === "checking") {
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
+  } else if (draft.previewError) {
+    lines.push(h("p", { class: "b-error", role: "alert" }, draft.previewError));
   } else if (draft.saveError) {
     lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
   }
@@ -328,14 +359,23 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
         text: `Use ${pct(limit.share)}`,
         onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
       })
-    : btn({
-        kind: "b-primary",
-        focusId: "save-shares-btn",
-        iconName: shareBusy ? "loader-circle" : null,
-        text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
-        disabled: Boolean(sharePress) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || !draft.effect,
-        onclick: () => void saveDraft(),
-      });
+    : draft.previewError
+      ? btn({
+          kind: "b-primary",
+          focusId: "retry-shares-preview-btn",
+          iconName: "refresh-cw",
+          text: "Retry preview",
+          disabled: Boolean(sharePress) || draft.previewing,
+          onclick: () => retryDraftPreview(),
+        })
+      : btn({
+          kind: "b-primary",
+          focusId: "save-shares-btn",
+          iconName: shareBusy ? "loader-circle" : null,
+          text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+          disabled: !canSaveDraft(draft),
+          onclick: () => void saveDraft(),
+        });
 
   if (shareBusy && primaryBtn.querySelector("svg")) {
     primaryBtn.querySelector("svg").classList.add("spin");
@@ -356,7 +396,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
@@ -369,8 +409,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
 
   const resetPool = () => {
     if (!poolId || differingTargets.length === 0) return;
-    const changes = differingTargets.map((target) => ({ target, pool: poolId, share: null }));
-    void saveDraft(changes, `${poolNameById(baseDivision, poolId)}: same as everywhere`);
+    previewShareResets(differingTargets, poolId);
   };
 
   const texts = {};
@@ -427,7 +466,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
           onSave: () => void saveDraft(),
           onCancel: clearDraft,
         }),
-    !state.loading && !isUnreachable() && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
       ? renderSays(ctx, {
           baseDivision,
           target: state.draft?.typing?.target ?? null,
@@ -446,7 +485,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
 }
 
 export function renderAddBudget(ctx) {
-  const { doc, h, state, getPress, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const { doc, h, state, getPress, scheduleAddPreview, canSubmitAddForm, submitAddForm, closeAddForm, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const form = state.addForm;
   const overview = state.overview;
@@ -571,6 +610,25 @@ export function renderAddBudget(ctx) {
 
   if (addPress?.stage === "checking") {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+  } else if (form.previewError) {
+    saysNodes.push(
+      h(
+        "p",
+        { class: "b-error", role: "alert" },
+        form.previewError,
+        " ",
+        h(
+          "button",
+          {
+            type: "button",
+            class: "b-link b-strong",
+            "data-focus": "retry-add-preview-btn",
+            onclick: () => scheduleAddPreview(true),
+          },
+          "Retry preview",
+        ),
+      ),
+    );
   } else if (form.error) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
   }
@@ -724,7 +782,7 @@ export function renderAddBudget(ctx) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(addPress) || form.previewing },
+        { type: "submit", class: "b-btn b-primary", disabled: !canSubmitAddForm(form) },
         addBusy ? createIcon(doc, "loader-circle", "spin") : null,
         addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
       ),

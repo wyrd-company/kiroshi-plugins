@@ -2,7 +2,7 @@
 import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { createButton, createIcon, createProviderMark } from "./dom.mjs";
-import { andList, formatReopens, parsePercentInput, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
+import { andList, formatReopens, parsePercentInput, payloadSignature, pct, poolNameById, renderEffectLines, workTypeLabel } from "./format.mjs";
 
 export function createLimitsController({ host, signal, state, hasOpenPress, startPress, setPendingFocus, render }) {
   let capPreviewController = null;
@@ -26,8 +26,11 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
       customType: "",
       poolId,
       text: String(text),
+      clear: false,
       previewing: false,
       effect: null,
+      previewedKey: null,
+      previewError: null,
       refusal: null,
       parseError: null,
       error: null,
@@ -50,52 +53,68 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
     return cap.selectedType;
   }
 
+  function buildCapChanges(cap) {
+    const workType = resolvedCapWorkType(cap);
+    if (!workType) return { ok: false, workType: null, changes: null, parseError: null };
+    if (cap.clear) {
+      return { ok: true, workType, share: null, changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: null }], parseError: null };
+    }
+    if (cap.text.trim() === "") return { ok: false, workType, changes: null, parseError: null };
+    const parsed = parsePercentInput(cap.text);
+    if (!parsed.ok) return { ok: false, workType, changes: null, parseError: parsed.message };
+    return {
+      ok: true,
+      workType,
+      share: parsed.value,
+      changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: parsed.value }],
+      parseError: null,
+    };
+  }
+
   function scheduleCapPreview(immediate = false) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
     cap.error = null;
+    cap.previewError = null;
+    cap.previewedKey = null;
     cap.effect = null;
 
-    const workType = resolvedCapWorkType(cap);
-    if (!workType || cap.text.trim() === "") {
+    const built = buildCapChanges(cap);
+    cap.parseError = built.parseError;
+    if (!built.ok) {
       cap.previewing = false;
       cap.refusal = null;
-      cap.parseError = null;
       render();
       return;
     }
-    const parsed = parsePercentInput(cap.text);
-    if (!parsed.ok) {
-      cap.previewing = false;
-      cap.refusal = null;
-      cap.parseError = parsed.message;
-      render();
-      return;
-    }
-    cap.parseError = null;
-    const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: parsed.value }];
 
+    const sig = payloadSignature({ changes: built.changes });
     const run = async () => {
       const controller = new AbortController();
       capPreviewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       cap.previewing = true;
       cap.refusal = null;
+      cap.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap) return;
       cap.previewing = false;
       if (answer.ok) {
         cap.effect = answer.result;
+        cap.previewedKey = sig;
+        cap.previewError = null;
         cap.refusal = null;
       } else if (answer.kind === "refused") {
         cap.effect = null;
+        cap.previewedKey = null;
         cap.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         cap.effect = null;
-        cap.error = answer.message;
+        cap.previewedKey = null;
+        cap.previewError = answer.message;
       }
       render();
     };
@@ -108,20 +127,26 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
     }
   }
 
-  async function submitCapChange(explicitShare = undefined) {
+  function canSaveCap(cap = state.capEdit) {
+    if (!cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
+    const built = buildCapChanges(cap);
+    if (!built.ok || hasOpenPress(`cap:${built.workType}`)) return false;
+    return cap.previewedKey === payloadSignature({ changes: built.changes });
+  }
+
+  function previewCapClear() {
     const cap = state.capEdit;
     if (!cap) return;
-    const workType = resolvedCapWorkType(cap);
-    const scopeKey = workType ? `cap:${workType}` : null;
-    if (!workType || !scopeKey || hasOpenPress(scopeKey)) return;
+    cap.clear = true;
+    scheduleCapPreview(true);
+  }
 
-    let share = explicitShare;
-    if (share === undefined) {
-      const parsed = parsePercentInput(cap.text);
-      if (!parsed.ok || cap.refusal || cap.previewing) return;
-      share = parsed.value;
-    }
-    const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share }];
+  async function submitCapChange() {
+    const cap = state.capEdit;
+    if (!canSaveCap(cap)) return;
+    const built = buildCapChanges(cap);
+    const { workType, share, changes } = built;
+    const scopeKey = `cap:${workType}`;
     const label =
       share === null && !cap.poolId
         ? `${workTypeLabel(workType)}: limit removed`
@@ -137,7 +162,11 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
       label,
       summary: label,
       onRefused: (refused) => {
-        if (state.capEdit === cap) cap.refusal = refused;
+        if (state.capEdit === cap) {
+          cap.refusal = refused;
+          cap.effect = null;
+          cap.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
         if (state.capEdit === cap) cap.error = message;
@@ -150,11 +179,11 @@ export function createLimitsController({ host, signal, state, hasOpenPress, star
     clearCapTimer();
   }
 
-  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange, dispose };
+  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
 }
 
 export function renderLimits(ctx, division) {
-  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
+  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
@@ -177,6 +206,7 @@ export function renderLimits(ctx, division) {
         value: capEdit.text,
         "aria-invalid": capEdit.parseError || capEdit.refusal ? "true" : null,
         oninput: (e) => {
+          capEdit.clear = false;
           capEdit.text = e.currentTarget.value;
           scheduleCapPreview(false);
         },
@@ -210,7 +240,15 @@ export function renderLimits(ctx, division) {
         effect: capEdit.effect,
         primaryTargetKey: `cap:${workType}`,
       });
-      lines.push(h("p", null, effNodes.length ? effNodes : h("span", { class: "b-dim" }, `At most ${pct(parsePercentInput(capEdit.text).value)}.`)));
+      lines.push(
+        h(
+          "p",
+          null,
+          effNodes.length
+            ? effNodes
+            : h("span", { class: "b-dim" }, capEdit.clear ? (capEdit.poolId ? "Same as everywhere." : "Limit removed.") : `At most ${pct(parsePercentInput(capEdit.text).value)}.`),
+        ),
+      );
     } else if (capEdit.previewing) {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
     } else if (capEdit.poolId && existingCap) {
@@ -223,6 +261,8 @@ export function renderLimits(ctx, division) {
     const capBusy = capPress?.stage === "saving" || capPress?.stage === "checking";
     if (capPress?.stage === "checking") {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
+    } else if (capEdit.previewError) {
+      lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.previewError));
     } else if (capEdit.error) {
       lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
     }
@@ -234,16 +274,26 @@ export function renderLimits(ctx, division) {
           kind: "b-primary",
           text: `Use ${pct(limit.share)}`,
           onclick: () => {
+            capEdit.clear = false;
             capEdit.text = String(limit.share);
             scheduleCapPreview(true);
           },
         })
-      : btn({
-          kind: "b-primary",
-          text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
-          disabled: Boolean(capPress) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || !capEdit.effect,
-          onclick: () => void submitCapChange(),
-        });
+      : capEdit.previewError
+        ? btn({
+            kind: "b-primary",
+            focusId: "retry-cap-preview-btn",
+            iconName: "refresh-cw",
+            text: "Retry preview",
+            disabled: Boolean(capPress) || capEdit.previewing,
+            onclick: () => scheduleCapPreview(true),
+          })
+        : btn({
+            kind: "b-primary",
+            text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+            disabled: !canSaveCap(capEdit),
+            onclick: () => void submitCapChange(),
+          });
 
     return h(
       "div",
@@ -253,10 +303,10 @@ export function renderLimits(ctx, division) {
         "div",
         { class: "b-acts" },
         primary,
-        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) }) : null,
+        capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: previewCapClear }) : null,
         btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
-        existingCap && !capEdit.poolId
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) })
+        existingCap && !capEdit.poolId && !capEdit.clear
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: previewCapClear })
           : null,
       ),
     );

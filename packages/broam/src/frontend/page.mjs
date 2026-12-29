@@ -6,7 +6,7 @@ import { renderBanners, renderLoadingSkeleton, renderToast } from "./banners.mjs
 import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, createButton, createElements, createRoot, focusByKey, renderSection, restoreFocus } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { andList, formatLongTime, parsePercentInput, pct, poolNameById, targetKey, targetName } from "./format.mjs";
+import { andList, formatLongTime, parsePercentInput, payloadSignature, pct, poolNameById, targetKey, targetName } from "./format.mjs";
 import { createFormsController, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
@@ -184,6 +184,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         typing: null,
         previewing: false,
         effect: null,
+        previewedKey: null,
+        previewError: null,
         refusal: null,
         parseErrors: new Map(),
         saveError: null,
@@ -221,6 +223,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     draft.saveError = null;
+    draft.previewError = null;
+    draft.previewedKey = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -233,27 +237,35 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
 
+    const sig = payloadSignature({ changes });
     const run = async () => {
       const controller = new AbortController();
       previewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       draft.previewing = true;
       draft.refusal = null;
+      draft.previewError = null;
       render();
       const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft) return;
       draft.previewing = false;
       if (answer.ok) {
         draft.effect = answer.result;
+        draft.previewedKey = sig;
+        draft.previewError = null;
         draft.refusal = null;
         state.transport = null;
       } else if (answer.kind === "refused") {
         draft.effect = null;
+        draft.previewedKey = null;
         draft.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         draft.effect = null;
-        draft.saveError = answer.message;
-        if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+        draft.previewedKey = null;
+        draft.previewError = answer.message;
+        if (answer.kind === "unreachable") {
+          state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+        }
       }
       render();
     };
@@ -264,6 +276,21 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       render();
       previewTimer = setTimeout(() => void run(), 120);
     }
+  }
+
+  function canSaveDraft(draft = state.draft) {
+    if (!draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
+    const { changes, parseErrors } = buildShareChanges(draft);
+    if (changes.length === 0 || parseErrors.size > 0) return false;
+    return draft.previewedKey === payloadSignature({ changes });
+  }
+
+  function previewShareResets(targets, poolId) {
+    const draft = ensureDraft(poolId);
+    for (const target of targets) {
+      draft.entries.set(targetKey(target), { target, text: "", clear: true });
+    }
+    scheduleDraftPreview(true);
   }
 
   function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
@@ -397,21 +424,15 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  async function saveDraft(explicitChanges = null, summaryText = null) {
+  async function saveDraft() {
     const draft = state.draft;
-    if (!draft && !explicitChanges) return;
-    if (hasOpenPress("shares")) return;
+    if (!canSaveDraft(draft)) return;
 
-    const changes = explicitChanges ?? buildShareChanges(draft).changes;
-    if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
-
-    const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
-    const division = activeDraft.effect?.division ?? state.overview?.division;
-    const poolId = activeDraft.poolId;
-    const label =
-      summaryText ??
-      `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
-    activeDraft.saveError = null;
+    const { changes } = buildShareChanges(draft);
+    const division = draft.effect.division ?? state.overview?.division;
+    const poolId = draft.poolId;
+    const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
+    draft.saveError = null;
 
     await startPress({
       scopeKey: "shares",
@@ -420,10 +441,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       label,
       summary: label,
       onRefused: (refused) => {
-        if (state.draft === activeDraft) activeDraft.refusal = refused;
+        if (state.draft === draft) {
+          draft.refusal = refused;
+          draft.effect = null;
+          draft.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
-        if (state.draft === activeDraft) activeDraft.saveError = message;
+        if (state.draft === draft) draft.saveError = message;
       },
     });
   }
@@ -491,6 +516,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     copyCommand,
     setDraftEntry,
     startTypingShare,
+    canSaveDraft,
+    retryDraftPreview: () => scheduleDraftPreview(true),
+    previewShareResets,
     saveDraft,
     clearDraft,
     ...forms,

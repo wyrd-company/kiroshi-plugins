@@ -21,6 +21,9 @@ export const workTypeLabel = (slug) => {
 
 export const utf8Bytes = (text) => new TextEncoder().encode(text).length;
 
+/** Deterministic key for matching a previewed payload against the exact payload to save. */
+export const payloadSignature = (value) => JSON.stringify(value);
+
 export function newChangeId(win) {
   const cryptoObj = win?.crypto ?? globalThis.crypto;
   if (typeof cryptoObj?.randomUUID === "function") return cryptoObj.randomUUID();

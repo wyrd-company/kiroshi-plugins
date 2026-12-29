@@ -115,6 +115,9 @@ const workTypeLabel = (slug) => {
 
 const utf8Bytes = (text) => new TextEncoder().encode(text).length;
 
+/** Deterministic key for matching a previewed payload against the exact payload to save. */
+const payloadSignature = (value) => JSON.stringify(value);
+
 function newChangeId(win) {
   const cryptoObj = win?.crypto ?? globalThis.crypto;
   if (typeof cryptoObj?.randomUUID === "function") return cryptoObj.randomUUID();
@@ -2592,6 +2595,8 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
       tried: false,
       previewing: false,
       effect: null,
+      previewedKey: null,
+      previewError: null,
       refusal: null,
       error: null,
     };
@@ -2633,6 +2638,8 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
     addPreviewController?.abort();
     clearAddTimer();
     form.error = null;
+    form.previewError = null;
+    form.previewedKey = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     form.effect = null;
 
@@ -2651,25 +2658,31 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
       return;
     }
 
+    const sig = payloadSignature({ budget: built.budget });
     const run = async () => {
       const controller = new AbortController();
       addPreviewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       form.previewing = true;
       form.refusal = null;
+      form.previewError = null;
       render();
       const answer = await callBroam(host, "budget.preview", { budget: built.budget }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.addForm !== form) return;
       form.previewing = false;
       if (answer.ok) {
         form.effect = answer.result;
+        form.previewedKey = sig;
+        form.previewError = null;
         form.refusal = null;
       } else if (answer.kind === "refused") {
         form.effect = null;
+        form.previewedKey = null;
         form.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         form.effect = null;
-        form.error = answer.message;
+        form.previewedKey = null;
+        form.previewError = answer.message;
       }
       render();
     };
@@ -2680,6 +2693,16 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
       render();
       addPreviewTimer = setTimeout(() => void run(), 150);
     }
+  }
+
+  function canSubmitAddForm(form = state.addForm) {
+    if (!form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
+    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+    if (!form.name.trim()) return false;
+    if (!isEpic && form.covers.length === 0) return false;
+    const built = buildNewBudgetPayload(form);
+    if (!built.ok) return false;
+    return form.previewedKey === payloadSignature({ budget: built.budget });
   }
 
   async function submitAddForm() {
@@ -2703,6 +2726,11 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
       render();
       return;
     }
+    if (!canSubmitAddForm(form)) {
+      if (form.previewError) setPendingFocus("retry-add-preview-btn");
+      render();
+      return;
+    }
 
     form.error = null;
     const addedName = built.budget.name;
@@ -2715,7 +2743,11 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
       summary: `${addedName} added, ${pct(addedShare)}`,
       onOk: (result) => setPendingFocus(`twist-${result.budget}`),
       onRefused: (refused) => {
-        if (state.addForm === form) form.refusal = refused;
+        if (state.addForm === form) {
+          form.refusal = refused;
+          form.effect = null;
+          form.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
         if (state.addForm === form) form.error = message;
@@ -2777,7 +2809,7 @@ function createFormsController({ host, signal, state, clearDraft, hasOpenPress, 
     clearAddTimer();
   }
 
-  return { openAddForm, closeAddForm, scheduleAddPreview, submitAddForm, openEditForm, submitEditForm, dispose };
+  return { openAddForm, closeAddForm, scheduleAddPreview, canSubmitAddForm, submitAddForm, openEditForm, submitEditForm, dispose };
 }
 
 /** Summarises how much of this week's use Broam's preview shows moving into the new budget. */
@@ -2793,7 +2825,7 @@ function movedUseTextFromPreview(effect) {
 }
 
 function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
-  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, saveDraft, clearDraft } = ctx;
+  const { doc, h, state, getPress, mutationsDisabled, setDraftEntry, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
   const sharePress = getPress("shares");
@@ -2819,7 +2851,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 
   const resetOne = () => {
     if (!target || !poolId) return;
-    void saveDraft([{ target, pool: poolId, share: null }], `${targetName(baseDivision, target)} same as everywhere on ${poolNameById(baseDivision, poolId)}`);
+    previewShareResets([target], poolId);
   };
 
   if (!hasChanges) {
@@ -2874,6 +2906,8 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 
   if (sharePress?.stage === "checking") {
     lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the change was saved…"));
+  } else if (draft.previewError) {
+    lines.push(h("p", { class: "b-error", role: "alert" }, draft.previewError));
   } else if (draft.saveError) {
     lines.push(h("p", { class: "b-error", role: "alert" }, draft.saveError));
   }
@@ -2886,14 +2920,23 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
         text: `Use ${pct(limit.share)}`,
         onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
       })
-    : btn({
-        kind: "b-primary",
-        focusId: "save-shares-btn",
-        iconName: shareBusy ? "loader-circle" : null,
-        text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
-        disabled: Boolean(sharePress) || draft.previewing || draft.parseErrors.size > 0 || Boolean(draft.refusal) || !draft.effect,
-        onclick: () => void saveDraft(),
-      });
+    : draft.previewError
+      ? btn({
+          kind: "b-primary",
+          focusId: "retry-shares-preview-btn",
+          iconName: "refresh-cw",
+          text: "Retry preview",
+          disabled: Boolean(sharePress) || draft.previewing,
+          onclick: () => retryDraftPreview(),
+        })
+      : btn({
+          kind: "b-primary",
+          focusId: "save-shares-btn",
+          iconName: shareBusy ? "loader-circle" : null,
+          text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+          disabled: !canSaveDraft(draft),
+          onclick: () => void saveDraft(),
+        });
 
   if (shareBusy && primaryBtn.querySelector("svg")) {
     primaryBtn.querySelector("svg").classList.add("spin");
@@ -2914,7 +2957,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 }
 
 function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, saveDraft, clearDraft, render } = ctx;
+  const { doc, h, state, isUnreachable, mutationsDisabled, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
@@ -2927,8 +2970,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
 
   const resetPool = () => {
     if (!poolId || differingTargets.length === 0) return;
-    const changes = differingTargets.map((target) => ({ target, pool: poolId, share: null }));
-    void saveDraft(changes, `${poolNameById(baseDivision, poolId)}: same as everywhere`);
+    previewShareResets(differingTargets, poolId);
   };
 
   const texts = {};
@@ -2985,7 +3027,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
           onSave: () => void saveDraft(),
           onCancel: clearDraft,
         }),
-    !state.loading && !isUnreachable() && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
       ? renderSays(ctx, {
           baseDivision,
           target: state.draft?.typing?.target ?? null,
@@ -3004,7 +3046,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
 }
 
 function renderAddBudget(ctx) {
-  const { doc, h, state, getPress, scheduleAddPreview, submitAddForm, closeAddForm, render } = ctx;
+  const { doc, h, state, getPress, scheduleAddPreview, canSubmitAddForm, submitAddForm, closeAddForm, render } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const form = state.addForm;
   const overview = state.overview;
@@ -3129,6 +3171,25 @@ function renderAddBudget(ctx) {
 
   if (addPress?.stage === "checking") {
     saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+  } else if (form.previewError) {
+    saysNodes.push(
+      h(
+        "p",
+        { class: "b-error", role: "alert" },
+        form.previewError,
+        " ",
+        h(
+          "button",
+          {
+            type: "button",
+            class: "b-link b-strong",
+            "data-focus": "retry-add-preview-btn",
+            onclick: () => scheduleAddPreview(true),
+          },
+          "Retry preview",
+        ),
+      ),
+    );
   } else if (form.error) {
     saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
   }
@@ -3282,7 +3343,7 @@ function renderAddBudget(ctx) {
       { class: "b-acts" },
       h(
         "button",
-        { type: "submit", class: "b-btn b-primary", disabled: Boolean(addPress) || form.previewing },
+        { type: "submit", class: "b-btn b-primary", disabled: !canSubmitAddForm(form) },
         addBusy ? createIcon(doc, "loader-circle", "spin") : null,
         addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
       ),
@@ -4070,8 +4131,11 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
       customType: "",
       poolId,
       text: String(text),
+      clear: false,
       previewing: false,
       effect: null,
+      previewedKey: null,
+      previewError: null,
       refusal: null,
       parseError: null,
       error: null,
@@ -4094,52 +4158,68 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
     return cap.selectedType;
   }
 
+  function buildCapChanges(cap) {
+    const workType = resolvedCapWorkType(cap);
+    if (!workType) return { ok: false, workType: null, changes: null, parseError: null };
+    if (cap.clear) {
+      return { ok: true, workType, share: null, changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: null }], parseError: null };
+    }
+    if (cap.text.trim() === "") return { ok: false, workType, changes: null, parseError: null };
+    const parsed = parsePercentInput(cap.text);
+    if (!parsed.ok) return { ok: false, workType, changes: null, parseError: parsed.message };
+    return {
+      ok: true,
+      workType,
+      share: parsed.value,
+      changes: [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: parsed.value }],
+      parseError: null,
+    };
+  }
+
   function scheduleCapPreview(immediate = false) {
     const cap = state.capEdit;
     if (!cap) return;
     capPreviewController?.abort();
     clearCapTimer();
     cap.error = null;
+    cap.previewError = null;
+    cap.previewedKey = null;
     cap.effect = null;
 
-    const workType = resolvedCapWorkType(cap);
-    if (!workType || cap.text.trim() === "") {
+    const built = buildCapChanges(cap);
+    cap.parseError = built.parseError;
+    if (!built.ok) {
       cap.previewing = false;
       cap.refusal = null;
-      cap.parseError = null;
       render();
       return;
     }
-    const parsed = parsePercentInput(cap.text);
-    if (!parsed.ok) {
-      cap.previewing = false;
-      cap.refusal = null;
-      cap.parseError = parsed.message;
-      render();
-      return;
-    }
-    cap.parseError = null;
-    const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share: parsed.value }];
 
+    const sig = payloadSignature({ changes: built.changes });
     const run = async () => {
       const controller = new AbortController();
       capPreviewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       cap.previewing = true;
       cap.refusal = null;
+      cap.previewError = null;
       render();
-      const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
+      const answer = await callBroam(host, "shares.preview", { changes: built.changes }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.capEdit !== cap) return;
       cap.previewing = false;
       if (answer.ok) {
         cap.effect = answer.result;
+        cap.previewedKey = sig;
+        cap.previewError = null;
         cap.refusal = null;
       } else if (answer.kind === "refused") {
         cap.effect = null;
+        cap.previewedKey = null;
         cap.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         cap.effect = null;
-        cap.error = answer.message;
+        cap.previewedKey = null;
+        cap.previewError = answer.message;
       }
       render();
     };
@@ -4152,20 +4232,26 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
     }
   }
 
-  async function submitCapChange(explicitShare = undefined) {
+  function canSaveCap(cap = state.capEdit) {
+    if (!cap || cap.previewing || cap.refusal || cap.parseError || !cap.effect) return false;
+    const built = buildCapChanges(cap);
+    if (!built.ok || hasOpenPress(`cap:${built.workType}`)) return false;
+    return cap.previewedKey === payloadSignature({ changes: built.changes });
+  }
+
+  function previewCapClear() {
     const cap = state.capEdit;
     if (!cap) return;
-    const workType = resolvedCapWorkType(cap);
-    const scopeKey = workType ? `cap:${workType}` : null;
-    if (!workType || !scopeKey || hasOpenPress(scopeKey)) return;
+    cap.clear = true;
+    scheduleCapPreview(true);
+  }
 
-    let share = explicitShare;
-    if (share === undefined) {
-      const parsed = parsePercentInput(cap.text);
-      if (!parsed.ok || cap.refusal || cap.previewing) return;
-      share = parsed.value;
-    }
-    const changes = [{ target: { kind: "type-cap", "work-type": workType }, pool: cap.poolId, share }];
+  async function submitCapChange() {
+    const cap = state.capEdit;
+    if (!canSaveCap(cap)) return;
+    const built = buildCapChanges(cap);
+    const { workType, share, changes } = built;
+    const scopeKey = `cap:${workType}`;
     const label =
       share === null && !cap.poolId
         ? `${workTypeLabel(workType)}: limit removed`
@@ -4181,7 +4267,11 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
       label,
       summary: label,
       onRefused: (refused) => {
-        if (state.capEdit === cap) cap.refusal = refused;
+        if (state.capEdit === cap) {
+          cap.refusal = refused;
+          cap.effect = null;
+          cap.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
         if (state.capEdit === cap) cap.error = message;
@@ -4194,11 +4284,11 @@ function createLimitsController({ host, signal, state, hasOpenPress, startPress,
     clearCapTimer();
   }
 
-  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange, dispose };
+  return { openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
 }
 
 function renderLimits(ctx, division) {
-  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, submitCapChange } = ctx;
+  const { doc, h, state, getPress, budgetsNotApplied, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange } = ctx;
   const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
@@ -4221,6 +4311,7 @@ function renderLimits(ctx, division) {
         value: capEdit.text,
         "aria-invalid": capEdit.parseError || capEdit.refusal ? "true" : null,
         oninput: (e) => {
+          capEdit.clear = false;
           capEdit.text = e.currentTarget.value;
           scheduleCapPreview(false);
         },
@@ -4254,7 +4345,15 @@ function renderLimits(ctx, division) {
         effect: capEdit.effect,
         primaryTargetKey: `cap:${workType}`,
       });
-      lines.push(h("p", null, effNodes.length ? effNodes : h("span", { class: "b-dim" }, `At most ${pct(parsePercentInput(capEdit.text).value)}.`)));
+      lines.push(
+        h(
+          "p",
+          null,
+          effNodes.length
+            ? effNodes
+            : h("span", { class: "b-dim" }, capEdit.clear ? (capEdit.poolId ? "Same as everywhere." : "Limit removed.") : `At most ${pct(parsePercentInput(capEdit.text).value)}.`),
+        ),
+      );
     } else if (capEdit.previewing) {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
     } else if (capEdit.poolId && existingCap) {
@@ -4267,6 +4366,8 @@ function renderLimits(ctx, division) {
     const capBusy = capPress?.stage === "saving" || capPress?.stage === "checking";
     if (capPress?.stage === "checking") {
       lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the limit was saved…"));
+    } else if (capEdit.previewError) {
+      lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.previewError));
     } else if (capEdit.error) {
       lines.push(h("p", { class: "b-error", role: "alert" }, capEdit.error));
     }
@@ -4278,16 +4379,26 @@ function renderLimits(ctx, division) {
           kind: "b-primary",
           text: `Use ${pct(limit.share)}`,
           onclick: () => {
+            capEdit.clear = false;
             capEdit.text = String(limit.share);
             scheduleCapPreview(true);
           },
         })
-      : btn({
-          kind: "b-primary",
-          text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
-          disabled: Boolean(capPress) || capEdit.previewing || !workType || Boolean(capEdit.parseError) || Boolean(capEdit.refusal) || !capEdit.effect,
-          onclick: () => void submitCapChange(),
-        });
+      : capEdit.previewError
+        ? btn({
+            kind: "b-primary",
+            focusId: "retry-cap-preview-btn",
+            iconName: "refresh-cw",
+            text: "Retry preview",
+            disabled: Boolean(capPress) || capEdit.previewing,
+            onclick: () => scheduleCapPreview(true),
+          })
+        : btn({
+            kind: "b-primary",
+            text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+            disabled: !canSaveCap(capEdit),
+            onclick: () => void submitCapChange(),
+          });
 
     return h(
       "div",
@@ -4297,10 +4408,10 @@ function renderLimits(ctx, division) {
         "div",
         { class: "b-acts" },
         primary,
-        capPool?.differs ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) }) : null,
+        capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: Boolean(capPress), onclick: previewCapClear }) : null,
         btn({ kind: "b-ghost", text: "Cancel", disabled: capBusy, onclick: closeCapEdit }),
-        existingCap && !capEdit.poolId
-          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: () => void submitCapChange(null) })
+        existingCap && !capEdit.poolId && !capEdit.clear
+          ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: Boolean(capPress), onclick: previewCapClear })
           : null,
       ),
     );
@@ -5015,6 +5126,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         typing: null,
         previewing: false,
         effect: null,
+        previewedKey: null,
+        previewError: null,
         refusal: null,
         parseErrors: new Map(),
         saveError: null,
@@ -5052,6 +5165,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     previewController?.abort();
     previewTimer = clearTimer(previewTimer);
     draft.saveError = null;
+    draft.previewError = null;
+    draft.previewedKey = null;
     // Clear stale preview immediately so bar and table always show all of a preview or none of it.
     draft.effect = null;
 
@@ -5064,27 +5179,35 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
 
+    const sig = payloadSignature({ changes });
     const run = async () => {
       const controller = new AbortController();
       previewController = controller;
       const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       draft.previewing = true;
       draft.refusal = null;
+      draft.previewError = null;
       render();
       const answer = await callBroam(host, "shares.preview", { changes }, { signal: combined });
       if (signal?.aborted || controller.signal.aborted || state.draft !== draft) return;
       draft.previewing = false;
       if (answer.ok) {
         draft.effect = answer.result;
+        draft.previewedKey = sig;
+        draft.previewError = null;
         draft.refusal = null;
         state.transport = null;
       } else if (answer.kind === "refused") {
         draft.effect = null;
+        draft.previewedKey = null;
         draft.refusal = answer.refused;
       } else if (answer.kind !== "cancelled") {
         draft.effect = null;
-        draft.saveError = answer.message;
-        if (answer.kind === "unreachable") state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+        draft.previewedKey = null;
+        draft.previewError = answer.message;
+        if (answer.kind === "unreachable") {
+          state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
+        }
       }
       render();
     };
@@ -5095,6 +5218,21 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       render();
       previewTimer = setTimeout(() => void run(), 120);
     }
+  }
+
+  function canSaveDraft(draft = state.draft) {
+    if (!draft || hasOpenPress("shares") || draft.previewing || draft.refusal || draft.parseErrors.size > 0 || !draft.effect) return false;
+    const { changes, parseErrors } = buildShareChanges(draft);
+    if (changes.length === 0 || parseErrors.size > 0) return false;
+    return draft.previewedKey === payloadSignature({ changes });
+  }
+
+  function previewShareResets(targets, poolId) {
+    const draft = ensureDraft(poolId);
+    for (const target of targets) {
+      draft.entries.set(targetKey(target), { target, text: "", clear: true });
+    }
+    scheduleDraftPreview(true);
   }
 
   function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
@@ -5228,21 +5366,15 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  async function saveDraft(explicitChanges = null, summaryText = null) {
+  async function saveDraft() {
     const draft = state.draft;
-    if (!draft && !explicitChanges) return;
-    if (hasOpenPress("shares")) return;
+    if (!canSaveDraft(draft)) return;
 
-    const changes = explicitChanges ?? buildShareChanges(draft).changes;
-    if (!explicitChanges && (changes.length === 0 || draft.parseErrors.size > 0 || draft.refusal || draft.previewing)) return;
-
-    const activeDraft = draft ?? ensureDraft(state.selectedPoolId);
-    const division = activeDraft.effect?.division ?? state.overview?.division;
-    const poolId = activeDraft.poolId;
-    const label =
-      summaryText ??
-      `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "reset" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
-    activeDraft.saveError = null;
+    const { changes } = buildShareChanges(draft);
+    const division = draft.effect.division ?? state.overview?.division;
+    const poolId = draft.poolId;
+    const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
+    draft.saveError = null;
 
     await startPress({
       scopeKey: "shares",
@@ -5251,10 +5383,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       label,
       summary: label,
       onRefused: (refused) => {
-        if (state.draft === activeDraft) activeDraft.refusal = refused;
+        if (state.draft === draft) {
+          draft.refusal = refused;
+          draft.effect = null;
+          draft.previewedKey = null;
+        }
       },
       onLocalError: (message) => {
-        if (state.draft === activeDraft) activeDraft.saveError = message;
+        if (state.draft === draft) draft.saveError = message;
       },
     });
   }
@@ -5322,6 +5458,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     copyCommand,
     setDraftEntry,
     startTypingShare,
+    canSaveDraft,
+    retryDraftPreview: () => scheduleDraftPreview(true),
+    previewShareResets,
     saveDraft,
     clearDraft,
     ...forms,
