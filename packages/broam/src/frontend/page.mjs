@@ -2370,8 +2370,11 @@ export function mountBudgetPage({ element, host, signal }) {
       },
     });
 
-    // Used elsewhere / before measuring / not divided (desktop row)
-    if (!state.narrow) {
+    // Used elsewhere / before measuring / not divided
+    const hasOutsideRow =
+      !state.narrow ||
+      pools.some((p) => (p.outside ?? 0) > 0 || (p["before-measuring"] ?? 0) > 0 || (p["not-divided"] ?? 0) > 0);
+    if (hasOutsideRow) {
       emitRow({
         id: "outside",
         name: "Used elsewhere",
@@ -2381,7 +2384,12 @@ export function mountBudgetPage({ element, host, signal }) {
           h(
             "div",
             { class: "b-cell b-still" },
-            h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
+            h(
+              "span",
+              { class: "b-num b-dim" },
+              state.narrow ? [createProviderMark(doc, pool.provider, 14), " "] : null,
+              pool.outside === null ? "Not known yet" : pct(pool.outside),
+            ),
             pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
             pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
           ),
@@ -3286,12 +3294,16 @@ export function mountBudgetPage({ element, host, signal }) {
     const overview = state.overview;
 
     if (state.transport?.kind === "denied") {
+      const detail =
+        state.transport.message && state.transport.message.trim().toLowerCase() !== "broam is not connected."
+          ? state.transport.message
+          : "Set Broam’s address in Settings → Plugins.";
       out.push(
         h(
           "div",
           { class: "b-alert", role: "alert" },
           createIcon(doc, "plug-zap"),
-          h("p", null, h("b", null, "Broam is not connected. "), state.transport.message),
+          h("p", null, h("b", null, "Broam is not connected. "), detail),
           typeof host.openSettings === "function" ? btn({ text: "Open settings", focusId: "open-settings-btn", onclick: () => host.openSettings() }) : null,
           btn({ kind: "b-ghost", iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
         ),
