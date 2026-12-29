@@ -3,8 +3,9 @@
 // banners.mjs, week.mjs, forms.mjs, budgets.mjs, limits.mjs, lists.mjs, and environments.mjs.
 import { broamStore, callBroam } from "./api.mjs";
 import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mjs";
+import { checkActiveDrag } from "./bar.mjs";
 import { renderProjectRow, renderRows } from "./budgets.mjs";
-import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, syncButtonContent } from "./dom.mjs";
+import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, reuseButton } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
 import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
@@ -46,6 +47,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
     drag: null,
+    keyDrag: null,
+    barConflictMessage: null,
     draft: null,
     openedBudgetId: null,
     detailError: null,
@@ -68,25 +71,55 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   let refreshInterval = null;
   let pendingFocusKeys = [];
   let pendingAllowFocusEntry = false;
-  let cancelActiveDragFn = null;
+  let activeDrag = null;
   let lastShareReturnFocus = null;
   let lastActionReturnFocus = null;
   const activePressFocus = new Map();
 
-  const registerActiveDrag = (cancelFn) => {
-    if (cancelFn && cancelActiveDragFn && cancelActiveDragFn !== cancelFn) {
-      const prev = cancelActiveDragFn;
-      cancelActiveDragFn = null;
-      prev();
+  const registerActiveDrag = (record, expected = null) => {
+    if (record === null) {
+      if (expected === null || activeDrag === expected) activeDrag = null;
+      return;
     }
-    cancelActiveDragFn = cancelFn;
+    if (activeDrag && activeDrag !== record) {
+      const prev = activeDrag;
+      activeDrag = null;
+      prev.cancel?.();
+    }
+    activeDrag = record;
   };
 
   const cancelActiveDrag = () => {
-    if (cancelActiveDragFn) {
-      const fn = cancelActiveDragFn;
-      cancelActiveDragFn = null;
-      fn();
+    if (activeDrag) {
+      const prev = activeDrag;
+      activeDrag = null;
+      prev.cancel?.();
+    }
+  };
+
+  const validateActiveGestures = () => {
+    const checkCtx = { sessionId: broamStore.sessionId, overview: state.overview };
+    if (activeDrag) {
+      const res = checkActiveDrag(activeDrag, checkCtx);
+      if (!res.holds) {
+        cancelActiveDrag();
+        state.drag = null;
+        if (res.reason === "share-changed") {
+          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+        }
+      }
+    }
+    if (state.keyDrag) {
+      const res = checkActiveDrag(state.keyDrag, checkCtx);
+      if (!res.holds) {
+        state.keyDrag = null;
+        previewController?.abort();
+        previewTimer = clearTimer(previewTimer);
+        state.draft = null;
+        if (res.reason === "share-changed") {
+          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+        }
+      }
     }
   };
 
@@ -173,6 +206,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
+      validateActiveGestures();
       if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
         state.envError = null;
       }
@@ -195,6 +229,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.addForm?.rebasePending) {
         state.addForm.rebasePending = false;
         forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
+      } else if (state.addForm) {
+        forms.reconcileAddSelectOnOverview(answer.result);
       }
       if (state.editForm?.rebasePending) {
         state.editForm.rebasePending = false;
@@ -206,6 +242,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.capEdit?.rebasePending) {
         state.capEdit.rebasePending = false;
         limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
+      } else if (state.capEdit) {
+        limits.reconcileCapSelectOnOverview(answer.result);
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -321,6 +359,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     lastShareReturnFocus = null;
     state.draft = null;
     state.drag = null;
+    state.keyDrag = null;
+    state.barConflictMessage = null;
     if (restoreReturnFocus && returnKey) setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
@@ -465,6 +505,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
+    state.barConflictMessage = null;
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     if (draft.typing?.key === key) draft.typing.text = clear ? "" : text;
@@ -485,6 +526,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function startTypingShare(target, at, poolId, initialText) {
+    state.keyDrag = null;
+    state.barConflictMessage = null;
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
@@ -520,6 +563,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   function applyPressCleanup(press) {
     if (press.scopeKey === "shares") {
       state.draft = null;
+      state.keyDrag = null;
+      state.barConflictMessage = null;
       return;
     }
     if (press.scopeKey === "budget.add") {
@@ -827,7 +872,25 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     signal,
     state,
     features,
+    getSessionId: () => broamStore.sessionId,
     registerActiveDrag,
+    onDragStart: () => {
+      state.keyDrag = null;
+      state.barConflictMessage = null;
+    },
+    onKeyMove: (target, value, poolId, startShare) => {
+      const key = targetKey(target);
+      state.barConflictMessage = null;
+      if (
+        !state.keyDrag ||
+        state.keyDrag.sessionId !== broamStore.sessionId ||
+        state.keyDrag.key !== key ||
+        state.keyDrag.poolId !== poolId
+      ) {
+        state.keyDrag = { sessionId: broamStore.sessionId, key, target, poolId, startShare };
+      }
+      setDraftEntry(target, String(value), poolId, { immediate: true });
+    },
     getPresses,
     getPress,
     hasOpenPress,
@@ -872,13 +935,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   };
 
   function render() {
-    if (state.drag && (mutationsDisabled() || Boolean(state.addForm))) {
+    if (activeDrag && (mutationsDisabled() || Boolean(state.addForm))) {
       cancelActiveDrag();
       state.drag = null;
     }
     if (state.undoExpanded && getUndos().length <= 1) {
       state.undoExpanded = false;
     }
+    nodeCache.beginDraw();
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
     const allowFocusEntry = pendingAllowFocusEntry;
@@ -903,19 +967,13 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (firstRun) {
         children.push(renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }));
       } else {
-        const addBtn = nodeCache.reuseNode(
-          "add-budget-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary b-end", "data-focus": "add-budget-btn" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = mutationsDisabled() || state.addForm?.key === "new";
-            syncButtonContent(doc, el, { iconName: "plus", text: "Add budget" });
-            el._onPress = () => forms.openAddForm({ key: "new", first: false });
-          },
-        );
+        const addBtn = reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
+          className: "b-btn b-primary b-end",
+          iconName: "plus",
+          text: "Add budget",
+          disabled: mutationsDisabled() || state.addForm?.key === "new",
+          onclick: () => forms.openAddForm({ key: "new", first: false }),
+        });
 
         children.push(
           renderDivided(ctx, {
@@ -951,7 +1009,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
               id: "budgets-list",
               title: "Budgets",
               reuseNode: nodeCache.reuseNode,
-              action: h("span", { class: "b-dim" }, timeLabel),
+              action: nodeCache.reuseNode("page-narrow-time", () => h("span", { class: "b-dim" }), (el) => {
+                if (el.textContent !== timeLabel) el.textContent = timeLabel;
+              }),
               children: narrowRows,
             }),
             renderLimits(ctx, displayDivision),
@@ -1052,6 +1112,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "session") {
+      cancelActiveDrag();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -1064,6 +1125,9 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.overview = null;
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
+      state.drag = null;
+      state.keyDrag = null;
+      state.barConflictMessage = null;
       state.draft = null;
       state.detailError = null;
       state.envError = null;

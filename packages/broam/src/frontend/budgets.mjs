@@ -1,7 +1,7 @@
 // Table and phone cards of budgets, provider cells, mini bars, expanded budget details
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
-import { controlIdentityKey, createButton, createIcon, createProviderMark, patchChildren, syncButtonContent } from "./dom.mjs";
+import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
 import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList } from "./lists.mjs";
@@ -34,7 +34,7 @@ export function spokenSlice(slice, mode = "confirmed") {
 }
 
 function renderCourse(ctx, budget, division) {
-  const { doc, h, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
+  const { doc, h, reuseNode, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
   const mode = getEnforcementMode();
   const pools = division.pools ?? [];
   const estimate = budget.estimate;
@@ -61,25 +61,24 @@ function renderCourse(ctx, budget, division) {
     const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
     const offer = estimate["offers-share"];
     if (tasksText || offer !== null) {
-      nodes.push(
-        h(
-          "p",
-          { class: "b-inline" },
-          tasksText ? h("span", null, tasksText) : null,
-          offer !== null
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "b-link b-strong",
-                  disabled: mutationsDisabled(),
-                  onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
-                },
-                `Raise to ${pct(offer)}`,
-              )
-            : null,
-        ),
-      );
+      const offerP = reuseNode(`course-offer:${budget.id}`, () => h("p", { class: "b-inline" }));
+      const tasksSpan = tasksText
+        ? reuseNode(`course-tasks:${budget.id}`, () => h("span"), (el) => {
+            if (el.textContent !== tasksText) el.textContent = tasksText;
+          })
+        : null;
+      const raiseBtn =
+        offer !== null
+          ? reuseButton(doc, h, reuseNode, `course-raise:${budget.id}`, {
+              className: "b-link b-strong",
+              focusId: null,
+              disabled: mutationsDisabled(),
+              text: `Raise to ${pct(offer)}`,
+              onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
+            })
+          : null;
+      patchChildren(offerP, [tasksSpan, raiseBtn]);
+      nodes.push(offerP);
     }
   }
 
@@ -120,10 +119,9 @@ function renderCourse(ctx, budget, division) {
     const workParts = estPool?.used?.length ? estPool.used : null;
     const forecastExtra = estPool ? estPool["still-needs"] : slice.forecast !== null && slice.forecast > slice.used ? Math.min(slice.forecast, maxScale) - slice.used : 0;
 
+    const estSig = JSON.stringify([pool.provider, pool.name, slice, estPool, maxScale, mode, nowSummary, loanParts]);
     nodes.push(
-      h(
-        "div",
-        { class: "b-est" },
+      patchWhenChanged(reuseNode(`course-est:${budget.id}:${pool.id}`, () => h("div", { class: "b-est" })), estSig, () => [
         h(
           "div",
           { class: "b-est-top" },
@@ -160,58 +158,44 @@ function renderCourse(ctx, budget, division) {
             )
           : null,
         loanParts.length > 0 ? h("p", { class: "b-loan" }, loanParts.map((text) => h("span", null, text))) : null,
-      ),
+      ]),
     );
   }
-  return h("div", { class: "b-course" }, nodes);
+  const courseEl = reuseNode(`course:${budget.id}`, () => h("div", { class: "b-course" }));
+  patchChildren(courseEl, nodes);
+  return courseEl;
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
+  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
   const busy = hasOpenPress(`lends-${budget.id}`);
   const next = !budget.lends;
   const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next };
-  const lendsKey = controlIdentityKey("lends", payload);
-  return reuseNode(
-    lendsKey,
-    () => {
-      const el = h(
-        "button",
-        {
-          type: "button",
-          class: "b-switch",
-          role: "switch",
-          "data-focus": lendsKey,
-          "data-action": "lends",
-          "data-budget-id": budget.id,
+  return reuseButton(doc, h, reuseNode, controlIdentityKey("lends", payload), {
+    className: "b-switch",
+    role: "switch",
+    attrs: { "data-action": "lends", "data-budget-id": budget.id },
+    ariaChecked: String(Boolean(budget.lends)),
+    disabled: mutationsDisabled() || busy,
+    createChildren: () => h("i"),
+    text: "Lends unused share",
+    onclick: () => {
+      state.detailError = null;
+      void startPress({
+        scopeKey: `lends-${budget.id}`,
+        action: "lending.save",
+        payload,
+        label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+        summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+        onRefused: (refused) => {
+          state.detailError = { budgetId: budget.id, message: refused.message };
         },
-        h("i"),
-        "Lends unused share",
-      );
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
+        onLocalError: (message) => {
+          state.detailError = { budgetId: budget.id, message };
+        },
+      });
     },
-    (el) => {
-      el.setAttribute("aria-checked", String(Boolean(budget.lends)));
-      el.disabled = mutationsDisabled() || busy;
-      el._onPress = () => {
-        state.detailError = null;
-        void startPress({
-          scopeKey: `lends-${budget.id}`,
-          action: "lending.save",
-          payload,
-          label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-          summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-          onRefused: (refused) => {
-            state.detailError = { budgetId: budget.id, message: refused.message };
-          },
-          onLocalError: (message) => {
-            state.detailError = { budgetId: budget.id, message };
-          },
-        });
-      };
-    },
-  );
+  });
 }
 
 function renderDetail(ctx, budget, division) {
@@ -231,19 +215,12 @@ function renderDetail(ctx, budget, division) {
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
   const held = mode === "not-applied" ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
 
-  const editBtn = reuseNode(
-    `edit-btn-${budget.id}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn", "data-focus": `edit-btn-${budget.id}` });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = mutationsDisabled();
-      syncButtonContent(doc, el, { iconName: "pencil", text: "Edit budget" });
-      el._onPress = () => openEditForm(budget);
-    },
-  );
+  const editBtn = reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
+    disabled: mutationsDisabled(),
+    iconName: "pencil",
+    text: "Edit budget",
+    onclick: () => openEditForm(budget),
+  });
 
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
   patchChildren(acts, [renderLendsSwitch(ctx, budget), editBtn]);
@@ -257,22 +234,26 @@ function renderDetail(ctx, budget, division) {
   const heldWrap = held.length > 0 ? reuseNode(`detail-held:${budget.id}`, () => h("div", null, h("h3", null, "Held"))) : null;
   if (heldWrap) patchChildren(heldWrap, [heldWrap.firstChild, renderHeldList(ctx, held, `budget:${budget.id}`)]);
 
-  const detail = reuseNode(`detail:${budget.id}`, () => h("div", { class: "b-detail" }));
-  patchChildren(detail, [
-    top,
+  const narrowedEl =
     narrowedPools.length > 0
-      ? h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span", null, `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`))
-      : null,
-    state.detailError?.budgetId === budget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
-    !hasEpics ? renderCourse(ctx, budget, division) : null,
-    heldWrap,
-  ]);
+      ? reuseNode(`detail-narrowed:${budget.id}`, () => h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span")), (el) => {
+          const text = `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`;
+          if (el.children[1].textContent !== text) el.children[1].textContent = text;
+        })
+      : null;
+  const errEl =
+    state.detailError?.budgetId === budget.id
+      ? reuseNode(`detail-err:${budget.id}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== state.detailError.message) el.textContent = state.detailError.message;
+        })
+      : null;
+  const detail = reuseNode(`detail:${budget.id}`, () => h("div", { class: "b-detail" }));
+  patchChildren(detail, [top, narrowedEl, errEl, !hasEpics ? renderCourse(ctx, budget, division) : null, heldWrap]);
   return detail;
 }
 
 export function renderProjectRow(ctx, ws, project, firstRun) {
   const { doc, h, reuseNode, state, mutationsDisabled, openAddForm } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const key = `project:${ws.id}/${project.id}`;
   const li = reuseNode(`proj-row:${ws.id}/${project.id}`, () => h("li"));
   if (state.addForm?.key === key) {
@@ -283,27 +264,34 @@ export function renderProjectRow(ctx, ws, project, firstRun) {
   li.className = "";
   const pools = state.overview.division.pools;
   const usedOn = (poolId) => project.used.find((u) => u.pool === poolId)?.used ?? 0;
-  patchChildren(li, [
-    h("span", { class: "b-grow" }, h("b", null, project.name), h("span", { class: "b-dim" }, `on ${ws.name}`)),
-    h(
-      "span",
-      { class: "b-uses" },
-      pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
-    ),
-    btn({
-      text: "Add budget",
-      disabled: mutationsDisabled(),
-      ariaLabel: `Add a budget for ${project.name}`,
-      focusId: `add-proj-${ws.id}-${project.id}`,
-      onclick: () =>
-        openAddForm({
-          key,
-          name: project.name,
-          covers: [{ kind: "project", workspace: ws.id, project: project.id }],
-          first: firstRun,
-        }),
-    }),
-  ]);
+  const growEl = reuseNode(`proj-grow:${ws.id}/${project.id}`, () => h("span", { class: "b-grow" }, h("b"), h("span", { class: "b-dim" })), (el) => {
+    if (el.children[0].textContent !== project.name) el.children[0].textContent = project.name;
+    const onText = `on ${ws.name}`;
+    if (el.children[1].textContent !== onText) el.children[1].textContent = onText;
+  });
+  const usesSig = JSON.stringify(pools.map((p) => [p.id, p.provider, usedOn(p.id)]));
+  const usesEl = reuseNode(`proj-uses:${ws.id}/${project.id}`, () => h("span", { class: "b-uses" }), (el) => {
+    if (el._sig !== usesSig) {
+      el._sig = usesSig;
+      patchChildren(
+        el,
+        pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
+      );
+    }
+  });
+  const addBtn = reuseButton(doc, h, reuseNode, `add-proj-${ws.id}-${project.id}`, {
+    text: "Add budget",
+    disabled: mutationsDisabled(),
+    ariaLabel: `Add a budget for ${project.name}`,
+    onclick: () =>
+      openAddForm({
+        key,
+        name: project.name,
+        covers: [{ kind: "project", workspace: ws.id, project: project.id }],
+        first: firstRun,
+      }),
+  });
+  patchChildren(li, [growEl, usesEl, addBtn]);
   return li;
 }
 
@@ -319,11 +307,14 @@ function renderLoose(ctx, unassignedBudget) {
   }
   const top = reuseNode("detail-top:unassigned", () => h("div", { class: "b-detail-top" }, h("span")));
   patchChildren(top, [top.firstChild, renderLendsSwitch(ctx, unassignedBudget)]);
+  const errEl =
+    state.detailError?.budgetId === unassignedBudget.id
+      ? reuseNode("detail-err:unassigned", () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== state.detailError.message) el.textContent = state.detailError.message;
+        })
+      : null;
   const box = reuseNode("detail:unassigned", () => h("div", { class: "b-detail b-loose" }));
-  patchChildren(box, [
-    top,
-    state.detailError?.budgetId === unassignedBudget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
-  ]);
+  patchChildren(box, [top, errEl]);
   let listNode;
   if (looseProjects.length > 0) {
     listNode = reuseNode("loose-projects", () => h("ul", { class: "b-list b-projects b-nest" }));
@@ -346,23 +337,31 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
   const differs = editable && bp.differs;
   const showOf = cellShare !== rowShare || isTyping;
 
-  const numberLine = h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
-  // Broam's `BudgetOnPool` has no whole-product `line` (only `own.line` for Everything else).
-  const mini = renderMini(h, {
-    used: cellUsed,
-    share: cellShare,
-    forecast: wholeRow ? bp.forecast : slice.forecast,
-    line: wholeRow ? null : slice.line,
-    borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
-  });
-  const status = wholeRow ? null : renderSliceStatus(ctx, slice);
-  const differsTag = differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
+  const cellSig = JSON.stringify([cellUsed, cellShare, showOf, isTyping, wholeRow ? bp.forecast : slice.forecast, wholeRow ? null : slice.line, wholeRow ? 0 : slice.loan?.borrowed ?? 0, wholeRow ? null : slice.state, wholeRow ? null : slice["reopens-at"], mode, differs]);
+  const buildVisuals = () => [
+    renderMini(h, {
+      used: cellUsed,
+      share: cellShare,
+      forecast: wholeRow ? bp.forecast : slice.forecast,
+      line: wholeRow ? null : slice.line,
+      borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
+    }),
+    wholeRow ? null : renderSliceStatus(ctx, slice),
+    differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
+  ];
+  const buildNumberLine = () =>
+    h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
 
   if (isTyping) {
+    const numEl = patchWhenChanged(reuseNode(`cell-typing-num:${key}:${pool.id}`, () => h("span", { class: "b-num" })), `${cellUsed}\0${showOf}`, () => [
+      doc.createTextNode(pct(cellUsed)),
+      showOf ? h("span", { class: "b-dim" }, " of ") : null,
+    ]);
     const inlineWrap = reuseNode(`cell-inline:${key}:${pool.id}`, () => h("span", { class: "b-inline" }));
     patchChildren(inlineWrap, [
-      numberLine,
+      numEl,
       renderShareControl({
+        doc,
         h,
         root,
         reuseNode,
@@ -379,30 +378,26 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
       }),
     ]);
     const cellEl = reuseNode(`cell-typing:${key}:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
-    patchChildren(cellEl, [inlineWrap, mini, status, differsTag]);
+    if (cellEl._metaSig !== cellSig) {
+      cellEl._metaSig = cellSig;
+      cellEl._metaNodes = buildVisuals();
+    }
+    patchChildren(cellEl, [inlineWrap, ...cellEl._metaNodes]);
     return cellEl;
   }
 
   if (!editable) {
-    return h("div", { class: "b-cell b-still" }, numberLine, mini, status, differsTag);
+    return patchWhenChanged(reuseNode(`cell-still:${budget.id}:${pool.id}`, () => h("div", { class: "b-cell b-still" })), cellSig, () => [buildNumberLine(), ...buildVisuals()]);
   }
 
   const cellKey = `cell-${key}-${pool.id}`;
-  return reuseNode(
-    cellKey,
-    () => {
-      const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = mutationsDisabled();
-      const aria = `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`;
-      if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-      el._onPress = () => startTypingShare(target, "row", pool.id);
-      patchChildren(el, [numberLine, mini, status, differsTag, createIcon(doc, "pencil", "b-pen")]);
-    },
-  );
+  return reuseButton(doc, h, reuseNode, cellKey, {
+    className: "b-cell",
+    disabled: mutationsDisabled(),
+    ariaLabel: `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`,
+    onclick: () => startTypingShare(target, "row", pool.id),
+    update: (btn) => patchWhenChanged(btn, cellSig, () => [buildNumberLine(), ...buildVisuals(), createIcon(doc, "pencil", "b-pen")]),
+  });
 }
 
 export function renderRows(ctx, { baseDivision, displayDivision }) {
@@ -420,25 +415,26 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
     const open = state.openedBudgetId === id;
 
     const labelNode = twist
-      ? reuseNode(
-          `twist-${id}`,
-          () => {
-            const el = h("button", { type: "button", class: "b-name b-twist", "data-focus": `twist-${id}` });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
+      ? reuseButton(doc, h, reuseNode, `twist-${id}`, {
+          className: "b-name b-twist",
+          ariaExpanded: String(open),
+          iconName: open ? "chevron-down" : "chevron-right",
+          text: name,
+          onclick: () => {
+            state.openedBudgetId = open ? null : id;
+            state.detailError = null;
+            if (state.editForm) closeEditForm();
+            else render();
           },
-          (el) => {
-            el.setAttribute("aria-expanded", String(open));
-            syncButtonContent(doc, el, { iconName: open ? "chevron-down" : "chevron-right", text: name });
-            el._onPress = () => {
-              state.openedBudgetId = open ? null : id;
-              state.detailError = null;
-              if (state.editForm) closeEditForm();
-              else render();
-            };
-          },
-        )
-      : h("span", { class: "b-plain", title }, name);
+        })
+      : reuseNode(`row-plain:${id}`, () => h("span", { class: "b-plain" }), (el) => {
+          if (el.textContent !== name) el.textContent = name;
+          if (title) {
+            if (el.getAttribute("title") !== title) el.setAttribute("title", title);
+          } else if (el.hasAttribute("title")) {
+            el.removeAttribute("title");
+          }
+        });
 
     const shareNode =
       shareValue === null
@@ -447,6 +443,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
           ? h("i", { class: "b-skel", style: "inline-size:36px" })
           : target
             ? renderShareControl({
+                doc,
                 h,
                 root,
                 reuseNode,
@@ -462,7 +459,20 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
                 onSave: () => void saveDraft(),
                 onCancel: clearDraft,
               })
-            : h("span", { class: "d-num d-still" }, pct(shareValue));
+            : reuseNode(`row-share-still:${id}`, () => h("span", { class: "d-num d-still" }), (el) => {
+                const t = pct(shareValue);
+                if (el.textContent !== t) el.textContent = t;
+              });
+
+    const keepsTag = keeps ? reuseNode(`row-keeps:${id}`, () => h("span", { class: "b-tag" }, "Keeps")) : null;
+    const countTag =
+      count > 0
+        ? reuseNode(`row-count:${id}`, () => h("span"), (el) => {
+            if (el.className !== countCls) el.className = countCls;
+            const text = `${count} held`;
+            if (el.textContent !== text) el.textContent = text;
+          })
+        : null;
 
     const saysNode = typing
       ? renderSays(ctx, {
@@ -484,12 +494,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
       const topEl = reuseNode(`c-top:${id}`, () => h("div", { class: "c-top" }));
       const endEl = reuseNode(`c-end:${id}`, () => h("span", { class: "b-end" }));
       patchChildren(endEl, [shareNode]);
-      patchChildren(topEl, [
-        labelNode,
-        keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-        count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-        endEl,
-      ]);
+      patchChildren(topEl, [labelNode, keepsTag, countTag, endEl]);
 
       const usesEl = reuseNode(`c-uses:${id}`, () => h("div", { class: "c-uses" }));
       const useChildren = [];
@@ -519,11 +524,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
           else el.removeAttribute("class");
         },
       );
-      patchChildren(thEl, [
-        labelNode,
-        keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-        count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-      ]);
+      patchChildren(thEl, [labelNode, keepsTag, countTag]);
 
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);
@@ -664,6 +665,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
         const cellEl = reuseNode(`cell-typing:reserve:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
         patchChildren(cellEl, [
           renderShareControl({
+            doc,
             h,
             root,
             reuseNode,
@@ -682,25 +684,19 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
         return cellEl;
       }
       const cellKey = `cell-reserve-${pool.id}`;
-      return reuseNode(
-        cellKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          const aria = `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => startTypingShare({ kind: "reserve" }, "row", pool.id);
-          patchChildren(el, [
+      const resSig = JSON.stringify([rp.left, rp.share, rp.differs]);
+      return reuseButton(doc, h, reuseNode, cellKey, {
+        className: "b-cell",
+        disabled: mutationsDisabled(),
+        ariaLabel: `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`,
+        onclick: () => startTypingShare({ kind: "reserve" }, "row", pool.id),
+        update: (btn) =>
+          patchWhenChanged(btn, resSig, () => [
             h("span", { class: "b-num" }, rp.left !== null ? [pct(rp.left), " ", h("span", { class: "b-dim" }, "left")] : pct(rp.share)),
             rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
             createIcon(doc, "pencil", "b-pen"),
-          ]);
-        },
-      );
+          ]),
+      });
     },
   });
 
@@ -715,12 +711,14 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
       dim: true,
       title: "Outside your environments",
       renderCell: (pool) =>
-        h(
-          "div",
-          { class: "b-cell b-still" },
-          h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
-          pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
-          pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
+        patchWhenChanged(
+          reuseNode(`cell-outside:${pool.id}`, () => h("div", { class: "b-cell b-still" })),
+          JSON.stringify([pool.outside, pool["before-measuring"], pool["not-divided"]]),
+          () => [
+            h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
+            pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
+            pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
+          ],
         ),
     });
   }

@@ -1,7 +1,26 @@
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
-import { pct, poolNameById, targetKey } from "./format.mjs";
-import { createProviderMark, patchChildren, syncInputValue } from "./dom.mjs";
+import { pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
+import { createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue } from "./dom.mjs";
+
+/** Single validator for an active pointer drag or keyboard share move across renewals and session changes. */
+export function checkActiveDrag(drag, { sessionId, overview }) {
+  if (!drag) return { holds: false, reason: "none" };
+  if (drag.sessionId !== sessionId) return { holds: false, reason: "session" };
+  const division = overview?.division;
+  if (!division) return { holds: false, reason: "missing" };
+  if (drag.poolId !== null && !(division.pools ?? []).some((p) => p.id === drag.poolId)) {
+    return { holds: false, reason: "pool-gone" };
+  }
+  const current = startingShareOf(division, drag.target, drag.poolId);
+  if (!current.exists || current.share === null) {
+    return { holds: false, reason: "target-gone" };
+  }
+  if (current.share !== drag.startShare) {
+    return { holds: false, reason: "share-changed", peerShare: current.share };
+  }
+  return { holds: true, reason: "ok" };
+}
 
 export function readShareInfo(division, target, poolId) {
   if (target.kind === "reserve") {
@@ -37,27 +56,17 @@ export function readShareInfo(division, target, poolId) {
 }
 
 /** A share number that turns into a numeric input when `typing` is true. */
-export function renderShareControl({ h, root, reuseNode, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
+export function renderShareControl({ doc, h, root, reuseNode, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
   if (!typing) {
-    return reuseNode(
-      focusId,
-      () => {
-        const btn = h("button", { type: "button", class: "d-num", "data-focus": focusId });
-        btn.addEventListener("click", (event) => {
-          event.stopPropagation();
-          btn._onType?.();
-        });
-        return btn;
-      },
-      (btn) => {
-        btn.disabled = Boolean(disabled);
-        const aria = `${label ?? `${name}’s share`}: ${pct(value)}. Change`;
-        if (btn.getAttribute("aria-label") !== aria) btn.setAttribute("aria-label", aria);
-        const valText = pct(value);
-        if (btn.textContent !== valText) btn.textContent = valText;
-        btn._onType = onType;
-      },
-    );
+    const ownerDoc = doc ?? root?.ownerDocument ?? root?.host?.ownerDocument;
+    return reuseButton(ownerDoc, h, reuseNode, focusId, {
+      className: "d-num",
+      disabled,
+      ariaLabel: `${label ?? `${name}’s share`}: ${pct(value)}. Change`,
+      text: pct(value),
+      stopPropagation: true,
+      onclick: onType,
+    });
   }
   const inputKey = `${focusId}-input`;
   const input = reuseNode(
@@ -102,33 +111,45 @@ export function renderShareControl({ h, root, reuseNode, focusId, name, value, t
 }
 
 /** Thin visual division strip shown inside AddBudget on narrow screens. */
-export function renderStrip({ h, division, freshBudgetId }) {
-  const topLevel = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
-  const segments = [];
-  for (const b of topLevel) {
-    const inner = division.budgets.filter((e) => e.product === b.id);
-    if (inner.length > 0) {
-      for (const e of inner) {
-        segments.push(h("i", { class: `d-epic${e.id === freshBudgetId ? " d-new" : ""}`, style: `flex-grow:${Math.max(e.share, 0.01)}` }));
+export function renderStrip({ h, reuseNode = null, stripKey = "d-strip", division, freshBudgetId }) {
+  const buildSegments = () => {
+    const topLevel = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+    const segments = [];
+    for (const b of topLevel) {
+      const inner = division.budgets.filter((e) => e.product === b.id);
+      if (inner.length > 0) {
+        for (const e of inner) {
+          segments.push(h("i", { class: `d-epic${e.id === freshBudgetId ? " d-new" : ""}`, style: `flex-grow:${Math.max(e.share, 0.01)}` }));
+        }
+        segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b["share-beside-epics"], 0.01)}` }));
+      } else {
+        segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b.share, 0.01)}` }));
       }
-      segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b["share-beside-epics"], 0.01)}` }));
-    } else {
-      segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b.share, 0.01)}` }));
     }
-  }
-  const unassigned = division.budgets.find((b) => b.id === "unassigned");
-  segments.push(h("i", { class: "d-un", style: `flex-grow:${Math.max(unassigned?.share ?? 0, 0.01)}` }));
-  segments.push(h("i", { class: "d-res", style: `flex-grow:${Math.max(division.reserve.share, 0.01)}` }));
-  return h("div", { class: "d-strip", "aria-hidden": "true" }, segments);
+    const unassigned = division.budgets.find((b) => b.id === "unassigned");
+    segments.push(h("i", { class: "d-un", style: `flex-grow:${Math.max(unassigned?.share ?? 0, 0.01)}` }));
+    segments.push(h("i", { class: "d-res", style: `flex-grow:${Math.max(division.reserve.share, 0.01)}` }));
+    return segments;
+  };
+  if (!reuseNode) return h("div", { class: "d-strip", "aria-hidden": "true" }, buildSegments());
+  const sig = JSON.stringify([
+    freshBudgetId,
+    division.reserve.share,
+    division.budgets.map((b) => [b.id, b.product, b.share, b["share-beside-epics"]]),
+  ]);
+  return patchWhenChanged(reuseNode(stripKey, () => h("div", { class: "d-strip", "aria-hidden": "true" })), sig, buildSegments);
 }
 
 /** Interactive week division bar with draggable/keyboard edges and inline typing. */
 export function renderBar({
+  doc,
   h,
   root,
   shell,
   reuseNode,
   signal,
+  sessionId,
+  baseDivision,
   division,
   poolId,
   vertical,
@@ -139,9 +160,11 @@ export function renderBar({
   freshBudgetId,
   dragState,
   registerActiveDrag,
+  onDragStart,
   onDragLive,
   onDragCancel,
   onDragCommit,
+  onKeyMove,
   onType,
   onText,
   onSave,
@@ -206,14 +229,15 @@ export function renderBar({
       event.preventDefault();
       event.stopPropagation();
       const handle = event.currentTarget;
-      const doc = handle.ownerDocument;
-      const win = doc?.defaultView ?? globalThis;
+      const ownerDoc = handle.ownerDocument;
+      const win = ownerDoc?.defaultView ?? globalThis;
       const pointerId = event.pointerId;
       handle.focus();
       const rect = barEl.getBoundingClientRect();
       const size = Math.max(1, vertical ? rect.height : rect.width);
       const from = vertical ? event.clientY : event.clientX;
       const start = now;
+      const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
       let latest = start;
       let finished = false;
       let captured = false;
@@ -235,7 +259,7 @@ export function renderBar({
         win.removeEventListener("pointercancel", onPointerCancel);
         win.removeEventListener("blur", onBlur);
         win.removeEventListener("keydown", onKeyDown, true);
-        doc?.removeEventListener("visibilitychange", onVisibility);
+        ownerDoc?.removeEventListener("visibilitychange", onVisibility);
         shell?.removeEventListener("lostpointercapture", onLostCapture);
         signal?.removeEventListener("abort", onAbort);
         if (captured && typeof shell?.releasePointerCapture === "function") {
@@ -245,13 +269,22 @@ export function renderBar({
             // Ignore if already released.
           }
         }
-        registerActiveDrag?.(null);
+        registerActiveDrag?.(null, dragRecord);
         return true;
       };
 
       const cancel = (focusKey = null) => {
         if (!cleanup()) return;
         onDragCancel(focusKey);
+      };
+
+      const dragRecord = {
+        sessionId,
+        key,
+        target,
+        poolId,
+        startShare: baseStart,
+        cancel: () => cancel(null),
       };
 
       const matchesPointer = (ev) => pointerId === undefined || ev.pointerId === undefined || ev.pointerId === pointerId;
@@ -285,7 +318,7 @@ export function renderBar({
 
       const onBlur = () => cancel(null);
       const onVisibility = () => {
-        if (doc?.visibilityState === "hidden") cancel(null);
+        if (ownerDoc?.visibilityState === "hidden") cancel(null);
       };
       const onKeyDown = (keyEvent) => {
         if (keyEvent.key === "Escape") {
@@ -296,13 +329,14 @@ export function renderBar({
       };
       const onAbort = () => cancel(null);
 
-      registerActiveDrag?.(() => cancel(null));
+      onDragStart?.();
+      registerActiveDrag?.(dragRecord);
       win.addEventListener("pointermove", onMove);
       win.addEventListener("pointerup", onUp);
       win.addEventListener("pointercancel", onPointerCancel);
       win.addEventListener("blur", onBlur);
       win.addEventListener("keydown", onKeyDown, true);
-      doc?.addEventListener("visibilitychange", onVisibility);
+      ownerDoc?.addEventListener("visibilitychange", onVisibility);
       shell?.addEventListener("lostpointercapture", onLostCapture);
       signal?.addEventListener("abort", onAbort, { once: true });
     };
@@ -335,7 +369,10 @@ export function renderBar({
           else if (event.key === "End") next = max;
           if (next !== null) {
             event.preventDefault();
-            if (next !== now) onDragCommit(target, next, poolId);
+            if (next !== now) {
+              const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
+              (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart);
+            }
           }
         };
       },
@@ -351,6 +388,7 @@ export function renderBar({
     const controlNode =
       editable && target
         ? renderShareControl({
+            doc,
             h,
             root,
             reuseNode,
@@ -513,44 +551,34 @@ export function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId
     return division.budgets.some((b) => b.pools.some((bp) => bp.pool === poolId && bp.differs));
   };
 
-  const allTab = reuseNode(
-    "pool-tab-all",
-    () => {
-      const btn = h("button", { type: "button", "data-focus": "pool-tab-all" }, "Every provider");
-      btn.addEventListener("click", () => btn._onSelect?.());
-      return btn;
-    },
-    (btn) => {
-      btn.setAttribute("aria-pressed", String(selectedPoolId === null));
-      btn._onSelect = () => onSelect(null);
-    },
-  );
+  const allTab = reuseButton(doc, h, reuseNode, "pool-tab-all", {
+    className: "",
+    ariaPressed: String(selectedPoolId === null),
+    text: "Every provider",
+    onclick: () => onSelect(null),
+  });
 
   const poolTabs = pools.map((pool) => {
     const differs = hasDiffers(pool.id);
     const multi = (countsByProvider.get(pool.provider) ?? 0) > 1;
     const label = `${pool.name} only${differs ? ", differs" : ""}`;
-    return reuseNode(
-      `pool-tab-${pool.id}`,
-      () => {
+    return reuseButton(doc, h, reuseNode, `pool-tab-${pool.id}`, {
+      className: "",
+      ariaPressed: String(selectedPoolId === pool.id),
+      title: label,
+      ariaLabel: label,
+      createChildren: (btn) => {
         const mark = createProviderMark(doc, pool.provider, 15);
-        const nameSpan = h("span");
-        const dotEl = h("i", { class: "d-dot", "aria-hidden": "true" });
-        const btn = h("button", { type: "button", "data-focus": `pool-tab-${pool.id}` }, mark);
-        btn._els = { mark, nameSpan, dotEl };
-        btn.addEventListener("click", () => btn._onSelect?.());
-        return btn;
+        btn._els = { mark, nameSpan: h("span"), dotEl: h("i", { class: "d-dot", "aria-hidden": "true" }) };
+        return mark;
       },
-      (btn) => {
-        btn.setAttribute("aria-pressed", String(selectedPoolId === pool.id));
-        if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
-        if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
-        btn._onSelect = () => onSelect(pool.id);
+      onclick: () => onSelect(pool.id),
+      update: (btn) => {
         const { mark, nameSpan, dotEl } = btn._els;
         if (multi && nameSpan.textContent !== pool.name) nameSpan.textContent = pool.name;
         patchChildren(btn, [mark, multi ? nameSpan : null, differs ? dotEl : null]);
       },
-    );
+    });
   });
 
   const wrap = reuseNode("bar-provider-tabs", () => h("div", { class: "d-where", role: "group", "aria-label": "Divide" }));

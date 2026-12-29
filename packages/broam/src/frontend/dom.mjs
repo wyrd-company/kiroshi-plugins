@@ -111,20 +111,11 @@ export function createProviderMark(document, provider, size = 16) {
   return svg;
 }
 
-export function createButton(doc, h, { kind = "", iconName = null, text, disabled = false, focusId = null, ariaLabel = null, type = "button", onclick }) {
-  return h(
-    "button",
-    {
-      type,
-      class: `b-btn ${kind}`.trim(),
-      disabled,
-      "data-focus": focusId,
-      "aria-label": ariaLabel,
-      onclick,
-    },
-    iconName ? createIcon(doc, iconName) : null,
-    text,
-  );
+export function patchWhenChanged(el, sig, buildChildren) {
+  if (el._sig === sig) return el;
+  el._sig = sig;
+  patchChildren(el, buildChildren());
+  return el;
 }
 
 export function canonicalIdentityValue(value) {
@@ -167,19 +158,41 @@ export function patchChildren(parent, nextNodes) {
   for (const node of next) {
     if (node === cursor) {
       cursor = cursor.nextSibling;
+    } else if (node.parentNode === parent && typeof parent.moveBefore === "function") {
+      parent.moveBefore(node, cursor);
     } else {
       parent.insertBefore(node, cursor);
     }
   }
 }
 
-export function createNodeCache(shell) {
+function isStrictKeyTestEnv(shell) {
+  if (typeof process !== "undefined" && Boolean(process?.env?.NODE_TEST_CONTEXT || process?.argv?.includes("--test") || process?.execArgv?.includes("--test"))) return true;
+  const win = shell?.ownerDocument?.defaultView;
+  return Boolean(win?.__broamTest || win?.__BROAM_STRICT_KEYS__ || win?.navigator?.webdriver);
+}
+
+export function createNodeCache(shell, { strictKeys } = {}) {
   const map = new Map();
+  const seenInDraw = new Set();
   return {
     get(key) {
       return map.get(key);
     },
+    beginDraw() {
+      seenInDraw.clear();
+    },
     reuseNode(key, createFn, updateFn) {
+      if (seenInDraw.has(key)) {
+        const strict = strictKeys !== undefined ? strictKeys : isStrictKeyTestEnv(shell);
+        if (strict) {
+          throw new Error(`Duplicate reuseNode key in one draw: ${key}`);
+        }
+        const fallback = createFn();
+        updateFn?.(fallback);
+        return fallback;
+      }
+      seenInDraw.add(key);
       let node = map.get(key);
       if (!node) {
         node = createFn();
@@ -189,11 +202,13 @@ export function createNodeCache(shell) {
       return node;
     },
     prune() {
+      seenInDraw.clear();
       for (const [key, node] of map) {
         if (!shell.contains(node)) map.delete(key);
       }
     },
     clear() {
+      seenInDraw.clear();
       map.clear();
     },
   };
@@ -212,6 +227,17 @@ export function syncInputValue(root, input, value) {
   input._syncedValue = next;
 }
 
+/** Replaces <select> options only when choices change, then always aligns sel.value with form state. */
+export function syncSelectOptions(h, sel, options, value) {
+  const sig = JSON.stringify(options);
+  if (sel._choiceSig !== sig) {
+    sel._choiceSig = sig;
+    sel.replaceChildren(...options.map(([optValue, label]) => h("option", { value: optValue }, label)));
+  }
+  const next = String(value ?? "");
+  if (sel.value !== next) sel.value = next;
+}
+
 /** Updates a reused button's icon and text node in place without detaching inner children during a click. */
 export function syncButtonContent(doc, btn, { iconName = null, iconCls = "", text = "" } = {}) {
   const iconSig = iconName ? `${iconName}:${iconCls}` : "";
@@ -221,6 +247,11 @@ export function syncButtonContent(doc, btn, { iconName = null, iconCls = "", tex
     btn._iconEl = iconName ? createIcon(doc, iconName, iconCls) : null;
     if (btn._iconEl) btn.insertBefore(btn._iconEl, btn.firstChild);
   }
+  if (text === "") {
+    if (btn._textNode && btn._textNode.parentNode === btn) btn.removeChild(btn._textNode);
+    btn._textNode = null;
+    return;
+  }
   if (!btn._textNode || btn._textNode.parentNode !== btn) {
     btn._textNode = doc.createTextNode(text);
     btn.append(btn._textNode);
@@ -229,15 +260,85 @@ export function syncButtonContent(doc, btn, { iconName = null, iconCls = "", tex
   }
 }
 
-export function renderSection(h, { id, title, action = null, children, reuseNode = null }) {
-  if (!reuseNode) {
-    return h(
-      "section",
-      { class: "b-section", id, "aria-labelledby": `${id}-t` },
-      h("header", null, h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title), action),
-      children,
-    );
+function setOptionalAttr(el, name, val) {
+  if (val === null || val === undefined || val === false) {
+    if (el.hasAttribute(name)) el.removeAttribute(name);
+  } else {
+    const str = val === true ? "true" : String(val);
+    if (el.getAttribute(name) !== str) el.setAttribute(name, str);
   }
+}
+
+/** Shared helper for kept buttons: brings text, icon, screen-reader attributes, disabled state, payload and click handler up to date in place. */
+export function reuseButton(
+  doc,
+  h,
+  reuseNode,
+  key,
+  {
+    type = "button",
+    className = "b-btn",
+    focusId = key,
+    attrs = null,
+    role = null,
+    disabled = false,
+    ariaLabel = null,
+    ariaDisabled = null,
+    ariaBusy = null,
+    ariaExpanded = null,
+    ariaChecked = null,
+    ariaControls = null,
+    ariaPressed = null,
+    title = null,
+    iconName = null,
+    iconCls = "",
+    text = null,
+    payload = undefined,
+    stopPropagation = false,
+    createChildren = null,
+    update = null,
+    onclick = null,
+  },
+) {
+  return reuseNode(
+    key,
+    () => {
+      const el = h("button", { type, class: className, role, "data-focus": focusId, ...(attrs ?? {}) });
+      if (createChildren) {
+        const built = createChildren(el);
+        for (const child of [built].flat(Infinity).filter(Boolean)) el.append(child);
+      }
+      if (type !== "submit" || onclick) {
+        el.addEventListener("click", (event) => {
+          if (el._stopProp) event.stopPropagation();
+          el._onPress?.(event);
+        });
+      }
+      return el;
+    },
+    (el) => {
+      if (el.className !== className) el.className = className;
+      el.disabled = Boolean(disabled);
+      setOptionalAttr(el, "aria-label", ariaLabel);
+      setOptionalAttr(el, "aria-disabled", ariaDisabled);
+      setOptionalAttr(el, "aria-busy", ariaBusy);
+      setOptionalAttr(el, "aria-expanded", ariaExpanded);
+      setOptionalAttr(el, "aria-checked", ariaChecked);
+      setOptionalAttr(el, "aria-controls", ariaControls);
+      setOptionalAttr(el, "aria-pressed", ariaPressed);
+      setOptionalAttr(el, "title", title);
+      if (payload !== undefined) el._payload = payload;
+      el._stopProp = stopPropagation;
+      el._onPress = onclick;
+      if (text !== null || iconName !== null) {
+        syncButtonContent(doc, el, { iconName, iconCls, text: text ?? "" });
+      }
+      update?.(el);
+    },
+  );
+}
+
+export function renderSection(h, { id, title, action = null, children, reuseNode }) {
   const heading = reuseNode(
     `section-head:${id}`,
     () => h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title),
@@ -252,23 +353,24 @@ export function renderSection(h, { id, title, action = null, children, reuseNode
   return section;
 }
 
-export function renderCopyCommand(doc, h, { text, copyId, copied, onCopy }) {
-  return h(
-    "span",
-    { class: "b-code" },
-    h("code", null, text),
-    h(
-      "button",
-      {
-        type: "button",
-        class: "b-btn b-ghost b-square",
-        "data-focus": `copy-${copyId}`,
-        "aria-label": copied ? "Copied" : "Copy the command",
-        onclick: () => onCopy(text, copyId),
-      },
-      createIcon(doc, copied ? "check" : "copy"),
-    ),
+export function renderCopyCommand(doc, h, { text, copyId, copied, onCopy, reuseNode }) {
+  const codeEl = reuseNode(
+    `copy-code:${copyId}`,
+    () => h("code", null, text),
+    (el) => {
+      if (el.textContent !== text) el.textContent = text;
+    },
   );
+  const copyBtn = reuseButton(doc, h, reuseNode, `copy-${copyId}`, {
+    className: "b-btn b-ghost b-square",
+    ariaLabel: copied ? "Copied" : "Copy the command",
+    iconName: copied ? "check" : "copy",
+    text: "",
+    onclick: () => onCopy(text, copyId),
+  });
+  const wrap = reuseNode(`copy-wrap:${copyId}`, () => h("span", { class: "b-code" }));
+  patchChildren(wrap, [codeEl, copyBtn]);
+  return wrap;
 }
 
 export function safeActiveElement(root) {

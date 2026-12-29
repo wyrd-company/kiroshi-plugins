@@ -6,7 +6,6 @@ import { broamStore, callBroam } from "./api.mjs";
 import {
   captureFocus,
   controlIdentityKey,
-  createButton,
   createElements,
   createIcon,
   createNodeCache,
@@ -17,7 +16,9 @@ import {
   patchChildren,
   restoreFocus,
   retryPressIdentityKey,
+  reuseButton,
   syncInputValue,
+  syncSelectOptions,
 } from "./dom.mjs";
 import {
   andList,
@@ -445,6 +446,20 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       };
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
+        const form = state.labelForm;
+        const budgetIds = new Set(state.choices.budgets.map((b) => b.id));
+        if (budgetIds.size > 0 && form.owner && form.owner !== form.baseOwnerState.selectValue && !budgetIds.has(form.owner)) {
+          form.owner = form.baseOwnerState.selectValue;
+          form.conflictOwner = true;
+        }
+        const workTypeSlugs = new Set(state.choices.workTypes);
+        if (workTypeSlugs.size > 0 && form.workType && form.workType !== form.baseTypeState.selectValue && !workTypeSlugs.has(form.workType)) {
+          form.workType = form.baseTypeState.selectValue;
+          form.conflictType = true;
+        }
+        if (form.conflictOwner || form.conflictType) {
+          form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
+        }
       }
       render();
     } else if (state.labelForm) {
@@ -493,6 +508,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       state.transport = null;
       if (state.labelForm) {
         reconcileLabelForm(answer.result);
+        void loadChoices();
       }
       if (answer.result.state === "free") {
         state.otherForm = null;
@@ -789,32 +805,18 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           ),
         );
       } else if (press.stage === "open") {
-        const retryKey = retryPressFocusKey(press);
-        const dismissKey = dismissPressFocusKey(press);
-        const retryBtn = reuseNode(
-          retryKey,
-          () => {
-            const btn = createButton(doc, h, { kind: "b-primary", text: "Try again", focusId: retryKey });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
-          },
-          (btn) => {
-            btn.disabled = anyBusyPress();
-            btn._onPress = () => void retryDetailsPress(press);
-          },
-        );
-        const dismissBtn = reuseNode(
-          dismissKey,
-          () => {
-            const btn = createButton(doc, h, { kind: "b-ghost", text: "Dismiss", focusId: dismissKey });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
-          },
-          (btn) => {
-            btn.disabled = anyBusyPress();
-            btn._onPress = () => dismissDetailsPress(press);
-          },
-        );
+        const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(press), {
+          className: "b-btn b-primary",
+          disabled: anyBusyPress(),
+          text: "Try again",
+          onclick: () => void retryDetailsPress(press),
+        });
+        const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(press), {
+          className: "b-btn b-ghost",
+          disabled: anyBusyPress(),
+          text: "Dismiss",
+          onclick: () => dismissDetailsPress(press),
+        });
         const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
         const box = reuseNode(
           boxKey,
@@ -934,12 +936,12 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         },
         (sel) => {
           sel.disabled = inputsDisabled;
-          const sig = JSON.stringify(budgetChoices.map((b) => [b.id, b.name]));
-          if (sel._choiceSig !== sig) {
-            sel._choiceSig = sig;
-            sel.replaceChildren(...budgetChoices.map((b) => h("option", { value: b.id }, b.name)));
-          }
-          if (sel.value !== form.owner) sel.value = form.owner;
+          syncSelectOptions(
+            h,
+            sel,
+            budgetChoices.map((b) => [b.id, b.name]),
+            form.owner,
+          );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
@@ -967,15 +969,12 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         },
         (sel) => {
           sel.disabled = inputsDisabled;
-          const sig = JSON.stringify(typeSlugs);
-          if (sel._choiceSig !== sig) {
-            sel._choiceSig = sig;
-            sel.replaceChildren(
-              h("option", { value: "" }, "None"),
-              ...typeSlugs.map((slug) => h("option", { value: slug }, workTypeLabel(slug))),
-            );
-          }
-          if (sel.value !== form.workType) sel.value = form.workType;
+          syncSelectOptions(
+            h,
+            sel,
+            [["", "None"], ...typeSlugs.map((slug) => [slug, workTypeLabel(slug)])],
+            form.workType,
+          );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
@@ -1024,38 +1023,27 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
       const savePayload = buildLabelPayload(drawn, form);
-      const saveKey = labelSaveFocusKey(drawn, form);
-      const saveBtn = reuseNode(
-        saveKey,
-        () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "label-save" }, "Save"),
-        (btn) => {
-          btn.disabled = !canSendChange();
-          if (labelBusy) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          const wantBusy = Boolean(labelBusy);
-          if (btn._busyRendered !== wantBusy) {
-            btn._busyRendered = wantBusy;
-            patchChildren(btn, [wantBusy ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Save")]);
-          }
-        },
-      );
+      const saveBtn = reuseButton(doc, h, reuseNode, labelSaveFocusKey(drawn, form), {
+        type: "submit",
+        className: "b-btn b-primary",
+        attrs: { "data-action": "label-save" },
+        disabled: !canSendChange(),
+        ariaBusy: Boolean(labelBusy),
+        iconName: labelBusy ? "loader-circle" : null,
+        iconCls: labelBusy ? "spin" : "",
+        text: "Save",
+      });
 
-      const cancelBtn = reuseNode(
-        "details-label-cancel",
-        () => {
-          const btn = createButton(doc, h, { kind: "b-ghost", text: "Cancel", focusId: "details-label-cancel" });
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const cancelBtn = reuseButton(doc, h, reuseNode, "details-label-cancel", {
+        className: "b-btn b-ghost",
+        disabled: labelBusy,
+        text: "Cancel",
+        onclick: () => {
+          state.labelForm = null;
+          setPendingFocus("details-label-btn", { allowFocusEntry: true });
+          render();
         },
-        (btn) => {
-          btn.disabled = labelBusy;
-          btn._onPress = () => {
-            state.labelForm = null;
-            setPendingFocus("details-label-btn", { allowFocusEntry: true });
-            render();
-          };
-        },
-      );
+      });
 
       const actsRow = reuseNode("w-label-acts", () => h("div", { class: "b-acts" }));
       patchChildren(actsRow, [saveBtn, cancelBtn]);
@@ -1106,24 +1094,16 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     const typeText = drawn.label?.["work-type"]?.value ? workTypeLabel(drawn.label["work-type"].value) : null;
     const labelSummary = typeText ? `${drawn.budget.name} · ${typeText}` : drawn.budget.name;
     const actionWord = drawn.budget.id === "unassigned" && !drawn.label?.owner?.value ? "Set budget" : "Change";
-    const labelBtn = reuseNode(
-      "details-label-btn",
-      () => {
-        const icon = createIcon(doc, "tag");
-        const summaryEl = h("span");
-        const actionEl = h("em");
-        const btn = h("button", { type: "button", class: "w-label", "data-focus": "details-label-btn" }, icon, summaryEl, actionEl);
-        btn._els = { summaryEl, actionEl };
-        btn.addEventListener("click", () => btn._onPress?.());
-        return btn;
+    const labelBtn = reuseButton(doc, h, reuseNode, "details-label-btn", {
+      className: "w-label",
+      disabled: !canSendChange(),
+      createChildren: () => [createIcon(doc, "tag"), h("span"), h("em")],
+      onclick: () => openLabelForm(drawn),
+      update: (btn) => {
+        if (btn.children[1].textContent !== labelSummary) btn.children[1].textContent = labelSummary;
+        if (btn.children[2].textContent !== actionWord) btn.children[2].textContent = actionWord;
       },
-      (btn) => {
-        btn.disabled = !canSendChange();
-        btn._onPress = () => openLabelForm(drawn);
-        if (btn._els.summaryEl.textContent !== labelSummary) btn._els.summaryEl.textContent = labelSummary;
-        if (btn._els.actionEl.textContent !== actionWord) btn._els.actionEl.textContent = actionWord;
-      },
-    );
+    });
     return [renderPressFeedback("label", presses), labelBtn];
   }
 
@@ -1190,20 +1170,15 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       submitPayload ?? buildOverridePayload(drawn, "invalid"),
       ctx.pools,
     );
-    const submitBtn = reuseNode(
-      submitKey,
-      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": submitKey }, "Override"),
-      (btn) => {
-        btn.disabled = !parsed.ok || !canSendChange();
-        if (isBusyOther) btn.setAttribute("aria-busy", "true");
-        else btn.removeAttribute("aria-busy");
-        const wantBusy = Boolean(isBusyOther);
-        if (btn._busyRendered !== wantBusy) {
-          btn._busyRendered = wantBusy;
-          patchChildren(btn, [wantBusy ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Override")]);
-        }
-      },
-    );
+    const submitBtn = reuseButton(doc, h, reuseNode, submitKey, {
+      type: "submit",
+      className: "b-btn b-primary",
+      disabled: !parsed.ok || !canSendChange(),
+      ariaBusy: Boolean(isBusyOther),
+      iconName: isBusyOther ? "loader-circle" : null,
+      iconCls: isBusyOther ? "spin" : "",
+      text: "Override",
+    });
 
     const hintEl = hintText
       ? reuseNode(
@@ -1271,50 +1246,40 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       const payload = buildOverridePayload(drawn, amount);
       const focusId = controlIdentityKey("details-override", payload, ctx.pools);
       const buttonKey = amount === "no-limit" ? "no-limit" : String(round1(amount));
-      return reuseNode(
-        focusId,
-        () => {
-          const leftBold = h("b");
-          const leftSub = h("small");
-          const leftSpan = h("span", null, leftBold);
-          const rightSmall = h("small");
-          const btn = h("button", { type: "button", "data-focus": focusId, "data-amount": buttonKey }, leftSpan, rightSmall);
-          btn._els = { leftBold, leftSub, leftSpan, rightSmall };
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const isBusyBtn = busyKey === buttonKey;
+      return reuseButton(doc, h, reuseNode, focusId, {
+        className: `w-amount${highlight ? " w-first" : ""}`,
+        attrs: { "data-amount": buttonKey },
+        ariaBusy: isBusyBtn,
+        ariaDisabled: busy,
+        createChildren: () => [h("span", null, h("b")), h("small")],
+        onclick: () => {
+          if (canSendChange()) pressOverride(payload, buttonKey);
         },
-        (btn) => {
-          btn.className = `w-amount${highlight ? " w-first" : ""}`;
-          if (busyKey === buttonKey) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          if (busy) btn.setAttribute("aria-disabled", "true");
-          else btn.removeAttribute("aria-disabled");
-          btn._onPress = () => {
-            if (!canSendChange()) return;
-            pressOverride(payload, buttonKey);
-          };
-          const { leftBold, leftSub, leftSpan, rightSmall } = btn._els;
+        update: (btn) => {
+          const leftSpan = btn.children[0];
+          const leftBold = leftSpan.children[0];
+          const rightSmall = btn.children[1];
           if (leftBold.textContent !== leftText) leftBold.textContent = leftText;
+          let leftSub = btn._leftSub;
           if (subText) {
+            if (!leftSub) btn._leftSub = leftSub = h("small");
             if (leftSub.textContent !== subText) leftSub.textContent = subText;
             if (leftSub.parentNode !== leftSpan) leftSpan.append(leftSub);
-          } else if (leftSub.parentNode === leftSpan) {
+          } else if (leftSub?.parentNode === leftSpan) {
             leftSpan.removeChild(leftSub);
           }
-          const isBusyBtn = busyKey === buttonKey;
           if (isBusyBtn) {
-            if (btn._busySpin !== true) {
+            if (!btn._busySpin) {
               btn._busySpin = true;
               rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
             }
-          } else {
-            if (btn._busySpin || rightSmall.textContent !== rightText) {
-              btn._busySpin = false;
-              rightSmall.textContent = rightText;
-            }
+          } else if (btn._busySpin || rightSmall.textContent !== rightText) {
+            btn._busySpin = false;
+            rightSmall.textContent = rightText;
           }
         },
-      );
+      });
     };
 
     const { pinned: pinnedAmounts, appended: appendedAmounts } = resolveDisplayedAmounts(drawn, offer.amounts, ctx.key);
@@ -1339,24 +1304,17 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
 
     const anotherControl = state.otherForm
       ? renderAnotherForm(drawn, offer, ctx, busy, overridePress)
-      : reuseNode(
-          ctx.btnKey,
-          () => {
-            const btn = h("button", { type: "button", class: "w-amount", "data-focus": ctx.btnKey }, h("span", null, h("b", null, "Another amount")));
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
+      : reuseButton(doc, h, reuseNode, ctx.btnKey, {
+          className: "w-amount",
+          ariaDisabled: busy,
+          createChildren: () => h("span", null, h("b", null, "Another amount")),
+          onclick: () => {
+            if (!canSendChange()) return;
+            state.otherForm = { contextKey: ctx.key, text: "8", tried: false };
+            setPendingFocus(ctx.inputKey, { allowFocusEntry: true, select: true });
+            render();
           },
-          (btn) => {
-            if (busy) btn.setAttribute("aria-disabled", "true");
-            else btn.removeAttribute("aria-disabled");
-            btn._onPress = () => {
-              if (!canSendChange()) return;
-              state.otherForm = { contextKey: ctx.key, text: "8", tried: false };
-              setPendingFocus(ctx.inputKey, { allowFocusEntry: true, select: true });
-              render();
-            };
-          },
-        );
+        });
 
     const group = reuseNode("w-over", () => {
       const el = h("div", { class: "w-over", role: "group", "aria-label": "Override" });
@@ -1405,36 +1363,28 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     const payload = buildMovePayload(drawn, ap);
     const focusId = controlIdentityKey("details-move", payload, ap.pool?.id ? [ap.pool.id] : []);
 
-    const moveBtn = reuseNode(
-      focusId,
-      () => {
-        const mark = createProviderMark(doc, ap.pool.provider, 14);
-        const providerBold = h("b");
-        const modelSpan = h("span", { class: "w-go-model" });
-        const goText = h("span", { class: "w-go-text" }, providerBold, modelSpan);
-        const goWrap = h("span", { class: "w-go" }, mark, goText);
-        const rightSmall = h("small");
-        const btn = h("button", { type: "button", class: "w-amount", "data-focus": focusId }, goWrap, rightSmall);
-        btn._els = { providerBold, modelSpan, rightSmall };
-        btn.addEventListener("click", () => btn._onPress?.());
-        return btn;
+    const moveBtn = reuseButton(doc, h, reuseNode, focusId, {
+      className: "w-amount",
+      ariaBusy: isBusyMove,
+      ariaDisabled: busy,
+      createChildren: () => [
+        h("span", { class: "w-go" }, createProviderMark(doc, ap.pool.provider, 14), h("span", { class: "w-go-text" }, h("b"), h("span", { class: "w-go-model" }))),
+        h("small"),
+      ],
+      onclick: () => {
+        if (canSendChange()) pressMove(payload, ap["provider-name"]);
       },
-      (btn) => {
-        if (isBusyMove) btn.setAttribute("aria-busy", "true");
-        else btn.removeAttribute("aria-busy");
-        if (busy) btn.setAttribute("aria-disabled", "true");
-        else btn.removeAttribute("aria-disabled");
-        btn._onPress = () => {
-          if (!canSendChange()) return;
-          pressMove(payload, ap["provider-name"]);
-        };
-        const { providerBold, modelSpan, rightSmall } = btn._els;
+      update: (btn) => {
+        const goText = btn.children[0].children[1];
+        const providerBold = goText.children[0];
+        const modelSpan = goText.children[1];
+        const rightSmall = btn.children[1];
         const providerLabel = `Continue with ${ap["provider-name"]}`;
         if (providerBold.textContent !== providerLabel) providerBold.textContent = providerLabel;
         if (modelSpan.textContent !== ap["model-name"]) modelSpan.textContent = ap["model-name"];
         const leftText = `${pct(ap.left)} left`;
         if (isBusyMove) {
-          if (btn._busySpin !== true) {
+          if (!btn._busySpin) {
             btn._busySpin = true;
             rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
           }
@@ -1443,7 +1393,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           rightSmall.textContent = leftText;
         }
       },
-    );
+    });
 
     const wrap = reuseNode("w-move-wrap", () => h("div", { class: "w-over" }));
     patchChildren(wrap, [...renderPressFeedback("move", presses), moveBtn]);
@@ -1474,29 +1424,17 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       const isBusyAsk = Boolean(askPress && (askPress.stage === "saving" || askPress.stage === "checking"));
       const payload = buildAskPayload(drawn);
       const focusId = controlIdentityKey("details-ask", payload, threadPoolIds(drawn));
-      const askBtn = reuseNode(
-        focusId,
-        () => {
-          const btn = h("button", { type: "button", "data-focus": focusId });
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const askBtn = reuseButton(doc, h, reuseNode, focusId, {
+        className: ask["worth-it"] ? "b-btn" : "b-link",
+        ariaBusy: isBusyAsk,
+        ariaDisabled: busy,
+        iconName: isBusyAsk ? "loader-circle" : null,
+        iconCls: isBusyAsk ? "spin" : "",
+        text: "Ask what it needs",
+        onclick: () => {
+          if (canSendChange()) pressAsk(payload);
         },
-        (btn) => {
-          btn.className = ask["worth-it"] ? "b-btn" : "b-link";
-          if (isBusyAsk) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          if (busy) btn.setAttribute("aria-disabled", "true");
-          else btn.removeAttribute("aria-disabled");
-          btn._onPress = () => {
-            if (!canSendChange()) return;
-            pressAsk(payload);
-          };
-          if (btn._busyRendered !== isBusyAsk) {
-            btn._busyRendered = isBusyAsk;
-            patchChildren(btn, [isBusyAsk ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Ask what it needs")]);
-          }
-        },
-      );
+      });
       const askWrap = reuseNode("w-ask-wrap", () => h("div", { class: "w-ask" }));
       patchChildren(askWrap, [...renderPressFeedback("ask", presses), askBtn, h("small", { class: "b-dim b-num" }, `~${pct(ask.cost)}`)]);
       nodes.push(askWrap);
@@ -1509,6 +1447,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   }
 
   function render() {
+    nodeCache.beginDraw();
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
     const allowFocusEntry = pendingAllowFocusEntry;
@@ -1546,6 +1485,13 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     // Before Broam has verified who asks, never render figures or buttons from an earlier session.
     if (!state.callerVerified) {
       state.drawnThread = null;
+      const retryBtn = (ghost = false) =>
+        reuseButton(doc, h, reuseNode, "details-retry-btn", {
+          className: ghost ? "b-btn b-ghost" : "b-btn",
+          iconName: "refresh-cw",
+          text: "Retry",
+          onclick: () => void loadThread(),
+        });
       if (state.transport?.kind === "denied") {
         children.push(
           h("p", { class: "w-head b-warning" }, createIcon(doc, "plug-zap"), h("span", null, "Broam is not connected")),
@@ -1554,39 +1500,27 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
             "div",
             { class: "w-pad" },
             typeof host.openSettings === "function"
-              ? createButton(doc, h, { text: "Open settings", focusId: "details-settings-btn", onclick: () => host.openSettings() })
+              ? reuseButton(doc, h, reuseNode, "details-settings-btn", { text: "Open settings", onclick: () => host.openSettings() })
               : null,
-            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+            retryBtn(true),
           ),
         );
       } else if (state.transport?.kind === "unauthenticated") {
         children.push(
           h("p", { class: "w-head b-error", role: "alert" }, createIcon(doc, "circle-alert"), h("span", null, "Sign-in ended")),
           h("p", { class: "b-dim" }, state.transport.message),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn()),
         );
       } else if (state.transport?.kind === "refused") {
         children.push(
           h("p", { class: "b-dim" }, state.transport.message),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn(true)),
         );
       } else if (state.transport?.kind === "unreachable") {
         children.push(
           h("p", { class: "w-head b-warning" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
           h("p", { class: "b-dim" }, "Budgets may not be applied."),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn()),
         );
       }
       shell.replaceChildren(...children.flat().filter(Boolean));
@@ -1604,40 +1538,29 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     if (state.transport?.kind === "unreachable") {
       const ageText = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
       const openPresses = presses.filter((p) => p.stage === "open");
-      const retryUnreachableBtn = reuseNode("details-retry-btn", () =>
-        createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-      );
+      const retryUnreachableBtn = reuseButton(doc, h, reuseNode, "details-retry-btn", {
+        className: "b-btn b-ghost",
+        iconName: "refresh-cw",
+        text: "Retry",
+        onclick: () => void loadThread(),
+      });
       children.push(
         h("p", { class: "w-head b-warning", tabindex: "-1", "data-focus": "details-head" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
         h("p", { class: "b-dim" }, `Budgets may not be applied.${ageText}`),
         openPresses.length > 0
           ? openPresses.map((openPress) => {
-              const retryKey = retryPressFocusKey(openPress);
-              const dismissKey = dismissPressFocusKey(openPress);
-              const retryBtn = reuseNode(
-                retryKey,
-                () => {
-                  const btn = createButton(doc, h, { kind: "b-primary", text: "Try again", focusId: retryKey });
-                  btn.addEventListener("click", () => btn._onPress?.());
-                  return btn;
-                },
-                (btn) => {
-                  btn.disabled = anyBusyPress();
-                  btn._onPress = () => void retryDetailsPress(openPress);
-                },
-              );
-              const dismissBtn = reuseNode(
-                dismissKey,
-                () => {
-                  const btn = createButton(doc, h, { kind: "b-ghost", text: "Dismiss", focusId: dismissKey });
-                  btn.addEventListener("click", () => btn._onPress?.());
-                  return btn;
-                },
-                (btn) => {
-                  btn.disabled = anyBusyPress();
-                  btn._onPress = () => dismissDetailsPress(openPress);
-                },
-              );
+              const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(openPress), {
+                className: "b-btn b-primary",
+                disabled: anyBusyPress(),
+                text: "Try again",
+                onclick: () => void retryDetailsPress(openPress),
+              });
+              const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(openPress), {
+                className: "b-btn b-ghost",
+                disabled: anyBusyPress(),
+                text: "Dismiss",
+                onclick: () => dismissDetailsPress(openPress),
+              });
               const boxKey = `w-press-box:${openPress.scopeKey}:${openPress.id}`;
               return reuseNode(
                 boxKey,
@@ -1813,29 +1736,17 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         const wp = presses.find((p) => p.scopeKey === `${currentPrefix()}withdraw:${ov.id}`);
         const busyWp = Boolean(wp && (wp.stage === "saving" || wp.stage === "checking"));
         const btnLabel = openOverrides.length === 1 ? "Withdraw override" : `Withdraw ${ov.by} (${formatOverrideAmount(ov.amount)})`;
-        return reuseNode(
-          focusId,
-          () => {
-            const btn = h("button", { type: "button", class: "b-btn", "data-focus": focusId, "data-override-id": ov.id });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
+        return reuseButton(doc, h, reuseNode, focusId, {
+          attrs: { "data-override-id": ov.id },
+          ariaBusy: busyWp,
+          ariaDisabled: !canSendChange(),
+          iconName: busyWp ? "loader-circle" : null,
+          iconCls: busyWp ? "spin" : "",
+          text: btnLabel,
+          onclick: () => {
+            if (canSendChange()) pressWithdraw(payload, ov.id);
           },
-          (btn) => {
-            if (busyWp) btn.setAttribute("aria-busy", "true");
-            else btn.removeAttribute("aria-busy");
-            if (!canSendChange()) btn.setAttribute("aria-disabled", "true");
-            else btn.removeAttribute("aria-disabled");
-            btn._onPress = () => {
-              if (!canSendChange()) return;
-              pressWithdraw(payload, ov.id);
-            };
-            const sig = `${btnLabel}\0${busyWp}`;
-            if (btn._btnSig !== sig) {
-              btn._btnSig = sig;
-              patchChildren(btn, [busyWp ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode(btnLabel)]);
-            }
-          },
-        );
+        });
       });
       patchChildren(withdrawWrap, withdrawBtns);
       children.push(renderPressFeedback("withdraw", presses), withdrawWrap);

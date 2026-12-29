@@ -1200,20 +1200,11 @@ function createProviderMark(document, provider, size = 16) {
   return svg;
 }
 
-function createButton(doc, h, { kind = "", iconName = null, text, disabled = false, focusId = null, ariaLabel = null, type = "button", onclick }) {
-  return h(
-    "button",
-    {
-      type,
-      class: `b-btn ${kind}`.trim(),
-      disabled,
-      "data-focus": focusId,
-      "aria-label": ariaLabel,
-      onclick,
-    },
-    iconName ? createIcon(doc, iconName) : null,
-    text,
-  );
+function patchWhenChanged(el, sig, buildChildren) {
+  if (el._sig === sig) return el;
+  el._sig = sig;
+  patchChildren(el, buildChildren());
+  return el;
 }
 
 function canonicalIdentityValue(value) {
@@ -1256,19 +1247,41 @@ function patchChildren(parent, nextNodes) {
   for (const node of next) {
     if (node === cursor) {
       cursor = cursor.nextSibling;
+    } else if (node.parentNode === parent && typeof parent.moveBefore === "function") {
+      parent.moveBefore(node, cursor);
     } else {
       parent.insertBefore(node, cursor);
     }
   }
 }
 
-function createNodeCache(shell) {
+function isStrictKeyTestEnv(shell) {
+  if (typeof process !== "undefined" && Boolean(process?.env?.NODE_TEST_CONTEXT || process?.argv?.includes("--test") || process?.execArgv?.includes("--test"))) return true;
+  const win = shell?.ownerDocument?.defaultView;
+  return Boolean(win?.__broamTest || win?.__BROAM_STRICT_KEYS__ || win?.navigator?.webdriver);
+}
+
+function createNodeCache(shell, { strictKeys } = {}) {
   const map = new Map();
+  const seenInDraw = new Set();
   return {
     get(key) {
       return map.get(key);
     },
+    beginDraw() {
+      seenInDraw.clear();
+    },
     reuseNode(key, createFn, updateFn) {
+      if (seenInDraw.has(key)) {
+        const strict = strictKeys !== undefined ? strictKeys : isStrictKeyTestEnv(shell);
+        if (strict) {
+          throw new Error(`Duplicate reuseNode key in one draw: ${key}`);
+        }
+        const fallback = createFn();
+        updateFn?.(fallback);
+        return fallback;
+      }
+      seenInDraw.add(key);
       let node = map.get(key);
       if (!node) {
         node = createFn();
@@ -1278,11 +1291,13 @@ function createNodeCache(shell) {
       return node;
     },
     prune() {
+      seenInDraw.clear();
       for (const [key, node] of map) {
         if (!shell.contains(node)) map.delete(key);
       }
     },
     clear() {
+      seenInDraw.clear();
       map.clear();
     },
   };
@@ -1301,6 +1316,17 @@ function syncInputValue(root, input, value) {
   input._syncedValue = next;
 }
 
+/** Replaces <select> options only when choices change, then always aligns sel.value with form state. */
+function syncSelectOptions(h, sel, options, value) {
+  const sig = JSON.stringify(options);
+  if (sel._choiceSig !== sig) {
+    sel._choiceSig = sig;
+    sel.replaceChildren(...options.map(([optValue, label]) => h("option", { value: optValue }, label)));
+  }
+  const next = String(value ?? "");
+  if (sel.value !== next) sel.value = next;
+}
+
 /** Updates a reused button's icon and text node in place without detaching inner children during a click. */
 function syncButtonContent(doc, btn, { iconName = null, iconCls = "", text = "" } = {}) {
   const iconSig = iconName ? `${iconName}:${iconCls}` : "";
@@ -1310,6 +1336,11 @@ function syncButtonContent(doc, btn, { iconName = null, iconCls = "", text = "" 
     btn._iconEl = iconName ? createIcon(doc, iconName, iconCls) : null;
     if (btn._iconEl) btn.insertBefore(btn._iconEl, btn.firstChild);
   }
+  if (text === "") {
+    if (btn._textNode && btn._textNode.parentNode === btn) btn.removeChild(btn._textNode);
+    btn._textNode = null;
+    return;
+  }
   if (!btn._textNode || btn._textNode.parentNode !== btn) {
     btn._textNode = doc.createTextNode(text);
     btn.append(btn._textNode);
@@ -1318,15 +1349,85 @@ function syncButtonContent(doc, btn, { iconName = null, iconCls = "", text = "" 
   }
 }
 
-function renderSection(h, { id, title, action = null, children, reuseNode = null }) {
-  if (!reuseNode) {
-    return h(
-      "section",
-      { class: "b-section", id, "aria-labelledby": `${id}-t` },
-      h("header", null, h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title), action),
-      children,
-    );
+function setOptionalAttr(el, name, val) {
+  if (val === null || val === undefined || val === false) {
+    if (el.hasAttribute(name)) el.removeAttribute(name);
+  } else {
+    const str = val === true ? "true" : String(val);
+    if (el.getAttribute(name) !== str) el.setAttribute(name, str);
   }
+}
+
+/** Shared helper for kept buttons: brings text, icon, screen-reader attributes, disabled state, payload and click handler up to date in place. */
+function reuseButton(
+  doc,
+  h,
+  reuseNode,
+  key,
+  {
+    type = "button",
+    className = "b-btn",
+    focusId = key,
+    attrs = null,
+    role = null,
+    disabled = false,
+    ariaLabel = null,
+    ariaDisabled = null,
+    ariaBusy = null,
+    ariaExpanded = null,
+    ariaChecked = null,
+    ariaControls = null,
+    ariaPressed = null,
+    title = null,
+    iconName = null,
+    iconCls = "",
+    text = null,
+    payload = undefined,
+    stopPropagation = false,
+    createChildren = null,
+    update = null,
+    onclick = null,
+  },
+) {
+  return reuseNode(
+    key,
+    () => {
+      const el = h("button", { type, class: className, role, "data-focus": focusId, ...(attrs ?? {}) });
+      if (createChildren) {
+        const built = createChildren(el);
+        for (const child of [built].flat(Infinity).filter(Boolean)) el.append(child);
+      }
+      if (type !== "submit" || onclick) {
+        el.addEventListener("click", (event) => {
+          if (el._stopProp) event.stopPropagation();
+          el._onPress?.(event);
+        });
+      }
+      return el;
+    },
+    (el) => {
+      if (el.className !== className) el.className = className;
+      el.disabled = Boolean(disabled);
+      setOptionalAttr(el, "aria-label", ariaLabel);
+      setOptionalAttr(el, "aria-disabled", ariaDisabled);
+      setOptionalAttr(el, "aria-busy", ariaBusy);
+      setOptionalAttr(el, "aria-expanded", ariaExpanded);
+      setOptionalAttr(el, "aria-checked", ariaChecked);
+      setOptionalAttr(el, "aria-controls", ariaControls);
+      setOptionalAttr(el, "aria-pressed", ariaPressed);
+      setOptionalAttr(el, "title", title);
+      if (payload !== undefined) el._payload = payload;
+      el._stopProp = stopPropagation;
+      el._onPress = onclick;
+      if (text !== null || iconName !== null) {
+        syncButtonContent(doc, el, { iconName, iconCls, text: text ?? "" });
+      }
+      update?.(el);
+    },
+  );
+}
+
+function renderSection(h, { id, title, action = null, children, reuseNode }) {
   const heading = reuseNode(
     `section-head:${id}`,
     () => h("h2", { id: `${id}-t`, tabindex: "-1", "data-focus": `section-${id}-head` }, title),
@@ -1341,23 +1442,24 @@ function renderSection(h, { id, title, action = null, children, reuseNode = null
   return section;
 }
 
-function renderCopyCommand(doc, h, { text, copyId, copied, onCopy }) {
-  return h(
-    "span",
-    { class: "b-code" },
-    h("code", null, text),
-    h(
-      "button",
-      {
-        type: "button",
-        class: "b-btn b-ghost b-square",
-        "data-focus": `copy-${copyId}`,
-        "aria-label": copied ? "Copied" : "Copy the command",
-        onclick: () => onCopy(text, copyId),
-      },
-      createIcon(doc, copied ? "check" : "copy"),
-    ),
+function renderCopyCommand(doc, h, { text, copyId, copied, onCopy, reuseNode }) {
+  const codeEl = reuseNode(
+    `copy-code:${copyId}`,
+    () => h("code", null, text),
+    (el) => {
+      if (el.textContent !== text) el.textContent = text;
+    },
   );
+  const copyBtn = reuseButton(doc, h, reuseNode, `copy-${copyId}`, {
+    className: "b-btn b-ghost b-square",
+    ariaLabel: copied ? "Copied" : "Copy the command",
+    iconName: copied ? "check" : "copy",
+    text: "",
+    onclick: () => onCopy(text, copyId),
+  });
+  const wrap = reuseNode(`copy-wrap:${copyId}`, () => h("span", { class: "b-code" }));
+  patchChildren(wrap, [codeEl, copyBtn]);
+  return wrap;
 }
 
 function safeActiveElement(root) {
@@ -2442,6 +2544,25 @@ function renderCovers({
 // === bar.mjs ===
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
+/** Single validator for an active pointer drag or keyboard share move across renewals and session changes. */
+function checkActiveDrag(drag, { sessionId, overview }) {
+  if (!drag) return { holds: false, reason: "none" };
+  if (drag.sessionId !== sessionId) return { holds: false, reason: "session" };
+  const division = overview?.division;
+  if (!division) return { holds: false, reason: "missing" };
+  if (drag.poolId !== null && !(division.pools ?? []).some((p) => p.id === drag.poolId)) {
+    return { holds: false, reason: "pool-gone" };
+  }
+  const current = startingShareOf(division, drag.target, drag.poolId);
+  if (!current.exists || current.share === null) {
+    return { holds: false, reason: "target-gone" };
+  }
+  if (current.share !== drag.startShare) {
+    return { holds: false, reason: "share-changed", peerShare: current.share };
+  }
+  return { holds: true, reason: "ok" };
+}
+
 function readShareInfo(division, target, poolId) {
   if (target.kind === "reserve") {
     const rp = poolId ? division.reserve.pools.find((x) => x.pool === poolId) : null;
@@ -2476,27 +2597,17 @@ function readShareInfo(division, target, poolId) {
 }
 
 /** A share number that turns into a numeric input when `typing` is true. */
-function renderShareControl({ h, root, reuseNode, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
+function renderShareControl({ doc, h, root, reuseNode, focusId, name, value, text, typing, disabled, bad, label, onType, onText, onSave, onCancel }) {
   if (!typing) {
-    return reuseNode(
-      focusId,
-      () => {
-        const btn = h("button", { type: "button", class: "d-num", "data-focus": focusId });
-        btn.addEventListener("click", (event) => {
-          event.stopPropagation();
-          btn._onType?.();
-        });
-        return btn;
-      },
-      (btn) => {
-        btn.disabled = Boolean(disabled);
-        const aria = `${label ?? `${name}’s share`}: ${pct(value)}. Change`;
-        if (btn.getAttribute("aria-label") !== aria) btn.setAttribute("aria-label", aria);
-        const valText = pct(value);
-        if (btn.textContent !== valText) btn.textContent = valText;
-        btn._onType = onType;
-      },
-    );
+    const ownerDoc = doc ?? root?.ownerDocument ?? root?.host?.ownerDocument;
+    return reuseButton(ownerDoc, h, reuseNode, focusId, {
+      className: "d-num",
+      disabled,
+      ariaLabel: `${label ?? `${name}’s share`}: ${pct(value)}. Change`,
+      text: pct(value),
+      stopPropagation: true,
+      onclick: onType,
+    });
   }
   const inputKey = `${focusId}-input`;
   const input = reuseNode(
@@ -2541,33 +2652,45 @@ function renderShareControl({ h, root, reuseNode, focusId, name, value, text, ty
 }
 
 /** Thin visual division strip shown inside AddBudget on narrow screens. */
-function renderStrip({ h, division, freshBudgetId }) {
-  const topLevel = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
-  const segments = [];
-  for (const b of topLevel) {
-    const inner = division.budgets.filter((e) => e.product === b.id);
-    if (inner.length > 0) {
-      for (const e of inner) {
-        segments.push(h("i", { class: `d-epic${e.id === freshBudgetId ? " d-new" : ""}`, style: `flex-grow:${Math.max(e.share, 0.01)}` }));
+function renderStrip({ h, reuseNode = null, stripKey = "d-strip", division, freshBudgetId }) {
+  const buildSegments = () => {
+    const topLevel = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
+    const segments = [];
+    for (const b of topLevel) {
+      const inner = division.budgets.filter((e) => e.product === b.id);
+      if (inner.length > 0) {
+        for (const e of inner) {
+          segments.push(h("i", { class: `d-epic${e.id === freshBudgetId ? " d-new" : ""}`, style: `flex-grow:${Math.max(e.share, 0.01)}` }));
+        }
+        segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b["share-beside-epics"], 0.01)}` }));
+      } else {
+        segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b.share, 0.01)}` }));
       }
-      segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b["share-beside-epics"], 0.01)}` }));
-    } else {
-      segments.push(h("i", { class: b.id === freshBudgetId ? "d-new" : null, style: `flex-grow:${Math.max(b.share, 0.01)}` }));
     }
-  }
-  const unassigned = division.budgets.find((b) => b.id === "unassigned");
-  segments.push(h("i", { class: "d-un", style: `flex-grow:${Math.max(unassigned?.share ?? 0, 0.01)}` }));
-  segments.push(h("i", { class: "d-res", style: `flex-grow:${Math.max(division.reserve.share, 0.01)}` }));
-  return h("div", { class: "d-strip", "aria-hidden": "true" }, segments);
+    const unassigned = division.budgets.find((b) => b.id === "unassigned");
+    segments.push(h("i", { class: "d-un", style: `flex-grow:${Math.max(unassigned?.share ?? 0, 0.01)}` }));
+    segments.push(h("i", { class: "d-res", style: `flex-grow:${Math.max(division.reserve.share, 0.01)}` }));
+    return segments;
+  };
+  if (!reuseNode) return h("div", { class: "d-strip", "aria-hidden": "true" }, buildSegments());
+  const sig = JSON.stringify([
+    freshBudgetId,
+    division.reserve.share,
+    division.budgets.map((b) => [b.id, b.product, b.share, b["share-beside-epics"]]),
+  ]);
+  return patchWhenChanged(reuseNode(stripKey, () => h("div", { class: "d-strip", "aria-hidden": "true" })), sig, buildSegments);
 }
 
 /** Interactive week division bar with draggable/keyboard edges and inline typing. */
 function renderBar({
+  doc,
   h,
   root,
   shell,
   reuseNode,
   signal,
+  sessionId,
+  baseDivision,
   division,
   poolId,
   vertical,
@@ -2578,9 +2701,11 @@ function renderBar({
   freshBudgetId,
   dragState,
   registerActiveDrag,
+  onDragStart,
   onDragLive,
   onDragCancel,
   onDragCommit,
+  onKeyMove,
   onType,
   onText,
   onSave,
@@ -2645,14 +2770,15 @@ function renderBar({
       event.preventDefault();
       event.stopPropagation();
       const handle = event.currentTarget;
-      const doc = handle.ownerDocument;
-      const win = doc?.defaultView ?? globalThis;
+      const ownerDoc = handle.ownerDocument;
+      const win = ownerDoc?.defaultView ?? globalThis;
       const pointerId = event.pointerId;
       handle.focus();
       const rect = barEl.getBoundingClientRect();
       const size = Math.max(1, vertical ? rect.height : rect.width);
       const from = vertical ? event.clientY : event.clientX;
       const start = now;
+      const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
       let latest = start;
       let finished = false;
       let captured = false;
@@ -2674,7 +2800,7 @@ function renderBar({
         win.removeEventListener("pointercancel", onPointerCancel);
         win.removeEventListener("blur", onBlur);
         win.removeEventListener("keydown", onKeyDown, true);
-        doc?.removeEventListener("visibilitychange", onVisibility);
+        ownerDoc?.removeEventListener("visibilitychange", onVisibility);
         shell?.removeEventListener("lostpointercapture", onLostCapture);
         signal?.removeEventListener("abort", onAbort);
         if (captured && typeof shell?.releasePointerCapture === "function") {
@@ -2684,13 +2810,22 @@ function renderBar({
             // Ignore if already released.
           }
         }
-        registerActiveDrag?.(null);
+        registerActiveDrag?.(null, dragRecord);
         return true;
       };
 
       const cancel = (focusKey = null) => {
         if (!cleanup()) return;
         onDragCancel(focusKey);
+      };
+
+      const dragRecord = {
+        sessionId,
+        key,
+        target,
+        poolId,
+        startShare: baseStart,
+        cancel: () => cancel(null),
       };
 
       const matchesPointer = (ev) => pointerId === undefined || ev.pointerId === undefined || ev.pointerId === pointerId;
@@ -2724,7 +2859,7 @@ function renderBar({
 
       const onBlur = () => cancel(null);
       const onVisibility = () => {
-        if (doc?.visibilityState === "hidden") cancel(null);
+        if (ownerDoc?.visibilityState === "hidden") cancel(null);
       };
       const onKeyDown = (keyEvent) => {
         if (keyEvent.key === "Escape") {
@@ -2735,13 +2870,14 @@ function renderBar({
       };
       const onAbort = () => cancel(null);
 
-      registerActiveDrag?.(() => cancel(null));
+      onDragStart?.();
+      registerActiveDrag?.(dragRecord);
       win.addEventListener("pointermove", onMove);
       win.addEventListener("pointerup", onUp);
       win.addEventListener("pointercancel", onPointerCancel);
       win.addEventListener("blur", onBlur);
       win.addEventListener("keydown", onKeyDown, true);
-      doc?.addEventListener("visibilitychange", onVisibility);
+      ownerDoc?.addEventListener("visibilitychange", onVisibility);
       shell?.addEventListener("lostpointercapture", onLostCapture);
       signal?.addEventListener("abort", onAbort, { once: true });
     };
@@ -2774,7 +2910,10 @@ function renderBar({
           else if (event.key === "End") next = max;
           if (next !== null) {
             event.preventDefault();
-            if (next !== now) onDragCommit(target, next, poolId);
+            if (next !== now) {
+              const baseStart = startingShareOf(baseDivision ?? division, target, poolId).share;
+              (onKeyMove ?? onDragCommit)(target, next, poolId, baseStart);
+            }
           }
         };
       },
@@ -2790,6 +2929,7 @@ function renderBar({
     const controlNode =
       editable && target
         ? renderShareControl({
+            doc,
             h,
             root,
             reuseNode,
@@ -2952,44 +3092,34 @@ function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId, onSel
     return division.budgets.some((b) => b.pools.some((bp) => bp.pool === poolId && bp.differs));
   };
 
-  const allTab = reuseNode(
-    "pool-tab-all",
-    () => {
-      const btn = h("button", { type: "button", "data-focus": "pool-tab-all" }, "Every provider");
-      btn.addEventListener("click", () => btn._onSelect?.());
-      return btn;
-    },
-    (btn) => {
-      btn.setAttribute("aria-pressed", String(selectedPoolId === null));
-      btn._onSelect = () => onSelect(null);
-    },
-  );
+  const allTab = reuseButton(doc, h, reuseNode, "pool-tab-all", {
+    className: "",
+    ariaPressed: String(selectedPoolId === null),
+    text: "Every provider",
+    onclick: () => onSelect(null),
+  });
 
   const poolTabs = pools.map((pool) => {
     const differs = hasDiffers(pool.id);
     const multi = (countsByProvider.get(pool.provider) ?? 0) > 1;
     const label = `${pool.name} only${differs ? ", differs" : ""}`;
-    return reuseNode(
-      `pool-tab-${pool.id}`,
-      () => {
+    return reuseButton(doc, h, reuseNode, `pool-tab-${pool.id}`, {
+      className: "",
+      ariaPressed: String(selectedPoolId === pool.id),
+      title: label,
+      ariaLabel: label,
+      createChildren: (btn) => {
         const mark = createProviderMark(doc, pool.provider, 15);
-        const nameSpan = h("span");
-        const dotEl = h("i", { class: "d-dot", "aria-hidden": "true" });
-        const btn = h("button", { type: "button", "data-focus": `pool-tab-${pool.id}` }, mark);
-        btn._els = { mark, nameSpan, dotEl };
-        btn.addEventListener("click", () => btn._onSelect?.());
-        return btn;
+        btn._els = { mark, nameSpan: h("span"), dotEl: h("i", { class: "d-dot", "aria-hidden": "true" }) };
+        return mark;
       },
-      (btn) => {
-        btn.setAttribute("aria-pressed", String(selectedPoolId === pool.id));
-        if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
-        if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
-        btn._onSelect = () => onSelect(pool.id);
+      onclick: () => onSelect(pool.id),
+      update: (btn) => {
         const { mark, nameSpan, dotEl } = btn._els;
         if (multi && nameSpan.textContent !== pool.name) nameSpan.textContent = pool.name;
         patchChildren(btn, [mark, multi ? nameSpan : null, differs ? dotEl : null]);
       },
-    );
+    });
   });
 
   const wrap = reuseNode("bar-provider-tabs", () => h("div", { class: "d-where", role: "group", "aria-label": "Divide" }));
@@ -3008,7 +3138,6 @@ function formatAccountsLeftOut(entries) {
 
 function renderBanners(ctx) {
   const { doc, h, root, reuseNode, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const out = [];
   const overview = state.overview;
   const presses = getPresses();
@@ -3016,35 +3145,35 @@ function renderBanners(ctx) {
   const checkingPresses = presses.filter((p) => p.stage === "checking");
   const openPresses = presses.filter((p) => p.stage === "open");
 
+  const makeAlert = (key, { cls = "b-alert", role = "status", iconName, iconCls = "", lead = null, body = "", actions = [] }) => {
+    const box = reuseNode(key, () => h("div", { class: cls, role }, createIcon(doc, iconName, iconCls), h("p")));
+    const msgP = box.children[1];
+    const msgSig = `${lead ?? ""}\0${body}`;
+    if (msgP._sig !== msgSig) {
+      msgP._sig = msgSig;
+      msgP.replaceChildren(...(lead ? [h("b", null, lead)] : []), ...(body ? [doc.createTextNode(body)] : []));
+    }
+    patchChildren(box, [box.firstChild, msgP, ...actions]);
+    return box;
+  };
+
   const makePressActions = (press) => {
     const retryKey = retryPressIdentityKey("retry-press", press);
     const dismissKey = dismissPressIdentityKey("dismiss-press", press);
-    const retryBtn = reuseNode(
-      retryKey,
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": retryKey, "data-action": "retry-press", "data-scope-key": press.scopeKey });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = anyPressBusy;
-        el._onPress = () => void retryPress(press.scopeKey);
-        syncButtonContent(doc, el, { text: "Try again" });
-      },
-    );
-    const dismissBtn = reuseNode(
-      dismissKey,
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": dismissKey, "data-action": "dismiss-press", "data-scope-key": press.scopeKey });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = anyPressBusy;
-        el._onPress = () => dismissPress(press.scopeKey);
-        syncButtonContent(doc, el, { text: "Dismiss" });
-      },
-    );
+    const retryBtn = reuseButton(doc, h, reuseNode, retryKey, {
+      className: "b-btn b-primary",
+      attrs: { "data-action": "retry-press", "data-scope-key": press.scopeKey },
+      disabled: anyPressBusy,
+      text: "Try again",
+      onclick: () => void retryPress(press.scopeKey),
+    });
+    const dismissBtn = reuseButton(doc, h, reuseNode, dismissKey, {
+      className: "b-btn b-ghost",
+      attrs: { "data-action": "dismiss-press", "data-scope-key": press.scopeKey },
+      disabled: anyPressBusy,
+      text: "Dismiss",
+      onclick: () => dismissPress(press.scopeKey),
+    });
     const acts = reuseNode(`press-acts:${press.scopeKey}:${press.id}`, () => h("div", { class: "b-acts" }));
     patchChildren(acts, [retryBtn, dismissBtn]);
     return acts;
@@ -3056,102 +3185,112 @@ function renderBanners(ctx) {
         ? state.transport.message
         : "Set Broam’s address in Settings → Plugins.";
     out.push(
-      h(
-        "div",
-        { class: "b-alert", role: "alert" },
-        createIcon(doc, "plug-zap"),
-        h("p", null, h("b", null, "Broam is not connected. "), detail),
-        typeof host.openSettings === "function" ? btn({ text: "Open settings", focusId: "open-settings-btn", onclick: () => host.openSettings() }) : null,
-        btn({ kind: "b-ghost", iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-      ),
+      makeAlert("banner-denied", {
+        role: "alert",
+        iconName: "plug-zap",
+        lead: "Broam is not connected. ",
+        body: detail,
+        actions: [
+          typeof host.openSettings === "function"
+            ? reuseButton(doc, h, reuseNode, "open-settings-btn", { text: "Open settings", onclick: () => host.openSettings() })
+            : null,
+          reuseButton(doc, h, reuseNode, "retry-denied-btn", {
+            className: "b-btn b-ghost",
+            iconName: "refresh-cw",
+            text: "Retry",
+            onclick: () => void loadOverview(),
+          }),
+        ],
+      }),
     );
   } else if (state.transport?.kind === "unauthenticated") {
     out.push(
-      h(
-        "div",
-        { class: "b-alert b-alert-error", role: "alert" },
-        createIcon(doc, "circle-alert"),
-        h("p", null, h("b", null, "Sign-in ended. "), state.transport.message),
-        btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-      ),
+      makeAlert("banner-unauth", {
+        cls: "b-alert b-alert-error",
+        role: "alert",
+        iconName: "circle-alert",
+        lead: "Sign-in ended. ",
+        body: state.transport.message,
+        actions: [
+          reuseButton(doc, h, reuseNode, "retry-unauth-btn", { iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+        ],
+      }),
     );
   } else if (state.transport?.kind === "refused") {
     out.push(
-      h(
-        "div",
-        { class: "b-alert b-alert-error", role: "alert" },
-        createIcon(doc, "circle-alert"),
-        h("p", null, state.transport.message),
-        btn({ iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
-      ),
+      makeAlert("banner-refused", {
+        cls: "b-alert b-alert-error",
+        role: "alert",
+        iconName: "circle-alert",
+        body: state.transport.message,
+        actions: [
+          reuseButton(doc, h, reuseNode, "retry-refused-btn", { iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+        ],
+      }),
     );
   } else if (state.transport?.kind === "unreachable") {
-    // One box, one button, one age: if an open press failed because Broam is unreachable,
-    // name that exact press and retry its immutable record here.
     const firstOpen = openPresses[0] ?? null;
     const age = overview?.at ? ` Figures from ${formatClockTime(overview.at)} (${formatAge(overview.at)}).` : "";
     const pendingNote = firstOpen ? ` Outcome unknown: ${firstOpen.label}.` : "";
-    const box = reuseNode("banner-unreachable", () => h("div", { class: "b-alert", role: "status" }, createIcon(doc, "wifi-off"), h("p")));
-    const msgP = box.children[1];
-    const msgSig = `${age}\0${pendingNote}`;
-    if (msgP._sig !== msgSig) {
-      msgP._sig = msgSig;
-      msgP.replaceChildren(h("b", null, "Broam can’t be reached. "), doc.createTextNode(`Budgets may not be applied.${age}${pendingNote}`));
-    }
-    const actionNode = firstOpen
-      ? makePressActions(firstOpen)
-      : reuseNode("retry-overview-btn", () =>
-          btn({ iconName: "refresh-cw", text: "Retry", focusId: "retry-overview-btn", onclick: () => void loadOverview() }),
-        );
-    patchChildren(box, [box.firstChild, msgP, actionNode]);
-    out.push(box);
+    out.push(
+      makeAlert("banner-unreachable", {
+        iconName: "wifi-off",
+        lead: "Broam can’t be reached. ",
+        body: `Budgets may not be applied.${age}${pendingNote}`,
+        actions: [
+          firstOpen
+            ? makePressActions(firstOpen)
+            : reuseButton(doc, h, reuseNode, "retry-overview-btn", { iconName: "refresh-cw", text: "Retry", onclick: () => void loadOverview() }),
+        ],
+      }),
+    );
   }
 
   for (const press of checkingPresses) {
     out.push(
-      reuseNode(
-        `press-check:${press.scopeKey}:${press.id}`,
-        () => h("div", { class: "b-alert b-plan", role: "status" }, createIcon(doc, "loader-circle", "spin"), h("p", null, `Checking whether ${press.label} was saved…`)),
-      ),
+      makeAlert(`press-check:${press.scopeKey}:${press.id}`, {
+        cls: "b-alert b-plan",
+        iconName: "loader-circle",
+        iconCls: "spin",
+        body: `Checking whether ${press.label} was saved…`,
+      }),
     );
   }
 
-  // Show any open press not already folded into the single unreachable box above.
   const shownOpenPresses = state.transport?.kind === "unreachable" ? openPresses.slice(1) : openPresses;
   for (const press of shownOpenPresses) {
-    const boxKey = `press-open:${press.scopeKey}:${press.id}`;
-    const box = reuseNode(boxKey, () => h("div", { class: "b-alert b-alert-error", role: "alert" }, createIcon(doc, "circle-alert"), h("p")));
-    const msgP = box.children[1];
-    const msgSig = `${press.label}\0${press.error || ""}`;
-    if (msgP._sig !== msgSig) {
-      msgP._sig = msgSig;
-      msgP.replaceChildren(h("b", null, `Outcome unknown: ${press.label}. `), doc.createTextNode(press.error || "Broam did not answer."));
-    }
-    patchChildren(box, [box.firstChild, msgP, makePressActions(press)]);
-    out.push(box);
+    out.push(
+      makeAlert(`press-open:${press.scopeKey}:${press.id}`, {
+        cls: "b-alert b-alert-error",
+        role: "alert",
+        iconName: "circle-alert",
+        lead: `Outcome unknown: ${press.label}. `,
+        body: press.error || "Broam did not answer.",
+        actions: [makePressActions(press)],
+      }),
+    );
   }
 
   if (!overview) return out;
 
   if (overview["xolotl-silent-since"]) {
     out.push(
-      h(
-        "div",
-        { class: "b-alert", role: "status" },
-        createIcon(doc, "wifi-off"),
-        h("p", null, h("b", null, "Xolotl isn’t answering. "), `No reading since ${formatShortTime(overview["xolotl-silent-since"])}. Budgets not applied.`),
-      ),
+      makeAlert("banner-xolotl", {
+        iconName: "wifi-off",
+        lead: "Xolotl isn’t answering. ",
+        body: `No reading since ${formatShortTime(overview["xolotl-silent-since"])}. Budgets not applied.`,
+      }),
     );
   }
 
   if (overview["accounts-left-out"]?.length > 0) {
     out.push(
-      h(
-        "div",
-        { class: "b-alert b-plan", role: "status" },
-        createIcon(doc, "info"),
-        h("p", null, h("b", null, "Other accounts not measured. "), formatAccountsLeftOut(overview["accounts-left-out"])),
-      ),
+      makeAlert("banner-accounts-left-out", {
+        cls: "b-alert b-plan",
+        iconName: "info",
+        lead: "Other accounts not measured. ",
+        body: formatAccountsLeftOut(overview["accounts-left-out"]),
+      }),
     );
   }
 
@@ -3161,27 +3300,30 @@ function renderBanners(ctx) {
       if (agent.state !== "not-asking") continue;
       const turns = agent["turns-without-asking"];
       const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
+      const key = `${ws.id}:${agent["provider-instance"]}`;
       out.push(
-        h(
-          "div",
-          { class: "b-alert", role: "status" },
-          createIcon(doc, "triangle-alert"),
-          h("p", null, h("b", null, `${agent.name} on ${ws.name} isn’t held. `), `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking.`),
-          btn({
-            text: "Show",
-            onclick: () => {
-              const targetId = `env-${ws.id}`;
-              const targetEl =
-                root.getElementById?.(targetId) ??
-                [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
-                root.querySelector("#environments");
-              targetEl?.scrollIntoView?.({ block: "center" });
-              if (!focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`)) {
-                targetEl?.querySelector('[data-action="ws-hold"]')?.focus?.();
-              }
-            },
-          }),
-        ),
+        makeAlert(`banner-not-asking:${key}`, {
+          iconName: "triangle-alert",
+          lead: `${agent.name} on ${ws.name} isn’t held. `,
+          body: `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking.`,
+          actions: [
+            reuseButton(doc, h, reuseNode, `not-asking-show:${key}`, {
+              focusId: null,
+              text: "Show",
+              onclick: () => {
+                const targetId = `env-${ws.id}`;
+                const targetEl =
+                  root.getElementById?.(targetId) ??
+                  [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
+                  root.querySelector("#environments");
+                targetEl?.scrollIntoView?.({ block: "center" });
+                if (!focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`)) {
+                  targetEl?.querySelector('[data-action="ws-hold"]')?.focus?.();
+                }
+              },
+            }),
+          ],
+        }),
       );
     }
   }
@@ -3190,25 +3332,29 @@ function renderBanners(ctx) {
     if (state.addForm?.key === `plan:${plan.owner}`) continue;
     const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
     out.push(
-      h(
-        "div",
-        { class: "b-alert b-plan" },
-        createIcon(doc, "target"),
-        h("p", null, h("b", null, `${plan.name}: planned, no budget. `), estList ? `Estimate ${estList}.` : null),
-        btn({
-          text: "Add budget",
-          disabled: mutationsDisabled(),
-          onclick: () =>
-            openAddForm({
-              key: `plan:${plan.owner}`,
-              name: plan.name,
-              owner: plan.owner,
-              shareText: plan.estimate?.["offers-share"] ?? "",
-              plan,
-              first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
-            }),
-        }),
-      ),
+      makeAlert(`banner-plan:${plan.owner}`, {
+        cls: "b-alert b-plan",
+        role: null,
+        iconName: "target",
+        lead: `${plan.name}: planned, no budget. `,
+        body: estList ? `Estimate ${estList}.` : "",
+        actions: [
+          reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
+            focusId: null,
+            text: "Add budget",
+            disabled: mutationsDisabled(),
+            onclick: () =>
+              openAddForm({
+                key: `plan:${plan.owner}`,
+                name: plan.name,
+                owner: plan.owner,
+                shareText: plan.estimate?.["offers-share"] ?? "",
+                plan,
+                first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
+              }),
+          }),
+        ],
+      }),
     );
   }
 
@@ -3250,58 +3396,50 @@ function renderToasts(ctx) {
   const makeUndoButton = (entry) => {
     const entryPress = getPress(`undo:${entry.changeId}`);
     const entryBusy = entryPress?.stage === "saving" || entryPress?.stage === "checking";
-    const payload = { undo: entry.changeId };
-    const focusId = controlIdentityKey("toast-undo", payload);
-    return reuseNode(
-      focusId,
-      () => {
-        const el = h("button", {
-          type: "button",
-          class: "b-btn b-ghost",
-          "data-focus": focusId,
-          "data-action": "toast-undo",
-          "data-change-id": entry.changeId,
-        });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = entryBusy || Boolean(entryPress) || !canSendChange();
-        const aria = `Undo ${entry.text}`;
-        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-        el._onPress = () => void runUndo(entry.changeId);
-        syncButtonContent(doc, el, {
-          iconName: entryBusy ? "loader-circle" : "undo-2",
-          iconCls: entryBusy ? "spin" : "",
-          text: entryBusy ? "Undoing…" : "Undo",
-        });
-      },
-    );
+    const focusId = controlIdentityKey("toast-undo", { undo: entry.changeId });
+    return reuseButton(doc, h, reuseNode, focusId, {
+      className: "b-btn b-ghost",
+      attrs: { "data-action": "toast-undo", "data-change-id": entry.changeId },
+      disabled: entryBusy || Boolean(entryPress) || !canSendChange(),
+      ariaLabel: `Undo ${entry.text}`,
+      iconName: entryBusy ? "loader-circle" : "undo-2",
+      iconCls: entryBusy ? "spin" : "",
+      text: entryBusy ? "Undoing…" : "Undo",
+      onclick: () => void runUndo(entry.changeId),
+    });
   };
 
   if (notice) {
     const noticeBox = reuseNode(
       "page-toast-notice",
-      () => h("div", { class: "b-toast" }),
+      () => {
+        const icon = createIcon(doc, "circle-check");
+        const span = h("span");
+        const el = h("div", { class: "b-toast" }, icon, span);
+        el._els = { icon, span, isError: false };
+        return el;
+      },
       (el) => {
         el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
         el.setAttribute("role", notice.isError ? "alert" : "status");
+        if (el._els.isError !== Boolean(notice.isError)) {
+          el._els.isError = Boolean(notice.isError);
+          el._els.icon = createIcon(doc, notice.isError ? "circle-alert" : "circle-check");
+        }
+        if (el._els.span.textContent !== notice.text) el._els.span.textContent = notice.text;
       },
     );
     const dismissBtn = notice.isError
-      ? reuseNode("page-toast-notice-dismiss", () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "aria-label": "Dismiss" }, createIcon(doc, "x"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        }, (el) => {
-          el._onPress = dismissNotice;
+      ? reuseButton(doc, h, reuseNode, "page-toast-notice-dismiss", {
+          className: "b-btn b-ghost b-square",
+          focusId: null,
+          ariaLabel: "Dismiss",
+          iconName: "x",
+          text: "",
+          onclick: dismissNotice,
         })
       : null;
-    patchChildren(noticeBox, [
-      createIcon(doc, notice.isError ? "circle-alert" : "circle-check"),
-      h("span", null, notice.text),
-      dismissBtn,
-    ]);
+    patchChildren(noticeBox, [noticeBox._els.icon, noticeBox._els.span, dismissBtn]);
     items.push(noticeBox);
   }
 
@@ -3311,20 +3449,13 @@ function renderToasts(ctx) {
     const newestBtn = makeUndoButton(newest);
     const moreBtn =
       older.length > 0
-        ? reuseNode(
-            "toast-undo-more",
-            () => {
-              const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "toast-undo-more", "aria-controls": "b-undo-more" });
-              el.addEventListener("click", () => el._onPress?.());
-              return el;
-            },
-            (el) => {
-              el.setAttribute("aria-expanded", String(Boolean(state.undoExpanded)));
-              const label = state.undoExpanded ? "Hide" : `+${older.length} more`;
-              if (el.textContent !== label) el.textContent = label;
-              el._onPress = () => toggleUndoMore();
-            },
-          )
+        ? reuseButton(doc, h, reuseNode, "toast-undo-more", {
+            className: "b-btn b-ghost",
+            ariaControls: "b-undo-more",
+            ariaExpanded: String(Boolean(state.undoExpanded)),
+            text: state.undoExpanded ? "Hide" : `+${older.length} more`,
+            onclick: () => toggleUndoMore(),
+          })
         : null;
 
     const newestBox = reuseNode(`toast-box:${newest.changeId}`, () =>
@@ -3349,19 +3480,23 @@ function renderToasts(ctx) {
     }
   }
 
-  const wrap = reuseNode("page-toasts", () => {
-    const el = h("div", { class: "b-toasts" });
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && el._isExpanded?.()) {
-        e.preventDefault();
-        el._onCloseMore?.();
-      }
-    });
-    return el;
-  }, (el) => {
-    el._isExpanded = () => Boolean(state.undoExpanded);
-    el._onCloseMore = () => toggleUndoMore(false);
-  });
+  const wrap = reuseNode(
+    "page-toasts",
+    () => {
+      const el = h("div", { class: "b-toasts" });
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && el._isExpanded?.()) {
+          e.preventDefault();
+          el._onCloseMore?.();
+        }
+      });
+      return el;
+    },
+    (el) => {
+      el._isExpanded = () => Boolean(state.undoExpanded);
+      el._onCloseMore = () => toggleUndoMore(false);
+    },
+  );
   patchChildren(wrap, items);
   return wrap;
 }
@@ -3379,29 +3514,22 @@ function renderHeldList(ctx, heldThreads, listKey = "page") {
       const info = describeState("held", item, mode);
       if (!info.shown) return null;
       const focusKey = `held-${item.thread.workspace}-${item.thread.thread}`;
-      const btn = reuseNode(
-        `held-btn:${listKey}:${focusKey}`,
-        () => {
-          const el = h("button", { type: "button", class: "b-line-btn", "data-focus": focusKey });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          if (el.getAttribute("aria-label") !== info.spoken) el.setAttribute("aria-label", info.spoken);
-          el._onPress = () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread });
+      const btn = reuseButton(doc, h, reuseNode, `held-btn:${listKey}:${focusKey}`, {
+        className: "b-line-btn",
+        focusId: focusKey,
+        ariaLabel: info.spoken,
+        onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
+        update: (el) => {
           const sig = `${item.pool.provider}\0${item.title || item.thread.thread}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
-          if (el._sig !== sig) {
-            el._sig = sig;
-            patchChildren(el, [
-              createProviderMark(doc, item.pool.provider, 16),
-              h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
-              item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
-              info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
-              createIcon(doc, "chevron-right", "b-dim"),
-            ]);
-          }
+          patchWhenChanged(el, sig, () => [
+            createProviderMark(doc, item.pool.provider, 16),
+            h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
+            item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
+            info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
+            createIcon(doc, "chevron-right", "b-dim"),
+          ]);
         },
-      );
+      });
       const li = reuseNode(`held-li:${listKey}:${focusKey}`, () => h("li"));
       patchChildren(li, [btn]);
       return li;
@@ -3470,29 +3598,25 @@ function renderReady(ctx) {
     return null;
   };
 
-  const addWorkBtn = reuseNode(
-    "add-ready-btn",
-    () => {
-      const el = h("button", { type: "button", class: "b-btn", "data-focus": "add-ready-btn" });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
+  const addWorkBtn = reuseButton(doc, h, reuseNode, "add-ready-btn", {
+    disabled: mutationsDisabled() || candidates.length === 0,
+    iconName: "plus",
+    text: "Add work",
+    onclick: () => {
+      state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
+      setPendingFocus("ready-select");
+      render();
     },
-    (el) => {
-      el.disabled = mutationsDisabled() || candidates.length === 0;
-      syncButtonContent(doc, el, { iconName: "plus", text: "Add work" });
-      el._onPress = () => {
-        state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
-        setPendingFocus("ready-select");
-        render();
-      };
-    },
-  );
+  });
 
   let formNode = null;
   if (readyForm) {
+    if (readyForm.choiceKey && !candidates.some((c) => c.key === readyForm.choiceKey)) {
+      readyForm.choiceKey = candidates[0]?.key ?? "";
+      readyForm.error = DIVISION_CHANGED_MESSAGE;
+    }
     const chosen = candidates.find((c) => c.key === readyForm.choiceKey) ?? null;
     const addPayload = chosen && canSendChange() ? { item: chosen.item } : { disabled: true, choiceKey: readyForm.choiceKey };
-    const addKey = controlIdentityKey("ready-add", addPayload);
     const selectEl = reuseNode(
       "ready-select",
       () => {
@@ -3501,44 +3625,37 @@ function renderReady(ctx) {
         return el;
       },
       (el) => {
-        const sig = JSON.stringify(candidates.map((c) => [c.key, c.label]));
-        if (el._sig !== sig) {
-          el._sig = sig;
-          el.replaceChildren(...candidates.map((c) => h("option", { value: c.key }, c.label)));
-        }
-        if (el.value !== readyForm.choiceKey) el.value = readyForm.choiceKey;
+        syncSelectOptions(
+          h,
+          el,
+          candidates.map((c) => [c.key, c.label]),
+          readyForm.choiceKey,
+        );
         el._onChange = (e) => {
           readyForm.choiceKey = e.currentTarget.value;
+          readyForm.error = null;
           render();
         };
       },
     );
-    const submitBtn = reuseNode(
-      addKey,
-      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": addKey, "data-action": "ready-add" }),
-      (el) => {
-        el.disabled = !canSendChange() || !chosen;
-        el._payload = chosen ? { item: chosen.item } : null;
-        el._label = chosen?.label ?? "";
-        el._choiceKey = chosen?.key ?? "";
-        syncButtonContent(doc, el, { text: "Add" });
+    const submitBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ready-add", addPayload), {
+      type: "submit",
+      className: "b-btn b-primary",
+      attrs: { "data-action": "ready-add" },
+      disabled: !canSendChange() || !chosen,
+      payload: chosen ? { item: chosen.item, label: chosen.label, choiceKey: chosen.key } : null,
+      text: "Add",
+    });
+    const cancelBtn = reuseButton(doc, h, reuseNode, "ready-cancel-btn", {
+      className: "b-btn b-ghost",
+      focusId: null,
+      text: "Cancel",
+      onclick: () => {
+        state.readyForm = null;
+        setPendingFocus("add-ready-btn");
+        render();
       },
-    );
-    const cancelBtn = reuseNode(
-      "ready-cancel-btn",
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el._onPress = () => {
-          state.readyForm = null;
-          setPendingFocus("add-ready-btn");
-          render();
-        };
-      },
-    );
+    });
     formNode = reuseNode(
       "ready-form",
       () => {
@@ -3558,22 +3675,24 @@ function renderReady(ctx) {
         el._onSubmit = (e) => {
           e.preventDefault();
           if (!canSendChange()) return;
-          const submitter = e.submitter;
-          const payload = submitter?._payload ?? (chosen ? { item: chosen.item } : null);
-          const label = submitter?._label || chosen?.label || "";
-          const choiceKey = submitter?._choiceKey || chosen?.key || "";
-          if (!payload) return;
+          const submitMeta = e.submitter?._payload ?? (chosen ? { item: chosen.item, label: chosen.label, choiceKey: chosen.key } : null);
+          if (!submitMeta) return;
           state.readyForm = null;
           void runAction({
-            key: `ready-add-${choiceKey}`,
+            key: `ready-add-${submitMeta.choiceKey}`,
             action: "ready.add",
-            payload,
-            summary: `${label}: ready`,
+            payload: { item: submitMeta.item },
+            summary: `${submitMeta.label}: ready`,
           });
         };
       },
     );
-    patchChildren(formNode, [selectEl, submitBtn, cancelBtn]);
+    const errEl = readyForm.error
+      ? reuseNode("ready-err", () => h("span", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== readyForm.error) el.textContent = readyForm.error;
+        })
+      : null;
+    patchChildren(formNode, [selectEl, submitBtn, cancelBtn, errEl]);
   }
 
   let listNode;
@@ -3582,68 +3701,50 @@ function renderReady(ctx) {
     const rows = ready.map((entry, idx) => {
       const upMove = idx > 0 ? orderForMove(idx, -1) : null;
       const upPayload = upMove && !mutationsDisabled() ? { items: upMove.ids } : { disabled: true, item: entry.id, dir: -1 };
-      const upKey = controlIdentityKey("ready-order", upPayload);
-      const upBtn = reuseNode(
-        upKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": upKey, "data-action": "ready-order" }, createIcon(doc, "chevron-up"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
+      const upBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:up`, upPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "up" },
+        disabled: idx === 0 || mutationsDisabled(),
+        ariaLabel: `Move ${entry.name} up`,
+        iconName: "chevron-up",
+        text: "",
+        onclick: () => {
+          if (!upMove) return;
+          void runAction({ key: `ready-order-${upMove.moved}`, action: "ready.order", payload: { items: upMove.ids }, summary: "Ready work order updated" });
         },
-        (el) => {
-          el.disabled = idx === 0 || mutationsDisabled();
-          const aria = `Move ${entry.name} up`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => {
-            if (!upMove) return;
-            void runAction({ key: `ready-order-${upMove.moved}`, action: "ready.order", payload: { items: upMove.ids }, summary: "Ready work order updated" });
-          };
-        },
-      );
+      });
 
       const downMove = idx < ready.length - 1 ? orderForMove(idx, 1) : null;
       const downPayload = downMove && !mutationsDisabled() ? { items: downMove.ids } : { disabled: true, item: entry.id, dir: 1 };
-      const downKey = controlIdentityKey("ready-order", downPayload);
-      const downBtn = reuseNode(
-        downKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": downKey, "data-action": "ready-order" }, createIcon(doc, "chevron-down"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
+      const downBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:down`, downPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "down" },
+        disabled: idx === ready.length - 1 || mutationsDisabled(),
+        ariaLabel: `Move ${entry.name} down`,
+        iconName: "chevron-down",
+        text: "",
+        onclick: () => {
+          if (!downMove) return;
+          void runAction({ key: `ready-order-${downMove.moved}`, action: "ready.order", payload: { items: downMove.ids }, summary: "Ready work order updated" });
         },
-        (el) => {
-          el.disabled = idx === ready.length - 1 || mutationsDisabled();
-          const aria = `Move ${entry.name} down`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => {
-            if (!downMove) return;
-            void runAction({ key: `ready-order-${downMove.moved}`, action: "ready.order", payload: { items: downMove.ids }, summary: "Ready work order updated" });
-          };
-        },
-      );
+      });
 
       const rmPayload = { item: entry.id };
-      const rmKey = controlIdentityKey("ready-remove", rmPayload);
-      const rmBtn = reuseNode(
-        rmKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": rmKey, "data-action": "ready-remove" }, createIcon(doc, "x"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          const aria = `Take ${entry.name} out`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () =>
-            void runAction({
-              key: `ready-rm-${entry.id}`,
-              action: "ready.remove",
-              payload: rmPayload,
-              summary: `${entry.name}: removed from ready work`,
-            });
-        },
-      );
+      const rmBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ready-remove", rmPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-remove", "data-ready-id": entry.id },
+        disabled: mutationsDisabled(),
+        ariaLabel: `Take ${entry.name} out`,
+        iconName: "x",
+        text: "",
+        onclick: () =>
+          void runAction({
+            key: `ready-rm-${entry.id}`,
+            action: "ready.remove",
+            payload: rmPayload,
+            summary: `${entry.name}: removed from ready work`,
+          }),
+      });
 
       const tools = reuseNode(`ready-tools:${entry.id}`, () => h("span", { class: "b-tools" }));
       patchChildren(tools, [upBtn, downBtn, rmBtn]);
@@ -3652,7 +3753,8 @@ function renderReady(ctx) {
       const orderSpan = li.children[0];
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
-      patchChildren(growSpan, [
+      const growSig = JSON.stringify([entry.name, entry.providers?.map((p) => p.name) ?? null, entry.state, entry.release, entry["next-try-at"]]);
+      patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
         entry.providers?.length ? h("span", { class: "b-dim" }, entry.providers.map((p) => p.name).join(", ")) : null,
         describeReadyState(entry),
@@ -3679,35 +3781,35 @@ function renderResets(ctx) {
   const resets = state.overview.resets ?? [];
   if (resets.length === 0) return null;
   const division = state.overview.division;
+  const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
+  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, r.pool ? poolNameById(division, r.pool) : null])), () =>
+    resets.map((reset) => {
+      const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
+      const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
+      const claimText = reset["claim-by"]
+        ? reset.because === "runs-out" && reset.pool
+          ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
+          : `Claim by ${formatLongTime(reset["claim-by"])}`
+        : null;
+      return h(
+        "li",
+        null,
+        createProviderMark(doc, reset.provider.id, 16),
+        h(
+          "span",
+          { class: "b-grow" },
+          h("b", null, label),
+          h("span", { class: "b-dim" }, expiry),
+          claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
+        ),
+      );
+    }),
+  );
   return renderSection(h, {
     id: "resets",
     title: "Resets to claim",
     reuseNode,
-    children: h(
-      "ul",
-      { class: "b-list" },
-      resets.map((reset) => {
-        const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
-        const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
-        const claimText = reset["claim-by"]
-          ? reset.because === "runs-out" && reset.pool
-            ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
-            : `Claim by ${formatLongTime(reset["claim-by"])}`
-          : null;
-        return h(
-          "li",
-          null,
-          createProviderMark(doc, reset.provider.id, 16),
-          h(
-            "span",
-            { class: "b-grow" },
-            h("b", null, label),
-            h("span", { class: "b-dim" }, expiry),
-            claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
-          ),
-        );
-      }),
-    ),
+    children: list,
   });
 }
 
@@ -3734,32 +3836,18 @@ function renderOverrides(ctx) {
     if (ov.state === "open") {
       const withdrawPayload = { override: ov.id };
       const poolIds = (ov.pools ?? []).map((p) => p.pool?.id ?? p.pool);
-      const withdrawKey = controlIdentityKey("withdraw-override", withdrawPayload, poolIds);
-      withdrawBtn = reuseNode(
-        withdrawKey,
-        () => {
-          const el = h("button", {
-            type: "button",
-            class: "b-btn",
-            "data-focus": withdrawKey,
-            "data-action": "withdraw-override",
-            "data-override-id": ov.id,
-          });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          syncButtonContent(doc, el, { text: "Withdraw" });
-          el._onPress = () =>
-            void runAction({
-              key: `withdraw-${ov.id}`,
-              action: "override.withdraw",
-              payload: withdrawPayload,
-              summary: `Override for ${ov.title ?? "thread"} withdrawn`,
-            });
-        },
-      );
+      withdrawBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("withdraw-override", withdrawPayload, poolIds), {
+        attrs: { "data-action": "withdraw-override", "data-override-id": ov.id },
+        disabled: mutationsDisabled(),
+        text: "Withdraw",
+        onclick: () =>
+          void runAction({
+            key: `withdraw-${ov.id}`,
+            action: "override.withdraw",
+            payload: withdrawPayload,
+            summary: `Override for ${ov.title ?? "thread"} withdrawn`,
+          }),
+      });
     }
 
     const row = reuseNode(`override-row:${ov.id}`, () => {
@@ -3794,15 +3882,12 @@ function renderPeople(ctx) {
   const { doc, h, reuseNode, state } = ctx;
   const operators = state.overview.operators ?? [];
   const pools = state.overview.division.pools ?? [];
-  return renderSection(h, {
-    id: "people",
-    title: "By person",
-    reuseNode,
-    children:
-      operators.length > 0
-        ? h(
-            "table",
-            { class: "b-small" },
+  const body =
+    operators.length > 0
+      ? patchWhenChanged(
+          reuseNode("people-table", () => h("table", { class: "b-small" })),
+          JSON.stringify([pools.map((p) => [p.id, p.provider, p.name]), operators]),
+          () => [
             h(
               "thead",
               null,
@@ -3828,8 +3913,14 @@ function renderPeople(ctx) {
                 ),
               ),
             ),
-          )
-        : h("p", { class: "b-empty" }, "None"),
+          ],
+        )
+      : reuseNode("people-empty", () => h("p", { class: "b-empty" }, "None"));
+  return renderSection(h, {
+    id: "people",
+    title: "By person",
+    reuseNode,
+    children: body,
   });
 }
 
@@ -3837,13 +3928,10 @@ function renderModels(ctx) {
   const { h, reuseNode, state } = ctx;
   const models = state.overview.models ?? [];
   if (models.length === 0) return null;
-  return renderSection(h, {
-    id: "models",
-    title: "Models",
-    reuseNode,
-    children: h(
-      "ul",
-      { class: "b-list" },
+  const list = patchWhenChanged(
+    reuseNode("models-list", () => h("ul", { class: "b-list" })),
+    JSON.stringify(models),
+    () =>
       models.map((m) => {
         const notes = [];
         if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
@@ -3855,7 +3943,12 @@ function renderModels(ctx) {
           h("span", { class: "b-dim b-num" }, `${m.requests} requests`),
         );
       }),
-    ),
+  );
+  return renderSection(h, {
+    id: "models",
+    title: "Models",
+    reuseNode,
+    children: list,
   });
 }
 
@@ -3863,25 +3956,51 @@ function renderModels(ctx) {
 // Environments section: joined workspaces, coding-agent hold states, join/repair commands,
 // hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
 function renderAgentState(ctx, agent, ws, firstRun) {
-  const { doc, h, state, getEnforcementMode, copyCommand } = ctx;
-  const lead = [createProviderMark(doc, agent.provider, 14), h("span", null, agent.name)];
+  const { doc, h, reuseNode, state, getEnforcementMode, copyCommand } = ctx;
   const info = describeState("agent", agent, getEnforcementMode(), { firstRun });
+  const key = `${ws.id}:${agent["provider-instance"]}`;
   const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
-  return h(
-    "li",
-    { "aria-label": info.spoken },
-    lead,
-    h("span", { class: `b-state b-${info.tone}` }, createIcon(doc, info.icon), info.text),
-    info.showRepair
-      ? h(
-          "div",
-          { class: "b-todo" },
-          `Run again on ${ws.name}:`,
-          renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand }),
-          agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null,
-        )
-      : null,
+  const li = reuseNode(
+    `env-agent:${key}`,
+    () => {
+      const mark = createProviderMark(doc, agent.provider, 14);
+      const nameEl = h("span");
+      const stateEl = h("span");
+      const el = h("li", null, mark, nameEl, stateEl);
+      el._els = { mark, nameEl, stateEl };
+      return el;
+    },
+    (el) => {
+      if (el.getAttribute("aria-label") !== info.spoken) el.setAttribute("aria-label", info.spoken);
+      const { nameEl, stateEl } = el._els;
+      if (nameEl.textContent !== agent.name) nameEl.textContent = agent.name;
+      const stateSig = `${info.tone}\0${info.icon}\0${info.text}`;
+      if (stateEl._sig !== stateSig) {
+        stateEl._sig = stateSig;
+        stateEl.className = `b-state b-${info.tone}`;
+        patchChildren(stateEl, [createIcon(doc, info.icon), doc.createTextNode(info.text)]);
+      }
+    },
   );
+  let todoNode = null;
+  if (info.showRepair) {
+    todoNode = reuseNode(`env-agent-todo:${key}`, () => {
+      const leadText = doc.createTextNode("");
+      const codexNote = agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null;
+      const div = h("div", { class: "b-todo" }, leadText);
+      div._els = { leadText, codexNote };
+      return div;
+    });
+    const leadStr = `Run again on ${ws.name}:`;
+    if (todoNode._els.leadText.nodeValue !== leadStr) todoNode._els.leadText.nodeValue = leadStr;
+    patchChildren(todoNode, [
+      todoNode._els.leadText,
+      renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand, reuseNode }),
+      todoNode._els.codexNote,
+    ]);
+  }
+  patchChildren(li, [li._els.mark, li._els.nameEl, li._els.stateEl, todoNode]);
+  return li;
 }
 
 function renderEnvironments(ctx, firstRun = false) {
@@ -3898,103 +4017,98 @@ function renderEnvironments(ctx, firstRun = false) {
           const rows = workspaces.map((ws) => {
             const keysText = ws["client-ids"]?.length ? `, Xolotl key ${ws["client-ids"].join(", ")}` : "";
             const holdPayload = { revision: revisionForPress(), workspace: ws.id, held: !ws.held };
-            const holdFocusId = controlIdentityKey("ws-hold", holdPayload);
-            const holdBtn = reuseNode(
-              holdFocusId,
-              () => {
-                const el = h("button", {
-                  type: "button",
-                  class: "b-link",
-                  "data-focus": holdFocusId,
-                  "data-action": "ws-hold",
-                  "data-workspace-id": ws.id,
+            const holdBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ws-hold", holdPayload), {
+              className: "b-link",
+              attrs: { "data-action": "ws-hold", "data-workspace-id": ws.id },
+              disabled: mutationsDisabled(),
+              ariaLabel: ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
+              text: ws.held ? "Only measure" : "Hold to budgets",
+              onclick: () => {
+                state.envError = null;
+                void startPress({
+                  scopeKey: `ws-hold-${ws.id}`,
+                  action: "workspace.hold",
+                  payload: holdPayload,
+                  label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
+                  summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
+                  onRefused: (refused) => {
+                    state.envError = { workspaceId: ws.id, message: refused.message };
+                  },
+                  onLocalError: (message) => {
+                    state.envError = { workspaceId: ws.id, message };
+                  },
                 });
-                el.addEventListener("click", () => el._onPress?.());
-                return el;
               },
-              (el) => {
-                el.disabled = mutationsDisabled();
-                const aria = ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`;
-                if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-                syncButtonContent(doc, el, { text: ws.held ? "Only measure" : "Hold to budgets" });
-                el._onPress = () => {
-                  state.envError = null;
-                  void startPress({
-                    scopeKey: `ws-hold-${ws.id}`,
-                    action: "workspace.hold",
-                    payload: holdPayload,
-                    label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                    summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                    onRefused: (refused) => {
-                      state.envError = { workspaceId: ws.id, message: refused.message };
-                    },
-                    onLocalError: (message) => {
-                      state.envError = { workspaceId: ws.id, message };
-                    },
-                  });
-                };
-              },
-            );
+            });
 
             const rmPayload = { revision: revisionForPress(), workspace: ws.id };
-            const rmFocusId = controlIdentityKey("ws-rm", rmPayload);
-            const rmBtn = reuseNode(
-              rmFocusId,
-              () => {
-                const el = h("button", {
-                  type: "button",
-                  class: "b-link",
-                  "data-focus": rmFocusId,
-                  "data-action": "ws-rm",
-                  "data-workspace-id": ws.id,
+            const rmBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ws-rm", rmPayload), {
+              className: "b-link",
+              attrs: { "data-action": "ws-rm", "data-workspace-id": ws.id },
+              disabled: mutationsDisabled(),
+              ariaLabel: `Remove ${ws.name}`,
+              text: "Remove",
+              onclick: () => {
+                state.envError = null;
+                void startPress({
+                  scopeKey: `ws-rm-${ws.id}`,
+                  action: "workspace.remove",
+                  payload: rmPayload,
+                  label: `${ws.name} removed`,
+                  summary: `${ws.name} removed`,
+                  onRefused: (refused) => {
+                    state.envError = { workspaceId: ws.id, message: refused.message };
+                  },
+                  onLocalError: (message) => {
+                    state.envError = { workspaceId: ws.id, message };
+                  },
                 });
-                el.addEventListener("click", () => el._onPress?.());
-                return el;
               },
-              (el) => {
-                el.disabled = mutationsDisabled();
-                const aria = `Remove ${ws.name}`;
-                if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-                syncButtonContent(doc, el, { text: "Remove" });
-                el._onPress = () => {
-                  state.envError = null;
-                  void startPress({
-                    scopeKey: `ws-rm-${ws.id}`,
-                    action: "workspace.remove",
-                    payload: rmPayload,
-                    label: `${ws.name} removed`,
-                    summary: `${ws.name} removed`,
-                    onRefused: (refused) => {
-                      state.envError = { workspaceId: ws.id, message: refused.message };
-                    },
-                    onLocalError: (message) => {
-                      state.envError = { workspaceId: ws.id, message };
-                    },
-                  });
-                };
-              },
-            );
+            });
 
             const linksSpan = reuseNode(`env-links:${ws.id}`, () => h("span", { class: "b-links" }));
             patchChildren(linksSpan, [holdBtn, rmBtn]);
 
+            let agentsNode;
+            if (ws.held) {
+              if (ws["coding-agents"]?.length) {
+                agentsNode = reuseNode(`env-agents:${ws.id}`, () => h("ul", { class: "b-agents" }), (el) => {
+                  const aria = `Coding agents on ${ws.name}`;
+                  if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+                });
+                patchChildren(agentsNode, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)));
+              } else if (mode === "not-applied") {
+                agentsNode = reuseNode(`env-not-applied:${ws.id}`, () => h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied"));
+              } else {
+                agentsNode = reuseNode(`env-held-note:${ws.id}`, () => h("span", null, "Held to budgets"), (el) => {
+                  el.className = mode === "unknown" ? "b-state b-muted" : "b-dim";
+                });
+              }
+            } else {
+              agentsNode = reuseNode(`env-measured-note:${ws.id}`, () => h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"));
+            }
+
+            const nameEl = reuseNode(`env-name:${ws.id}`, () => h("b"), (el) => {
+              if (el.textContent !== ws.name) el.textContent = ws.name;
+            });
+            const addrEl = reuseNode(`env-addr:${ws.id}`, () => h("span", { class: "b-dim" }), (el) => {
+              const text = `T3 Code ${ws.address}${keysText}`;
+              if (el.textContent !== text) el.textContent = text;
+            });
+            const unreachEl = ws["unreachable-since"]
+              ? reuseNode(`env-unreach:${ws.id}`, () => h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), doc.createTextNode("")), (el) => {
+                  const text = `Unreachable since ${formatShortTime(ws["unreachable-since"])}, new turns go ahead`;
+                  if (el.lastChild.nodeValue !== text) el.lastChild.nodeValue = text;
+                })
+              : null;
+            const errEl = state.envError?.workspaceId === ws.id
+              ? reuseNode(`env-err:${ws.id}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+                  if (el.textContent !== state.envError.message) el.textContent = state.envError.message;
+                })
+              : null;
+
             const growDiv = reuseNode(`env-grow:${ws.id}`, () => h("div", { class: "b-grow" }));
-            patchChildren(growDiv, [
-              h("b", null, ws.name),
-              h("span", { class: "b-dim" }, `T3 Code ${ws.address}${keysText}`),
-              ws["unreachable-since"]
-                ? h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Unreachable since ${formatShortTime(ws["unreachable-since"])}, new turns go ahead`)
-                : null,
-              ws.held
-                ? ws["coding-agents"]?.length
-                  ? h("ul", { class: "b-agents", "aria-label": `Coding agents on ${ws.name}` }, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)))
-                  : mode === "not-applied"
-                    ? h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied")
-                    : h("span", { class: mode === "unknown" ? "b-state b-muted" : "b-dim" }, "Held to budgets")
-                : h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"),
-              linksSpan,
-              state.envError?.workspaceId === ws.id ? h("p", { class: "b-error", role: "alert" }, state.envError.message) : null,
-            ]);
+            patchChildren(growDiv, [nameEl, addrEl, unreachEl, agentsNode, linksSpan, errEl]);
 
             const li = reuseNode(`env-row:${ws.id}`, () => h("li", { id: `env-${ws.id}` }, createIcon(doc, "server", "b-dim"), growDiv));
             patchChildren(li, [li.firstChild, growDiv]);
@@ -4005,16 +4119,12 @@ function renderEnvironments(ctx, firstRun = false) {
         })()
       : reuseNode("env-empty", () => h("p", { class: "b-empty" }, "None"));
 
-  return renderSection(h, {
-    id: "environments",
-    title: "Environments",
-    reuseNode,
-    children: [
-      wsListNode,
-      unjoined.length > 0
-        ? h(
-            "ul",
-            { class: "b-list" },
+  const unjoinedNode =
+    unjoined.length > 0
+      ? patchWhenChanged(
+          reuseNode("env-unjoined", () => h("ul", { class: "b-list" })),
+          JSON.stringify([pools.map((p) => [p.id, p.provider]), unjoined]),
+          () =>
             unjoined.map((item) =>
               h(
                 "li",
@@ -4030,9 +4140,14 @@ function renderEnvironments(ctx, firstRun = false) {
                 ),
               ),
             ),
-          )
-        : null,
-    ],
+        )
+      : null;
+
+  return renderSection(h, {
+    id: "environments",
+    title: "Environments",
+    reuseNode,
+    children: [wsListNode, unjoinedNode],
   });
 }
 
@@ -4158,6 +4273,19 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
     form.rowsOverview = nextOverview;
     form.rowsRevision = nextOverview?.division?.revision ?? null;
+  }
+
+  function reconcileAddSelectOnOverview(nextOverview) {
+    const form = state.addForm;
+    if (!form || !form.product || form.owner) return false;
+    const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+    if (hasProduct) return false;
+    form.product = null;
+    form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.effect = null;
+    form.previewedKey = null;
+    scheduleAddPreview(true, { keepConflict: true, resetSync: true });
+    return true;
   }
 
   function closeAddForm() {
@@ -4669,6 +4797,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
   return {
     openAddForm,
     closeAddForm,
+    reconcileAddSelectOnOverview,
     scheduleAddPreview,
     buildAddSubmitPayload,
     canSubmitAddForm,
@@ -4686,7 +4815,6 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
 
 function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
   const { doc, h, reuseNode, state, getPress, mutationsDisabled, setDraftEntry, buildShareSavePayload, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft, revisionForPress } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
   const sharePress = getPress("shares");
   const shareBusy = sharePress?.stage === "saving" || sharePress?.stage === "checking";
@@ -4722,26 +4850,34 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
     if (target) {
       actsNode = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
       patchChildren(actsNode, [
-        canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
-        reuseNode(
-          "cancel-shares-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = false;
-            el._onPress = clearDraft;
-          },
-        ),
+        canResetTarget
+          ? reuseButton(doc, h, reuseNode, `says-reset-one:${saysScope}`, {
+              focusId: null,
+              iconName: "undo-2",
+              text: `Same as everywhere, ${commonShareText}`,
+              disabled: mutationsDisabled(),
+              onclick: resetOne,
+            })
+          : null,
+        reuseButton(doc, h, reuseNode, "cancel-shares-btn", {
+          className: "b-btn b-ghost",
+          text: "Cancel",
+          onclick: clearDraft,
+        }),
       ]);
     }
-    patchChildren(saysEl, [
-      draft?.conflictMessage ? h("p", { class: "b-error", role: "alert" }, draft.conflictMessage) : null,
-      hint ? h("p", { class: "b-dim" }, hint) : null,
-      actsNode,
-    ]);
+    const conflictText = draft?.conflictMessage || (!target ? state.barConflictMessage : null);
+    const conflictEl = conflictText
+      ? reuseNode(`says-conflict:${saysScope}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== conflictText) el.textContent = conflictText;
+        })
+      : null;
+    const hintEl = hint
+      ? reuseNode(`says-hint:${saysScope}`, () => h("p", { class: "b-dim" }), (el) => {
+          if (el.textContent !== hint) el.textContent = hint;
+        })
+      : null;
+    patchChildren(saysEl, [conflictEl, hintEl, actsNode]);
     return saysEl;
   }
 
@@ -4798,71 +4934,64 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
   const saveKey = controlIdentityKey("save-shares", saveKeyPayload);
 
   const primaryBtn = limit
-    ? reuseNode(
-        "use-limit-btn",
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "use-limit-btn" });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = false;
-          el._onPress = () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true });
-          syncButtonContent(doc, el, { text: `Use ${pct(limit.share)}` });
-        },
-      )
+    ? reuseButton(doc, h, reuseNode, "use-limit-btn", {
+        className: "b-btn b-primary",
+        text: `Use ${pct(limit.share)}`,
+        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+      })
     : draft.previewError
-      ? reuseNode(
-          "retry-shares-preview-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "retry-shares-preview-btn" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = Boolean(sharePress) || draft.previewing;
-            el._onPress = () => retryDraftPreview();
-            syncButtonContent(doc, el, { iconName: "refresh-cw", text: "Retry preview" });
-          },
-        )
-      : reuseNode(
-          saveKey,
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "save-shares" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = !saveReady;
-            el._onPress = () => void saveDraft(builtSave);
-            syncButtonContent(doc, el, {
-              iconName: shareBusy ? "loader-circle" : null,
-              iconCls: shareBusy ? "spin" : "",
-              text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
-            });
-          },
-        );
+      ? reuseButton(doc, h, reuseNode, "retry-shares-preview-btn", {
+          className: "b-btn b-primary",
+          disabled: Boolean(sharePress) || draft.previewing,
+          iconName: "refresh-cw",
+          text: "Retry preview",
+          onclick: () => retryDraftPreview(),
+        })
+      : reuseButton(doc, h, reuseNode, saveKey, {
+          className: "b-btn b-primary",
+          attrs: { "data-action": "save-shares" },
+          disabled: !saveReady,
+          iconName: shareBusy ? "loader-circle" : null,
+          iconCls: shareBusy ? "spin" : "",
+          text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+          onclick: () => void saveDraft(builtSave),
+        });
 
-  const cancelBtn = reuseNode(
-    "cancel-shares-btn",
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = shareBusy;
-      el._onPress = clearDraft;
-    },
+  const cancelBtn = reuseButton(doc, h, reuseNode, "cancel-shares-btn", {
+    className: "b-btn b-ghost",
+    disabled: shareBusy,
+    text: "Cancel",
+    onclick: clearDraft,
+  });
+
+  const linesSig = JSON.stringify([
+    draft.conflictMessage,
+    [...draft.parseErrors.entries()],
+    draft.refusal?.message ?? null,
+    draft.effect ?? null,
+    draft.previewing,
+    sharePress?.stage ?? null,
+    draft.previewError,
+    draft.saveError,
+  ]);
+  const linesEl = patchWhenChanged(
+    reuseNode(`says-lines:${saysScope}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" })),
+    linesSig,
+    () => lines,
   );
-
-  const linesEl = reuseNode(`says-lines:${saysScope}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" }));
-  patchChildren(linesEl, lines);
 
   const actsEl = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
   patchChildren(actsEl, [
     primaryBtn,
-    canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(sharePress), onclick: resetOne }) : null,
+    canResetTarget
+      ? reuseButton(doc, h, reuseNode, `says-reset-one:${saysScope}`, {
+          focusId: null,
+          iconName: "undo-2",
+          text: "Same as everywhere",
+          disabled: mutationsDisabled() || Boolean(sharePress),
+          onclick: resetOne,
+        })
+      : null,
     cancelBtn,
   ]);
 
@@ -4871,8 +5000,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
 }
 
 function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -4919,11 +5047,14 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
   const barNode = state.loading
     ? h("i", { class: "b-skel", style: "block-size:76px" })
     : renderBar({
+        doc,
         h,
         root,
         reuseNode,
         shell,
         signal,
+        sessionId: getSessionId(),
+        baseDivision,
         division: displayDivision,
         poolId,
         vertical: state.narrow,
@@ -4934,6 +5065,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
         freshBudgetId,
         dragState: state.drag,
         registerActiveDrag,
+        onDragStart,
         onDragLive: (nextDrag) => {
           state.drag = nextDrag;
           render();
@@ -4946,6 +5078,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
+        onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
         onSave: () => void saveDraft(),
@@ -4964,7 +5097,13 @@ function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = nul
               : "Same as everywhere",
           extra:
             poolId && differingTargets.length > 0
-              ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
+              ? reuseButton(doc, h, reuseNode, `says-reset-pool:${poolId}`, {
+                  focusId: null,
+                  iconName: "undo-2",
+                  text: "Same as everywhere",
+                  disabled: mutationsDisabled(),
+                  onclick: resetPool,
+                })
               : null,
         })
       : null;
@@ -4993,139 +5132,142 @@ function renderAddBudget(ctx) {
   const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
   const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
 
+  const fk = form.key;
   const saysNodes = [];
   if (form.conflictMessage) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.conflictMessage));
+    saysNodes.push(
+      reuseNode(`add-conflict-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== form.conflictMessage) el.textContent = form.conflictMessage;
+      }),
+    );
   }
   if (form.plan?.estimate?.pools?.length) {
     const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
     const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
+    const planSig = JSON.stringify([estList, shareParsed?.ok && !form.refusal ? shortPools.map((ep) => [ep.pool, ep.needs - shareParsed.value]) : null]);
     saysNodes.push(
-      h(
-        "p",
-        null,
-        `Estimate ${estList}. `,
+      patchWhenChanged(reuseNode(`add-plan-p:${fk}`, () => h("p")), planSig, () => [
+        doc.createTextNode(`Estimate ${estList}. `),
         shareParsed?.ok && !form.refusal
           ? shortPools.length > 0
             ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)
             : h("span", { class: "b-success" }, "Covered.")
           : null,
-      ),
+      ]),
     );
   }
 
   if (form.shareText.trim() === "" && !form.tried) {
-    saysNodes.push(h("p", { class: "b-dim" }, `${pct(roomValue)} free`));
+    const text = `${pct(roomValue)} free`;
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-dim";
+        if (el.textContent !== text) el.textContent = text;
+      }),
+    );
   } else if (form.shareText.trim() === "" && form.tried) {
-    saysNodes.push(h("p", { class: "b-error" }, "Enter a share."));
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-error";
+        if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
+      }),
+    );
   } else if (shareParsed && !shareParsed.ok) {
-    saysNodes.push(h("p", { class: "b-error" }, shareParsed.message));
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-error";
+        if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
+      }),
+    );
   } else if (form.refusal) {
     const limit = form.refusal.limit;
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error" },
-        form.refusal.message,
-        limit
-          ? [
-              " ",
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "b-link b-strong",
-                  onclick: () => {
-                    form.shareText = String(limit.share);
-                    scheduleAddPreview(true);
-                  },
-                },
-                `Use ${pct(limit.share)}`,
-              ),
-            ]
-          : null,
-      ),
-    );
+    const p = reuseNode(`add-refusal-p:${fk}`, () => h("p", { class: "b-error" }, doc.createTextNode("")));
+    const msgNode = p.firstChild;
+    const leadText = limit ? `${form.refusal.message} ` : form.refusal.message;
+    if (msgNode.nodeValue !== leadText) msgNode.nodeValue = leadText;
+    const limitBtn = limit
+      ? reuseButton(doc, h, reuseNode, `add-use-limit:${fk}`, {
+          className: "b-link b-strong",
+          focusId: null,
+          text: `Use ${pct(limit.share)}`,
+          onclick: () => {
+            form.shareText = String(limit.share);
+            scheduleAddPreview(true);
+          },
+        })
+      : null;
+    patchChildren(p, [msgNode, limitBtn]);
+    saysNodes.push(p);
   } else if (form.effect) {
     const ch = form.effect.changes?.[0];
     const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
-    const lines = renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null });
-    saysNodes.push(h("p", null, lines, leftText));
+    const effSig = JSON.stringify([form.effect, leftText]);
+    saysNodes.push(
+      patchWhenChanged(reuseNode(`add-effect-p:${fk}`, () => h("p")), effSig, () => [
+        renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
+        leftText ? doc.createTextNode(leftText) : null,
+      ]),
+    );
 
     for (const offer of form.effect.offers ?? []) {
       const poolName = poolNameById(displayDivision, offer.pool);
-      saysNodes.push(
-        h(
-          "p",
-          { class: "b-info" },
-          `To keep open on ${poolName}: `,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "b-link b-strong",
-              onclick: () => {
-                form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
-                scheduleAddPreview(true);
-              },
-            },
-            `${pct(offer.share)} on ${poolName}`,
-          ),
-        ),
-      );
+      const p = reuseNode(`add-offer-p:${fk}:${offer.pool}`, () => h("p", { class: "b-info" }, doc.createTextNode("")));
+      const lead = `To keep open on ${poolName}: `;
+      if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+      const offerBtn = reuseButton(doc, h, reuseNode, `add-offer-btn:${fk}:${offer.pool}`, {
+        className: "b-link b-strong",
+        focusId: null,
+        text: `${pct(offer.share)} on ${poolName}`,
+        onclick: () => {
+          form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
+          scheduleAddPreview(true);
+        },
+      });
+      patchChildren(p, [p.firstChild, offerBtn]);
+      saysNodes.push(p);
     }
     for (const ex of form.exceptions) {
       const poolName = poolNameById(displayDivision, ex.pool);
-      saysNodes.push(
-        h(
-          "p",
-          { class: "b-info" },
-          `${pct(ex.share)} on ${poolName}. `,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "b-link b-strong",
-              onclick: () => {
-                form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
-                scheduleAddPreview(true);
-              },
-            },
-            "Same as everywhere",
-          ),
-        ),
-      );
+      const p = reuseNode(`add-ex-p:${fk}:${ex.pool}`, () => h("p", { class: "b-info" }, doc.createTextNode("")));
+      const lead = `${pct(ex.share)} on ${poolName}. `;
+      if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+      const exBtn = reuseButton(doc, h, reuseNode, `add-ex-btn:${fk}:${ex.pool}`, {
+        className: "b-link b-strong",
+        focusId: null,
+        text: "Same as everywhere",
+        onclick: () => {
+          form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
+          scheduleAddPreview(true);
+        },
+      });
+      patchChildren(p, [p.firstChild, exBtn]);
+      saysNodes.push(p);
     }
   } else if (form.previewing) {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+    saysNodes.push(reuseNode(`add-previewing-p:${fk}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…")));
   }
 
   if (addPress?.stage === "checking") {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+    saysNodes.push(reuseNode(`add-checking-p:${fk}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…")));
   } else if (form.previewError) {
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error", role: "alert" },
-        form.previewError,
-        " ",
-        h(
-          "button",
-          {
-            type: "button",
-            class: "b-link b-strong",
-            "data-focus": "retry-add-preview-btn",
-            onclick: () => scheduleAddPreview(true),
-          },
-          "Retry preview",
-        ),
-      ),
-    );
+    const p = reuseNode(`add-preview-err-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = `${form.previewError} `;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    const retryBtn = reuseButton(doc, h, reuseNode, "retry-add-preview-btn", {
+      className: "b-link b-strong",
+      text: "Retry preview",
+      onclick: () => scheduleAddPreview(true),
+    });
+    patchChildren(p, [p.firstChild, retryBtn]);
+    saysNodes.push(p);
   } else if (form.error) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
+    saysNodes.push(
+      reuseNode(`add-err-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== form.error) el.textContent = form.error;
+      }),
+    );
   }
 
-  const fk = form.key;
   const nameInput = reuseNode(
     "af-name",
     () => {
@@ -5147,7 +5289,9 @@ function renderAddBudget(ctx) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+    form.tried && !form.name.trim()
+      ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
   ]);
 
   let partOfField = null;
@@ -5160,13 +5304,12 @@ function renderAddBudget(ctx) {
         return el;
       },
       (el) => {
-        const sig = JSON.stringify(products.map((p) => [p.id, p.name]));
-        if (el._sig !== sig) {
-          el._sig = sig;
-          el.replaceChildren(h("option", { value: "" }, "None"), ...products.map((prod) => h("option", { value: prod.id }, prod.name)));
-        }
-        const nextVal = form.product ?? "";
-        if (safeActiveElement(root) !== el && el.value !== nextVal) el.value = nextVal;
+        syncSelectOptions(
+          h,
+          el,
+          [["", "None"], ...products.map((prod) => [prod.id, prod.name])],
+          form.product ?? "",
+        );
         el._onChange = (e) => {
           form.product = e.currentTarget.value || null;
           scheduleAddPreview(true);
@@ -5208,7 +5351,7 @@ function renderAddBudget(ctx) {
   const afSays = reuseNode(`add-says:${fk}`, () => h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }));
   patchChildren(afSays, saysNodes);
   const shareField = reuseNode(`add-f-share:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-share" }, "Share")));
-  patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
+  patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, reuseNode, stripKey: `add-strip:${fk}`, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
 
   let reserveField = null;
   if (form.first) {
@@ -5281,32 +5424,24 @@ function renderAddBudget(ctx) {
         };
   const addKey = controlIdentityKey("add-budget-submit", addKeyPayload);
 
-  const submitBtn = reuseNode(
-    addKey,
-    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": addKey, "data-action": "add-budget-submit" }),
-    (el) => {
-      el.disabled = !addCanSend;
-      el._payload = addCanSend ? addPayload : null;
-      syncButtonContent(doc, el, {
-        iconName: addBusy ? "loader-circle" : null,
-        iconCls: addBusy ? "spin" : "",
-        text: addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
-      });
-    },
-  );
+  const submitBtn = reuseButton(doc, h, reuseNode, addKey, {
+    type: "submit",
+    className: "b-btn b-primary",
+    attrs: { "data-action": "add-budget-submit" },
+    disabled: !addCanSend,
+    payload: addCanSend ? addPayload : null,
+    iconName: addBusy ? "loader-circle" : null,
+    iconCls: addBusy ? "spin" : "",
+    text: addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
+  });
 
-  const cancelBtn = reuseNode(
-    `add-cancel:${fk}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = addBusy;
-      el._onPress = closeAddForm;
-    },
-  );
+  const cancelBtn = reuseButton(doc, h, reuseNode, `add-cancel:${fk}`, {
+    className: "b-btn b-ghost",
+    focusId: null,
+    disabled: addBusy,
+    text: "Cancel",
+    onclick: closeAddForm,
+  });
 
   const footer = reuseNode(`add-footer:${fk}`, () => h("footer", { class: "b-acts" }));
   patchChildren(footer, [submitBtn, cancelBtn]);
@@ -5351,45 +5486,53 @@ function renderEditBudget(ctx, budget) {
   const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
+  const bid = formBudget.id;
   const saysNodes = [];
   if (editing.conflictMessage) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.conflictMessage));
+    saysNodes.push(
+      reuseNode(`edit-conflict-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.conflictMessage) el.textContent = editing.conflictMessage;
+      }),
+    );
   }
   if (editing.refusal) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.refusal.message));
+    saysNodes.push(
+      reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.refusal.message) el.textContent = editing.refusal.message;
+      }),
+    );
   } else if (editing.effect) {
     const lines = renderEffectLines({ h, division: displayDivision, effect: editing.effect, primaryTargetKey: `budget:${budget.id}` });
-    if (lines.length > 0) saysNodes.push(h("p", null, lines));
+    if (lines.length > 0) {
+      saysNodes.push(
+        patchWhenChanged(reuseNode(`edit-effect-p:${bid}`, () => h("p")), JSON.stringify(editing.effect), () => lines),
+      );
+    }
   } else if (editing.previewing) {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+    saysNodes.push(reuseNode(`edit-previewing-p:${bid}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…")));
   }
 
   if (editPress?.stage === "checking") {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…"));
+    saysNodes.push(reuseNode(`edit-checking-p:${bid}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…")));
   } else if (editing.previewError) {
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error", role: "alert" },
-        editing.previewError,
-        " ",
-        h(
-          "button",
-          {
-            type: "button",
-            class: "b-link b-strong",
-            "data-focus": `retry-edit-preview-btn-${budget.id}`,
-            onclick: () => scheduleEditPreview(true),
-          },
-          "Retry preview",
-        ),
-      ),
-    );
+    const p = reuseNode(`edit-preview-err-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = `${editing.previewError} `;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    const retryBtn = reuseButton(doc, h, reuseNode, `retry-edit-preview-btn-${budget.id}`, {
+      className: "b-link b-strong",
+      text: "Retry preview",
+      onclick: () => scheduleEditPreview(true),
+    });
+    patchChildren(p, [p.firstChild, retryBtn]);
+    saysNodes.push(p);
   } else if (editing.error) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.error));
+    saysNodes.push(
+      reuseNode(`edit-err-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.error) el.textContent = editing.error;
+      }),
+    );
   }
 
-  const bid = formBudget.id;
   const nameInput = reuseNode(
     `ef-name-${budget.id}`,
     () => {
@@ -5411,7 +5554,9 @@ function renderEditBudget(ctx, budget) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+    editing.tried && !editing.name.trim()
+      ? reuseNode(`edit-name-err:${bid}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
   ]);
 
   let saysEl = null;
@@ -5457,88 +5602,65 @@ function renderEditBudget(ctx, budget) {
       : { disabled: true, revision: revisionForPress(editing), budget: bid, name: editing.name.trim(), covers: currentCovers };
   const editKey = controlIdentityKey("edit-budget-submit", editKeyPayload);
 
-  const saveBtn = reuseNode(
-    editKey,
-    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": editKey, "data-action": "edit-budget-submit", "data-budget-id": bid }),
-    (el) => {
-      el.disabled = !editCanSend;
-      el._payload = editCanSend ? editPayload : null;
-      syncButtonContent(doc, el, {
-        iconName: editBusy ? "loader-circle" : null,
-        iconCls: editBusy ? "spin" : "",
-        text: editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
-      });
-    },
-  );
+  const saveBtn = reuseButton(doc, h, reuseNode, editKey, {
+    type: "submit",
+    className: "b-btn b-primary",
+    attrs: { "data-action": "edit-budget-submit", "data-budget-id": bid },
+    disabled: !editCanSend,
+    payload: editCanSend ? editPayload : null,
+    iconName: editBusy ? "loader-circle" : null,
+    iconCls: editBusy ? "spin" : "",
+    text: editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
+  });
 
-  const cancelBtn = reuseNode(
-    `edit-cancel:${bid}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = editBusy || removeBusy;
-      el._onPress = () => closeEditForm(budget.id);
-    },
-  );
+  const cancelBtn = reuseButton(doc, h, reuseNode, `edit-cancel:${bid}`, {
+    className: "b-btn b-ghost",
+    focusId: null,
+    disabled: editBusy || removeBusy,
+    text: "Cancel",
+    onclick: () => closeEditForm(budget.id),
+  });
 
   const removePayload = { revision: revisionForPress(editing), budget: bid };
-  const removeKey = controlIdentityKey("edit-budget-remove", removePayload);
-  const removeBtn = reuseNode(
-    removeKey,
-    () => {
-      const el = h("button", {
-        type: "button",
-        class: "b-btn b-ghost b-danger b-end",
-        "data-focus": removeKey,
-        "data-action": "edit-budget-remove",
-        "data-budget-id": bid,
-      });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = Boolean(editPress) || Boolean(removePress) || mutationsDisabled();
-      syncButtonContent(doc, el, {
-        iconName: removeBusy ? "loader-circle" : "trash-2",
-        iconCls: removeBusy ? "spin" : "",
-        text: removeBusy ? "Removing…" : "Remove budget",
-      });
-      el._onPress = () => {
-        if (!canSendChange()) return;
-        editing.conflictMessage = null;
-        editing.error = null;
-        void startPress({
-          scopeKey: `rm-budget-${bid}`,
-          action: "budget.remove",
-          payload: removePayload,
-          label: `Remove ${formBudget.name}`,
-          summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
-          onOk: () => {
-            state.openedBudgetId = null;
-            state.editForm = null;
-          },
-          onRefused: (refused) => {
-            if (state.editForm === editing) {
-              editing.effect = null;
-              editing.previewedKey = null;
-              if (refused.code === "division-changed") {
-                editing.conflictMessage = refused.message;
-                editing.rebasePending = true;
-              } else {
-                editing.error = refused.message;
-              }
+  const removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("edit-budget-remove", removePayload), {
+    className: "b-btn b-ghost b-danger b-end",
+    attrs: { "data-action": "edit-budget-remove", "data-budget-id": bid },
+    disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
+    iconName: removeBusy ? "loader-circle" : "trash-2",
+    iconCls: removeBusy ? "spin" : "",
+    text: removeBusy ? "Removing…" : "Remove budget",
+    onclick: () => {
+      if (!canSendChange()) return;
+      editing.conflictMessage = null;
+      editing.error = null;
+      void startPress({
+        scopeKey: `rm-budget-${bid}`,
+        action: "budget.remove",
+        payload: removePayload,
+        label: `Remove ${formBudget.name}`,
+        summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+        onOk: () => {
+          state.openedBudgetId = null;
+          state.editForm = null;
+        },
+        onRefused: (refused) => {
+          if (state.editForm === editing) {
+            editing.effect = null;
+            editing.previewedKey = null;
+            if (refused.code === "division-changed") {
+              editing.conflictMessage = refused.message;
+              editing.rebasePending = true;
+            } else {
+              editing.error = refused.message;
             }
-          },
-          onLocalError: (message) => {
-            if (state.editForm === editing) editing.error = message;
-          },
-        });
-      };
+          }
+        },
+        onLocalError: (message) => {
+          if (state.editForm === editing) editing.error = message;
+        },
+      });
     },
-  );
+  });
 
   const footer = reuseNode(`edit-footer:${bid}`, () => h("footer", { class: "b-acts" }));
   patchChildren(footer, [saveBtn, cancelBtn, removeBtn]);
@@ -5600,7 +5722,7 @@ function spokenSlice(slice, mode = "confirmed") {
 }
 
 function renderCourse(ctx, budget, division) {
-  const { doc, h, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
+  const { doc, h, reuseNode, getEnforcementMode, mutationsDisabled, startTypingShare } = ctx;
   const mode = getEnforcementMode();
   const pools = division.pools ?? [];
   const estimate = budget.estimate;
@@ -5627,25 +5749,24 @@ function renderCourse(ctx, budget, division) {
     const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
     const offer = estimate["offers-share"];
     if (tasksText || offer !== null) {
-      nodes.push(
-        h(
-          "p",
-          { class: "b-inline" },
-          tasksText ? h("span", null, tasksText) : null,
-          offer !== null
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  class: "b-link b-strong",
-                  disabled: mutationsDisabled(),
-                  onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
-                },
-                `Raise to ${pct(offer)}`,
-              )
-            : null,
-        ),
-      );
+      const offerP = reuseNode(`course-offer:${budget.id}`, () => h("p", { class: "b-inline" }));
+      const tasksSpan = tasksText
+        ? reuseNode(`course-tasks:${budget.id}`, () => h("span"), (el) => {
+            if (el.textContent !== tasksText) el.textContent = tasksText;
+          })
+        : null;
+      const raiseBtn =
+        offer !== null
+          ? reuseButton(doc, h, reuseNode, `course-raise:${budget.id}`, {
+              className: "b-link b-strong",
+              focusId: null,
+              disabled: mutationsDisabled(),
+              text: `Raise to ${pct(offer)}`,
+              onclick: () => startTypingShare({ kind: "budget", budget: budget.id }, "row", null, String(offer)),
+            })
+          : null;
+      patchChildren(offerP, [tasksSpan, raiseBtn]);
+      nodes.push(offerP);
     }
   }
 
@@ -5686,10 +5807,9 @@ function renderCourse(ctx, budget, division) {
     const workParts = estPool?.used?.length ? estPool.used : null;
     const forecastExtra = estPool ? estPool["still-needs"] : slice.forecast !== null && slice.forecast > slice.used ? Math.min(slice.forecast, maxScale) - slice.used : 0;
 
+    const estSig = JSON.stringify([pool.provider, pool.name, slice, estPool, maxScale, mode, nowSummary, loanParts]);
     nodes.push(
-      h(
-        "div",
-        { class: "b-est" },
+      patchWhenChanged(reuseNode(`course-est:${budget.id}:${pool.id}`, () => h("div", { class: "b-est" })), estSig, () => [
         h(
           "div",
           { class: "b-est-top" },
@@ -5726,58 +5846,44 @@ function renderCourse(ctx, budget, division) {
             )
           : null,
         loanParts.length > 0 ? h("p", { class: "b-loan" }, loanParts.map((text) => h("span", null, text))) : null,
-      ),
+      ]),
     );
   }
-  return h("div", { class: "b-course" }, nodes);
+  const courseEl = reuseNode(`course:${budget.id}`, () => h("div", { class: "b-course" }));
+  patchChildren(courseEl, nodes);
+  return courseEl;
 }
 
 function renderLendsSwitch(ctx, budget) {
-  const { h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
+  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
   const busy = hasOpenPress(`lends-${budget.id}`);
   const next = !budget.lends;
   const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next };
-  const lendsKey = controlIdentityKey("lends", payload);
-  return reuseNode(
-    lendsKey,
-    () => {
-      const el = h(
-        "button",
-        {
-          type: "button",
-          class: "b-switch",
-          role: "switch",
-          "data-focus": lendsKey,
-          "data-action": "lends",
-          "data-budget-id": budget.id,
+  return reuseButton(doc, h, reuseNode, controlIdentityKey("lends", payload), {
+    className: "b-switch",
+    role: "switch",
+    attrs: { "data-action": "lends", "data-budget-id": budget.id },
+    ariaChecked: String(Boolean(budget.lends)),
+    disabled: mutationsDisabled() || busy,
+    createChildren: () => h("i"),
+    text: "Lends unused share",
+    onclick: () => {
+      state.detailError = null;
+      void startPress({
+        scopeKey: `lends-${budget.id}`,
+        action: "lending.save",
+        payload,
+        label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+        summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
+        onRefused: (refused) => {
+          state.detailError = { budgetId: budget.id, message: refused.message };
         },
-        h("i"),
-        "Lends unused share",
-      );
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
+        onLocalError: (message) => {
+          state.detailError = { budgetId: budget.id, message };
+        },
+      });
     },
-    (el) => {
-      el.setAttribute("aria-checked", String(Boolean(budget.lends)));
-      el.disabled = mutationsDisabled() || busy;
-      el._onPress = () => {
-        state.detailError = null;
-        void startPress({
-          scopeKey: `lends-${budget.id}`,
-          action: "lending.save",
-          payload,
-          label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-          summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-          onRefused: (refused) => {
-            state.detailError = { budgetId: budget.id, message: refused.message };
-          },
-          onLocalError: (message) => {
-            state.detailError = { budgetId: budget.id, message };
-          },
-        });
-      };
-    },
-  );
+  });
 }
 
 function renderDetail(ctx, budget, division) {
@@ -5797,19 +5903,12 @@ function renderDetail(ctx, budget, division) {
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
   const held = mode === "not-applied" ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
 
-  const editBtn = reuseNode(
-    `edit-btn-${budget.id}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn", "data-focus": `edit-btn-${budget.id}` });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = mutationsDisabled();
-      syncButtonContent(doc, el, { iconName: "pencil", text: "Edit budget" });
-      el._onPress = () => openEditForm(budget);
-    },
-  );
+  const editBtn = reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
+    disabled: mutationsDisabled(),
+    iconName: "pencil",
+    text: "Edit budget",
+    onclick: () => openEditForm(budget),
+  });
 
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
   patchChildren(acts, [renderLendsSwitch(ctx, budget), editBtn]);
@@ -5823,22 +5922,26 @@ function renderDetail(ctx, budget, division) {
   const heldWrap = held.length > 0 ? reuseNode(`detail-held:${budget.id}`, () => h("div", null, h("h3", null, "Held"))) : null;
   if (heldWrap) patchChildren(heldWrap, [heldWrap.firstChild, renderHeldList(ctx, held, `budget:${budget.id}`)]);
 
-  const detail = reuseNode(`detail:${budget.id}`, () => h("div", { class: "b-detail" }));
-  patchChildren(detail, [
-    top,
+  const narrowedEl =
     narrowedPools.length > 0
-      ? h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span", null, `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`))
-      : null,
-    state.detailError?.budgetId === budget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
-    !hasEpics ? renderCourse(ctx, budget, division) : null,
-    heldWrap,
-  ]);
+      ? reuseNode(`detail-narrowed:${budget.id}`, () => h("p", { class: "b-line b-warning" }, createIcon(doc, "gauge"), h("span")), (el) => {
+          const text = `${andList(narrowedPools.map((p) => p.name))}: furthest ahead of its line, automation one at a time`;
+          if (el.children[1].textContent !== text) el.children[1].textContent = text;
+        })
+      : null;
+  const errEl =
+    state.detailError?.budgetId === budget.id
+      ? reuseNode(`detail-err:${budget.id}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== state.detailError.message) el.textContent = state.detailError.message;
+        })
+      : null;
+  const detail = reuseNode(`detail:${budget.id}`, () => h("div", { class: "b-detail" }));
+  patchChildren(detail, [top, narrowedEl, errEl, !hasEpics ? renderCourse(ctx, budget, division) : null, heldWrap]);
   return detail;
 }
 
 function renderProjectRow(ctx, ws, project, firstRun) {
   const { doc, h, reuseNode, state, mutationsDisabled, openAddForm } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const key = `project:${ws.id}/${project.id}`;
   const li = reuseNode(`proj-row:${ws.id}/${project.id}`, () => h("li"));
   if (state.addForm?.key === key) {
@@ -5849,27 +5952,34 @@ function renderProjectRow(ctx, ws, project, firstRun) {
   li.className = "";
   const pools = state.overview.division.pools;
   const usedOn = (poolId) => project.used.find((u) => u.pool === poolId)?.used ?? 0;
-  patchChildren(li, [
-    h("span", { class: "b-grow" }, h("b", null, project.name), h("span", { class: "b-dim" }, `on ${ws.name}`)),
-    h(
-      "span",
-      { class: "b-uses" },
-      pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
-    ),
-    btn({
-      text: "Add budget",
-      disabled: mutationsDisabled(),
-      ariaLabel: `Add a budget for ${project.name}`,
-      focusId: `add-proj-${ws.id}-${project.id}`,
-      onclick: () =>
-        openAddForm({
-          key,
-          name: project.name,
-          covers: [{ kind: "project", workspace: ws.id, project: project.id }],
-          first: firstRun,
-        }),
-    }),
-  ]);
+  const growEl = reuseNode(`proj-grow:${ws.id}/${project.id}`, () => h("span", { class: "b-grow" }, h("b"), h("span", { class: "b-dim" })), (el) => {
+    if (el.children[0].textContent !== project.name) el.children[0].textContent = project.name;
+    const onText = `on ${ws.name}`;
+    if (el.children[1].textContent !== onText) el.children[1].textContent = onText;
+  });
+  const usesSig = JSON.stringify(pools.map((p) => [p.id, p.provider, usedOn(p.id)]));
+  const usesEl = reuseNode(`proj-uses:${ws.id}/${project.id}`, () => h("span", { class: "b-uses" }), (el) => {
+    if (el._sig !== usesSig) {
+      el._sig = usesSig;
+      patchChildren(
+        el,
+        pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
+      );
+    }
+  });
+  const addBtn = reuseButton(doc, h, reuseNode, `add-proj-${ws.id}-${project.id}`, {
+    text: "Add budget",
+    disabled: mutationsDisabled(),
+    ariaLabel: `Add a budget for ${project.name}`,
+    onclick: () =>
+      openAddForm({
+        key,
+        name: project.name,
+        covers: [{ kind: "project", workspace: ws.id, project: project.id }],
+        first: firstRun,
+      }),
+  });
+  patchChildren(li, [growEl, usesEl, addBtn]);
   return li;
 }
 
@@ -5885,11 +5995,14 @@ function renderLoose(ctx, unassignedBudget) {
   }
   const top = reuseNode("detail-top:unassigned", () => h("div", { class: "b-detail-top" }, h("span")));
   patchChildren(top, [top.firstChild, renderLendsSwitch(ctx, unassignedBudget)]);
+  const errEl =
+    state.detailError?.budgetId === unassignedBudget.id
+      ? reuseNode("detail-err:unassigned", () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== state.detailError.message) el.textContent = state.detailError.message;
+        })
+      : null;
   const box = reuseNode("detail:unassigned", () => h("div", { class: "b-detail b-loose" }));
-  patchChildren(box, [
-    top,
-    state.detailError?.budgetId === unassignedBudget.id ? h("p", { class: "b-error", role: "alert" }, state.detailError.message) : null,
-  ]);
+  patchChildren(box, [top, errEl]);
   let listNode;
   if (looseProjects.length > 0) {
     listNode = reuseNode("loose-projects", () => h("ul", { class: "b-list b-projects b-nest" }));
@@ -5912,23 +6025,31 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
   const differs = editable && bp.differs;
   const showOf = cellShare !== rowShare || isTyping;
 
-  const numberLine = h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
-  // Broam's `BudgetOnPool` has no whole-product `line` (only `own.line` for Everything else).
-  const mini = renderMini(h, {
-    used: cellUsed,
-    share: cellShare,
-    forecast: wholeRow ? bp.forecast : slice.forecast,
-    line: wholeRow ? null : slice.line,
-    borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
-  });
-  const status = wholeRow ? null : renderSliceStatus(ctx, slice);
-  const differsTag = differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
+  const cellSig = JSON.stringify([cellUsed, cellShare, showOf, isTyping, wholeRow ? bp.forecast : slice.forecast, wholeRow ? null : slice.line, wholeRow ? 0 : slice.loan?.borrowed ?? 0, wholeRow ? null : slice.state, wholeRow ? null : slice["reopens-at"], mode, differs]);
+  const buildVisuals = () => [
+    renderMini(h, {
+      used: cellUsed,
+      share: cellShare,
+      forecast: wholeRow ? bp.forecast : slice.forecast,
+      line: wholeRow ? null : slice.line,
+      borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
+    }),
+    wholeRow ? null : renderSliceStatus(ctx, slice),
+    differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
+  ];
+  const buildNumberLine = () =>
+    h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
 
   if (isTyping) {
+    const numEl = patchWhenChanged(reuseNode(`cell-typing-num:${key}:${pool.id}`, () => h("span", { class: "b-num" })), `${cellUsed}\0${showOf}`, () => [
+      doc.createTextNode(pct(cellUsed)),
+      showOf ? h("span", { class: "b-dim" }, " of ") : null,
+    ]);
     const inlineWrap = reuseNode(`cell-inline:${key}:${pool.id}`, () => h("span", { class: "b-inline" }));
     patchChildren(inlineWrap, [
-      numberLine,
+      numEl,
       renderShareControl({
+        doc,
         h,
         root,
         reuseNode,
@@ -5945,30 +6066,26 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
       }),
     ]);
     const cellEl = reuseNode(`cell-typing:${key}:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
-    patchChildren(cellEl, [inlineWrap, mini, status, differsTag]);
+    if (cellEl._metaSig !== cellSig) {
+      cellEl._metaSig = cellSig;
+      cellEl._metaNodes = buildVisuals();
+    }
+    patchChildren(cellEl, [inlineWrap, ...cellEl._metaNodes]);
     return cellEl;
   }
 
   if (!editable) {
-    return h("div", { class: "b-cell b-still" }, numberLine, mini, status, differsTag);
+    return patchWhenChanged(reuseNode(`cell-still:${budget.id}:${pool.id}`, () => h("div", { class: "b-cell b-still" })), cellSig, () => [buildNumberLine(), ...buildVisuals()]);
   }
 
   const cellKey = `cell-${key}-${pool.id}`;
-  return reuseNode(
-    cellKey,
-    () => {
-      const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = mutationsDisabled();
-      const aria = `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`;
-      if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-      el._onPress = () => startTypingShare(target, "row", pool.id);
-      patchChildren(el, [numberLine, mini, status, differsTag, createIcon(doc, "pencil", "b-pen")]);
-    },
-  );
+  return reuseButton(doc, h, reuseNode, cellKey, {
+    className: "b-cell",
+    disabled: mutationsDisabled(),
+    ariaLabel: `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`,
+    onclick: () => startTypingShare(target, "row", pool.id),
+    update: (btn) => patchWhenChanged(btn, cellSig, () => [buildNumberLine(), ...buildVisuals(), createIcon(doc, "pencil", "b-pen")]),
+  });
 }
 
 function renderRows(ctx, { baseDivision, displayDivision }) {
@@ -5986,25 +6103,26 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
     const open = state.openedBudgetId === id;
 
     const labelNode = twist
-      ? reuseNode(
-          `twist-${id}`,
-          () => {
-            const el = h("button", { type: "button", class: "b-name b-twist", "data-focus": `twist-${id}` });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
+      ? reuseButton(doc, h, reuseNode, `twist-${id}`, {
+          className: "b-name b-twist",
+          ariaExpanded: String(open),
+          iconName: open ? "chevron-down" : "chevron-right",
+          text: name,
+          onclick: () => {
+            state.openedBudgetId = open ? null : id;
+            state.detailError = null;
+            if (state.editForm) closeEditForm();
+            else render();
           },
-          (el) => {
-            el.setAttribute("aria-expanded", String(open));
-            syncButtonContent(doc, el, { iconName: open ? "chevron-down" : "chevron-right", text: name });
-            el._onPress = () => {
-              state.openedBudgetId = open ? null : id;
-              state.detailError = null;
-              if (state.editForm) closeEditForm();
-              else render();
-            };
-          },
-        )
-      : h("span", { class: "b-plain", title }, name);
+        })
+      : reuseNode(`row-plain:${id}`, () => h("span", { class: "b-plain" }), (el) => {
+          if (el.textContent !== name) el.textContent = name;
+          if (title) {
+            if (el.getAttribute("title") !== title) el.setAttribute("title", title);
+          } else if (el.hasAttribute("title")) {
+            el.removeAttribute("title");
+          }
+        });
 
     const shareNode =
       shareValue === null
@@ -6013,6 +6131,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
           ? h("i", { class: "b-skel", style: "inline-size:36px" })
           : target
             ? renderShareControl({
+                doc,
                 h,
                 root,
                 reuseNode,
@@ -6028,7 +6147,20 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
                 onSave: () => void saveDraft(),
                 onCancel: clearDraft,
               })
-            : h("span", { class: "d-num d-still" }, pct(shareValue));
+            : reuseNode(`row-share-still:${id}`, () => h("span", { class: "d-num d-still" }), (el) => {
+                const t = pct(shareValue);
+                if (el.textContent !== t) el.textContent = t;
+              });
+
+    const keepsTag = keeps ? reuseNode(`row-keeps:${id}`, () => h("span", { class: "b-tag" }, "Keeps")) : null;
+    const countTag =
+      count > 0
+        ? reuseNode(`row-count:${id}`, () => h("span"), (el) => {
+            if (el.className !== countCls) el.className = countCls;
+            const text = `${count} held`;
+            if (el.textContent !== text) el.textContent = text;
+          })
+        : null;
 
     const saysNode = typing
       ? renderSays(ctx, {
@@ -6050,12 +6182,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
       const topEl = reuseNode(`c-top:${id}`, () => h("div", { class: "c-top" }));
       const endEl = reuseNode(`c-end:${id}`, () => h("span", { class: "b-end" }));
       patchChildren(endEl, [shareNode]);
-      patchChildren(topEl, [
-        labelNode,
-        keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-        count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-        endEl,
-      ]);
+      patchChildren(topEl, [labelNode, keepsTag, countTag, endEl]);
 
       const usesEl = reuseNode(`c-uses:${id}`, () => h("div", { class: "c-uses" }));
       const useChildren = [];
@@ -6085,11 +6212,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
           else el.removeAttribute("class");
         },
       );
-      patchChildren(thEl, [
-        labelNode,
-        keeps ? h("span", { class: "b-tag" }, "Keeps") : null,
-        count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-      ]);
+      patchChildren(thEl, [labelNode, keepsTag, countTag]);
 
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);
@@ -6230,6 +6353,7 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
         const cellEl = reuseNode(`cell-typing:reserve:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
         patchChildren(cellEl, [
           renderShareControl({
+            doc,
             h,
             root,
             reuseNode,
@@ -6248,25 +6372,19 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
         return cellEl;
       }
       const cellKey = `cell-reserve-${pool.id}`;
-      return reuseNode(
-        cellKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          const aria = `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => startTypingShare({ kind: "reserve" }, "row", pool.id);
-          patchChildren(el, [
+      const resSig = JSON.stringify([rp.left, rp.share, rp.differs]);
+      return reuseButton(doc, h, reuseNode, cellKey, {
+        className: "b-cell",
+        disabled: mutationsDisabled(),
+        ariaLabel: `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`,
+        onclick: () => startTypingShare({ kind: "reserve" }, "row", pool.id),
+        update: (btn) =>
+          patchWhenChanged(btn, resSig, () => [
             h("span", { class: "b-num" }, rp.left !== null ? [pct(rp.left), " ", h("span", { class: "b-dim" }, "left")] : pct(rp.share)),
             rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
             createIcon(doc, "pencil", "b-pen"),
-          ]);
-        },
-      );
+          ]),
+      });
     },
   });
 
@@ -6281,12 +6399,14 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
       dim: true,
       title: "Outside your environments",
       renderCell: (pool) =>
-        h(
-          "div",
-          { class: "b-cell b-still" },
-          h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
-          pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
-          pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
+        patchWhenChanged(
+          reuseNode(`cell-outside:${pool.id}`, () => h("div", { class: "b-cell b-still" })),
+          JSON.stringify([pool.outside, pool["before-measuring"], pool["not-divided"]]),
+          () => [
+            h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
+            pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
+            pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
+          ],
         ),
     });
   }
@@ -6376,8 +6496,49 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     };
   }
 
+  function availableNewCapTypes(overview) {
+    const capped = new Set((overview?.division?.caps ?? []).map((c) => c["work-type"]));
+    const seen = (overview?.["work-types"] ?? []).map((w) => w["work-type"]).filter((s) => !capped.has(s));
+    const defaults = ["building", "review", "orchestration", "dependency-updates"].filter((s) => !capped.has(s));
+    return [...new Set([...seen, ...defaults])];
+  }
+
+  function reconcileCapSelectOnOverview(nextOverview) {
+    const cap = state.capEdit;
+    if (!cap || cap.workType !== null) return false;
+    if (!cap.selectedType || cap.selectedType === "__custom__") return false;
+    const choices = availableNewCapTypes(nextOverview);
+    if (choices.includes(cap.selectedType)) return false;
+    capPreviewController?.abort();
+    clearCapTimer();
+    cap.selectedType = choices[0] ?? "__custom__";
+    cap.text = "";
+    cap.clear = false;
+    cap.effect = null;
+    cap.previewedKey = null;
+    cap.previewing = false;
+    cap.refusal = null;
+    cap.parseError = null;
+    cap.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    cap.rowsOverview = nextOverview;
+    cap.rowsRevision = nextOverview?.division?.revision ?? null;
+    return true;
+  }
+
   function rebaseCapEdit(cap, nextOverview) {
     const prevOverview = cap.rowsOverview ?? nextOverview;
+    if (cap.workType === null && cap.selectedType && cap.selectedType !== "__custom__") {
+      const choices = availableNewCapTypes(nextOverview);
+      if (!choices.includes(cap.selectedType)) {
+        cap.selectedType = choices[0] ?? "__custom__";
+        cap.text = "";
+        cap.clear = false;
+        cap.conflictMessage = DIVISION_CHANGED_MESSAGE;
+        cap.rowsOverview = nextOverview;
+        cap.rowsRevision = nextOverview?.division?.revision ?? null;
+        return;
+      }
+    }
     const workType = resolvedCapWorkType(cap);
     if (workType) {
       const target = { kind: "type-cap", "work-type": workType };
@@ -6545,12 +6706,11 @@ function createLimitsController({ host, signal, state, canSendChange, hasOpenPre
     clearCapTimer();
   }
 
-  return { openCapEdit, closeCapEdit, resolvedCapWorkType, buildCapSavePayload, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
+  return { openCapEdit, closeCapEdit, resolvedCapWorkType, buildCapSavePayload, reconcileCapSelectOnOverview, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, dispose };
 }
 
 function renderLimits(ctx, division) {
   const { doc, h, root, reuseNode, state, getPress, getEnforcementMode, mutationsDisabled, openCapEdit, closeCapEdit, resolvedCapWorkType, buildCapSavePayload, scheduleCapPreview, canSaveCap, previewCapClear, submitCapChange, revisionForPress } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const pools = division.pools ?? [];
   const caps = division.caps ?? [];
@@ -6664,9 +6824,11 @@ function renderLimits(ctx, division) {
           };
     const capSaveKey = controlIdentityKey("cap-save", capKeyPayload);
 
+    const saysKey = existingCap ? existingCap["work-type"] : "new";
     const primary = limit
-      ? btn({
-          kind: "b-primary",
+      ? reuseButton(doc, h, reuseNode, `cap-use-limit:${saysKey}`, {
+          className: "b-btn b-primary",
+          focusId: null,
           text: `Use ${pct(limit.share)}`,
           onclick: () => {
             capEdit.clear = false;
@@ -6675,61 +6837,74 @@ function renderLimits(ctx, division) {
           },
         })
       : capEdit.previewError
-        ? reuseNode(
-            "retry-cap-preview-btn",
-            () => {
-              const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "retry-cap-preview-btn" });
-              el.addEventListener("click", () => el._onPress?.());
-              return el;
-            },
-            (el) => {
-              el.disabled = Boolean(capPress) || capEdit.previewing;
-              el._onPress = () => scheduleCapPreview(true);
-              syncButtonContent(doc, el, { iconName: "refresh-cw", text: "Retry preview" });
-            },
-          )
-        : reuseNode(
-            capSaveKey,
-            () => {
-              const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": capSaveKey, "data-action": "cap-save" });
-              el.addEventListener("click", () => el._onPress?.());
-              return el;
-            },
-            (el) => {
-              el.disabled = !capCanSend;
-              el._onPress = () => void submitCapChange(capPayload);
-              syncButtonContent(doc, el, {
-                iconName: capBusy ? "loader-circle" : null,
-                iconCls: capBusy ? "spin" : "",
-                text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
-              });
-            },
-          );
+        ? reuseButton(doc, h, reuseNode, "retry-cap-preview-btn", {
+            className: "b-btn b-primary",
+            disabled: Boolean(capPress) || capEdit.previewing,
+            iconName: "refresh-cw",
+            text: "Retry preview",
+            onclick: () => scheduleCapPreview(true),
+          })
+        : reuseButton(doc, h, reuseNode, capSaveKey, {
+            className: "b-btn b-primary",
+            attrs: { "data-action": "cap-save" },
+            disabled: !capCanSend,
+            iconName: capBusy ? "loader-circle" : null,
+            iconCls: capBusy ? "spin" : "",
+            text: capPress?.stage === "checking" ? "Checking…" : capPress?.stage === "saving" ? "Saving…" : existingCap ? "Save" : "Add limit",
+            onclick: () => void submitCapChange(capPayload),
+          });
 
-    const saysKey = existingCap ? existingCap["work-type"] : "new";
-    const linesEl = reuseNode(`cap-says-lines:${saysKey}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" }));
-    patchChildren(linesEl, lines);
-
-    const cancelBtn = reuseNode(
-      `cap-cancel:${saysKey}`,
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = capBusy;
-        el._onPress = closeCapEdit;
-      },
+    const linesSig = JSON.stringify([
+      capEdit.conflictMessage,
+      capEdit.parseError,
+      capEdit.refusal?.message ?? null,
+      capEdit.effect ?? null,
+      capEdit.previewing,
+      capEdit.poolId,
+      existingCap?.share ?? null,
+      wtInfo?.used ?? null,
+      capEdit.clear,
+      capEdit.text,
+      capPress?.stage ?? null,
+      capEdit.previewError,
+      capEdit.error,
+    ]);
+    const linesEl = patchWhenChanged(
+      reuseNode(`cap-says-lines:${saysKey}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" })),
+      linesSig,
+      () => lines,
     );
+
+    const cancelBtn = reuseButton(doc, h, reuseNode, `cap-cancel:${saysKey}`, {
+      className: "b-btn b-ghost",
+      focusId: null,
+      disabled: capBusy,
+      text: "Cancel",
+      onclick: closeCapEdit,
+    });
 
     const actsEl = reuseNode(`cap-says-acts:${saysKey}`, () => h("div", { class: "b-acts" }));
     patchChildren(actsEl, [
       primary,
-      capPool?.differs && !capEdit.clear ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear }) : null,
+      capPool?.differs && !capEdit.clear
+        ? reuseButton(doc, h, reuseNode, `cap-same-everywhere:${saysKey}`, {
+            focusId: null,
+            iconName: "undo-2",
+            text: "Same as everywhere",
+            disabled: mutationsDisabled() || Boolean(capPress),
+            onclick: previewCapClear,
+          })
+        : null,
       cancelBtn,
       existingCap && !capEdit.poolId && !capEdit.clear
-        ? btn({ kind: "b-ghost b-danger", iconName: "trash-2", text: "Remove limit", disabled: mutationsDisabled() || Boolean(capPress), onclick: previewCapClear })
+        ? reuseButton(doc, h, reuseNode, `cap-remove-limit:${saysKey}`, {
+            className: "b-btn b-ghost b-danger",
+            focusId: null,
+            iconName: "trash-2",
+            text: "Remove limit",
+            disabled: mutationsDisabled() || Boolean(capPress),
+            onclick: previewCapClear,
+          })
         : null,
     ]);
 
@@ -6738,19 +6913,12 @@ function renderLimits(ctx, division) {
     return saysEl;
   };
 
-  const addButton = reuseNode(
-    "add-limit-btn",
-    () => {
-      const el = h("button", { type: "button", class: "b-btn", "data-focus": "add-limit-btn" });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = mutationsDisabled();
-      syncButtonContent(doc, el, { iconName: "plus", text: "Add limit" });
-      el._onPress = () => openCapEdit({ workType: null });
-    },
-  );
+  const addButton = reuseButton(doc, h, reuseNode, "add-limit-btn", {
+    iconName: "plus",
+    text: "Add limit",
+    disabled: mutationsDisabled(),
+    onclick: () => openCapEdit({ workType: null }),
+  });
 
   const newLimitForm = (() => {
     if (!capEdit || capEdit.workType !== null) return null;
@@ -6767,12 +6935,12 @@ function renderLimits(ctx, division) {
         return el;
       },
       (el) => {
-        const sig = JSON.stringify(options);
-        if (el._sig !== sig) {
-          el._sig = sig;
-          el.replaceChildren(...options.map((slug) => h("option", { value: slug }, workTypeLabel(slug))), h("option", { value: "__custom__" }, "Other…"));
-        }
-        if (safeActiveElement(root) !== el && el.value !== capEdit.selectedType) el.value = capEdit.selectedType;
+        syncSelectOptions(
+          h,
+          el,
+          [...options.map((slug) => [slug, workTypeLabel(slug)]), ["__custom__", "Other…"]],
+          capEdit.selectedType,
+        );
         el._onChange = (e) => {
           capEdit.selectedType = e.currentTarget.value;
           scheduleCapPreview(true);
@@ -6822,23 +6990,13 @@ function renderLimits(ctx, division) {
     if (capEdit?.workType === cap["work-type"] && capEdit.poolId === null) {
       return makeCapInput(`Limit for ${label}, in percent`, `cap-input-${cap["work-type"]}-all`);
     }
-    const shareKey = `cap-share-${cap["work-type"]}`;
-    return reuseNode(
-      shareKey,
-      () => {
-        const el = h("button", { type: "button", class: "d-num", "data-focus": shareKey });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = mutationsDisabled();
-        const aria = `Limit for ${label}: ${pct(cap.share)}. Change`;
-        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-        const text = pct(cap.share);
-        if (el.textContent !== text) el.textContent = text;
-        el._onPress = () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) });
-      },
-    );
+    return reuseButton(doc, h, reuseNode, `cap-share-${cap["work-type"]}`, {
+      className: "d-num",
+      disabled: mutationsDisabled(),
+      ariaLabel: `Limit for ${label}: ${pct(cap.share)}. Change`,
+      text: pct(cap.share),
+      onclick: () => openCapEdit({ workType: cap["work-type"], poolId: null, text: String(cap.share) }),
+    });
   };
 
   const capCell = (cap, pool) => {
@@ -6846,40 +7004,50 @@ function renderLimits(ctx, division) {
     if (!cp) return null;
     const label = workTypeLabel(cap["work-type"]);
     const typingHere = capEdit?.workType === cap["work-type"] && capEdit.poolId === pool.id;
-    const mini = renderMini(h, { used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 });
     const limitState = describeState("limit", cp, mode);
-    const status = limitState.badge
-      ? h("span", { class: `b-state b-${limitState.badge.tone}` }, createIcon(doc, limitState.badge.icon), limitState.badge.text)
-      : null;
-    const differsTag = cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null;
+    const cellSig = JSON.stringify([cp.used, cp.share, cap.share, cp.differs, limitState.badge?.tone ?? null, limitState.badge?.text ?? null]);
+    const buildVisuals = () => [
+      renderMini(h, { used: cp.used, share: cp.share, forecast: null, line: null, borrowed: 0 }),
+      limitState.badge ? h("span", { class: `b-state b-${limitState.badge.tone}` }, createIcon(doc, limitState.badge.icon), limitState.badge.text) : null,
+      cp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
+    ];
     if (typingHere) {
       const cellEl = reuseNode(`cap-cell-typing:${cap["work-type"]}:${pool.id}`, () => h("div", { class: "b-cell b-still" }));
-      patchChildren(cellEl, [makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), mini, status, differsTag]);
+      if (cellEl._metaSig !== cellSig) {
+        cellEl._metaSig = cellSig;
+        cellEl._metaNodes = buildVisuals();
+      }
+      patchChildren(cellEl, [makeCapInput(`Limit for ${label} on ${pool.name}, in percent`, `cap-input-${cap["work-type"]}-${pool.id}`), ...cellEl._metaNodes]);
       return cellEl;
     }
     const cellKey = `cap-cell-${cap["work-type"]}-${pool.id}`;
-    return reuseNode(
-      cellKey,
-      () => {
-        const el = h("button", { type: "button", class: "b-cell", "data-focus": cellKey });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = mutationsDisabled();
-        const aria = `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`;
-        if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-        el._onPress = () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) });
-        patchChildren(el, [
+    return reuseButton(doc, h, reuseNode, cellKey, {
+      className: "b-cell",
+      disabled: mutationsDisabled(),
+      ariaLabel: `${label} on ${pool.name}: ${limitState.spoken}. Change for ${pool.name} only`,
+      onclick: () => openCapEdit({ workType: cap["work-type"], poolId: pool.id, text: String(cp.share) }),
+      update: (btn) =>
+        patchWhenChanged(btn, cellSig, () => [
           h("span", { class: "b-num" }, pct(cp.used), cp.share !== cap.share ? h("span", { class: "b-dim" }, ` of ${pct(cp.share)}`) : null),
-          mini,
-          status,
-          differsTag,
+          ...buildVisuals(),
           createIcon(doc, "pencil", "b-pen"),
-        ]);
-      },
-    );
+        ]),
+    });
   };
+
+  const makeCapHeadingNodes = (wt, count) => [
+    reuseNode(`cap-plain:${wt}`, () => h("span", { class: "b-plain" }), (el) => {
+      const text = workTypeLabel(wt);
+      if (el.textContent !== text) el.textContent = text;
+    }),
+    count > 0
+      ? reuseNode(`cap-count:${wt}`, () => h("span"), (el) => {
+          if (el.className !== countCls) el.className = countCls;
+          const text = `${count} held`;
+          if (el.textContent !== text) el.textContent = text;
+        })
+      : null,
+  ];
 
   if (state.narrow) {
     const head = reuseNode("section-head:limits", () => h("h2", { id: "limits-t", tabindex: "-1", "data-focus": "section-limits-head" }, "Limits by type of work"));
@@ -6895,11 +7063,7 @@ function renderLimits(ctx, division) {
         const endSpan = reuseNode(`cap-c-end:${wt}`, () => h("span", { class: "b-end" }));
         patchChildren(endSpan, [capShareControl(cap)]);
         const topDiv = reuseNode(`cap-c-top:${wt}`, () => h("div", { class: "c-top" }));
-        patchChildren(topDiv, [
-          h("span", { class: "b-plain" }, workTypeLabel(wt)),
-          count > 0 ? h("span", { class: countCls }, `${count} held`) : null,
-          endSpan,
-        ]);
+        patchChildren(topDiv, [...makeCapHeadingNodes(wt, count), endSpan]);
         const usesDiv = reuseNode(`cap-c-uses:${wt}`, () => h("div", { class: "c-uses" }));
         const useChildren = [];
         for (const pool of pools) {
@@ -6951,7 +7115,7 @@ function renderLimits(ctx, division) {
     const wt = cap["work-type"];
     const count = heldByType(wt);
     const rowTh = reuseNode(`cap-th:${wt}`, () => h("th", { scope: "row" }));
-    patchChildren(rowTh, [h("span", { class: "b-plain" }, workTypeLabel(wt)), count > 0 ? h("span", { class: countCls }, `${count} held`) : null]);
+    patchChildren(rowTh, makeCapHeadingNodes(wt, count));
     const shareTd = reuseNode(`cap-share-td:${wt}`, () => h("td", { class: "b-share-cell" }));
     patchChildren(shareTd, [capShareControl(cap)]);
     const poolTds = pools.map((pool) => {
@@ -7017,7 +7181,7 @@ function poolOutlook(pool) {
 }
 
 function renderWeekBar(ctx, pool, division) {
-  const { h, state } = ctx;
+  const { h, reuseNode, state } = ctx;
   const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
   const reserveShare = reservePool?.share ?? division.reserve.share;
   const reserveLeft = reservePool?.left ?? null;
@@ -7043,22 +7207,32 @@ function renderWeekBar(ctx, pool, division) {
     !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
   ];
 
-  return h(
-    "div",
-    { class: "b-week", role: "img", tabindex: "0", "aria-label": `${pool.name}: ${summary}` },
-    h("i", { class: "b-track" }),
-    reserveShare > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, reserveShare)}%` }) : null,
-    forecast !== null ? h("i", { class: "b-forecast", style: `inline-size:${Math.min(100, forecast)}%` }) : null,
-    usedVal !== null
-      ? h("i", {
-          class: `b-used${pool.estimated ? " b-guess" : ""}`,
-          style: `inline-size:max(${Math.min(100, usedVal)}%, ${notBegun || usedVal === 0 ? 0 : 3}px)`,
-        })
-      : null,
-    !notBegun && evenPace !== null
-      ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, evenPace)}%, calc(100% - 1px))` })
-      : null,
-    h("span", { class: "b-tip", role: "tooltip" }, tipItems),
+  const sig = `${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
+  return reuseNode(
+    `pool-week:${pool.id}`,
+    () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
+    (el) => {
+      const aria = `${pool.name}: ${summary}`;
+      if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
+      if (el._sig !== sig) {
+        el._sig = sig;
+        patchChildren(el, [
+          h("i", { class: "b-track" }),
+          reserveShare > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, reserveShare)}%` }) : null,
+          forecast !== null ? h("i", { class: "b-forecast", style: `inline-size:${Math.min(100, forecast)}%` }) : null,
+          usedVal !== null
+            ? h("i", {
+                class: `b-used${pool.estimated ? " b-guess" : ""}`,
+                style: `inline-size:max(${Math.min(100, usedVal)}%, ${notBegun || usedVal === 0 ? 0 : 3}px)`,
+              })
+            : null,
+          !notBegun && evenPace !== null
+            ? h("b", { style: `inset-inline-start:clamp(1px, ${Math.min(100, evenPace)}%, calc(100% - 1px))` })
+            : null,
+          h("span", { class: "b-tip", role: "tooltip" }, tipItems),
+        ]);
+      }
+    },
   );
 }
 
@@ -7070,35 +7244,30 @@ function renderPromotion(ctx, pool) {
   const promoPress = getPress(promoScope);
   const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
   if (!promo) {
-    return reuseNode(
-      `promo-btn-${pool.id}`,
-      () => {
-        const el = h("button", { type: "button", class: "b-link", "data-focus": `promo-btn-${pool.id}` });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el.disabled = mutationsDisabled();
-        const label = pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion";
-        if (el.textContent !== label) el.textContent = label;
-        el._onPress = () => {
-          state.promoForm = {
-            poolId: pool.id,
-            factor: String(pool.promotion?.factor ?? 2),
-            untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-            error: null,
-          };
-          setPendingFocus(`promo-factor-${pool.id}`);
-          render();
+    return reuseButton(doc, h, reuseNode, `promo-btn-${pool.id}`, {
+      className: "b-link",
+      disabled: mutationsDisabled(),
+      text: pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
+      onclick: () => {
+        state.promoForm = {
+          poolId: pool.id,
+          factor: String(pool.promotion?.factor ?? 2),
+          untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
+          error: null,
         };
+        setPendingFocus(`promo-factor-${pool.id}`);
+        render();
       },
-    );
+    });
   }
 
   const factorNum = Number(promo.factor);
   const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
   const promoValid = Number.isFinite(factorNum) && factorNum > 1 && !Number.isNaN(Date.parse(untilIso));
-  const savePayload = promoValid && canSendChange() && !promoPress ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : { disabled: true, pool: pool.id, factor: promo.factor, until: promo.untilDate };
+  const savePayload =
+    promoValid && canSendChange() && !promoPress
+      ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } }
+      : { disabled: true, pool: pool.id, factor: promo.factor, until: promo.untilDate };
   const saveKey = controlIdentityKey("promo-save", savePayload);
 
   const savePromo = async (event) => {
@@ -7131,18 +7300,21 @@ function renderPromotion(ctx, pool) {
   const factorSelect = reuseNode(
     `promo-factor-${pool.id}`,
     () => {
-      const el = h(
-        "select",
-        { class: "b-input", "data-focus": `promo-factor-${pool.id}`, "aria-label": `${pool.name}’s limit multiplier` },
-        h("option", { value: "1.5" }, "1.5× limit"),
-        h("option", { value: "2" }, "2× limit"),
-        h("option", { value: "3" }, "3× limit"),
-      );
+      const el = h("select", { class: "b-input", "data-focus": `promo-factor-${pool.id}`, "aria-label": `${pool.name}’s limit multiplier` });
       el.addEventListener("change", (e) => el._onChange?.(e));
       return el;
     },
     (el) => {
-      if (el.value !== promo.factor) el.value = promo.factor;
+      syncSelectOptions(
+        h,
+        el,
+        [
+          ["1.5", "1.5× limit"],
+          ["2", "2× limit"],
+          ["3", "3× limit"],
+        ],
+        promo.factor,
+      );
       el._onChange = (e) => {
         promo.factor = e.currentTarget.value;
         render();
@@ -7169,63 +7341,48 @@ function renderPromotion(ctx, pool) {
   const inlineRow = reuseNode(`promo-inline:${pool.id}`, () => h("div", { class: "b-inline" }, factorSelect, h("span", null, "until"), untilInput));
   patchChildren(inlineRow, [factorSelect, inlineRow.children[1], untilInput]);
 
-  const saveBtn = reuseNode(
-    saveKey,
-    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "promo-save" }),
-    (el) => {
-      el.disabled = !canSendChange() || Boolean(promoPress);
-      el._payload = promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null;
-      syncButtonContent(doc, el, {
-        iconName: promoBusy ? "loader-circle" : null,
-        iconCls: promoBusy ? "spin" : "",
-        text: promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
-      });
-    },
-  );
+  const saveBtn = reuseButton(doc, h, reuseNode, saveKey, {
+    type: "submit",
+    className: "b-btn b-primary",
+    attrs: { "data-action": "promo-save" },
+    disabled: !canSendChange() || Boolean(promoPress),
+    payload: promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null,
+    iconName: promoBusy ? "loader-circle" : null,
+    iconCls: promoBusy ? "spin" : "",
+    text: promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
+  });
 
-  const cancelBtn = reuseNode(
-    `promo-cancel:${pool.id}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
+  const cancelBtn = reuseButton(doc, h, reuseNode, `promo-cancel:${pool.id}`, {
+    className: "b-btn b-ghost",
+    focusId: null,
+    disabled: promoBusy,
+    text: "Cancel",
+    onclick: () => {
+      state.promoForm = null;
+      setPendingFocus(`promo-btn-${pool.id}`);
+      render();
     },
-    (el) => {
-      el.disabled = promoBusy;
-      el._onPress = () => {
-        state.promoForm = null;
-        setPendingFocus(`promo-btn-${pool.id}`);
-        render();
-      };
-    },
-  );
+  });
 
   let removeBtn = null;
   if (pool.promotion) {
     const rmPayload = { pool: pool.id };
-    const rmKey = controlIdentityKey("promo-remove", rmPayload);
-    removeBtn = reuseNode(
-      rmKey,
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-ghost b-danger", "data-focus": rmKey, "data-action": "promo-remove" });
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
+    removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", rmPayload), {
+      className: "b-btn b-ghost b-danger",
+      attrs: { "data-action": "promo-remove" },
+      disabled: !canSendChange() || Boolean(promoPress),
+      text: "Remove",
+      onclick: () => {
+        if (!canSendChange()) return;
+        state.promoForm = null;
+        void runAction({
+          key: `promo-rm-${pool.id}`,
+          action: "promotion.remove",
+          payload: rmPayload,
+          summary: `${pool.name}: promotion removed`,
+        });
       },
-      (el) => {
-        el.disabled = !canSendChange() || Boolean(promoPress);
-        syncButtonContent(doc, el, { text: "Remove" });
-        el._onPress = () => {
-          if (!canSendChange()) return;
-          state.promoForm = null;
-          void runAction({
-            key: `promo-rm-${pool.id}`,
-            action: "promotion.remove",
-            payload: rmPayload,
-            summary: `${pool.name}: promotion removed`,
-          });
-        };
-      },
-    );
+    });
   }
 
   const acts = reuseNode(`promo-acts:${pool.id}`, () => h("div", { class: "b-acts" }));
@@ -7250,48 +7407,97 @@ function renderPromotion(ctx, pool) {
       };
     },
   );
-  patchChildren(form, [inlineRow, promo.error ? h("span", { class: "b-error", role: "alert" }, promo.error) : null, acts]);
+  const errEl = promo.error
+    ? reuseNode(`promo-err:${pool.id}`, () => h("span", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== promo.error) el.textContent = promo.error;
+      })
+    : null;
+  patchChildren(form, [inlineRow, errEl, acts]);
   return form;
 }
 
 function renderPoolHead(ctx, pool, division, firstRun) {
-  const { doc, h } = ctx;
-  const topRight =
-    pool.used === null
-      ? h("span", { class: "b-num b-dim" }, "No reading")
-      : h("span", { class: "b-num" }, `${pool.estimated ? "about " : ""}${pct(pool.used)} used`);
+  const { doc, h, reuseNode } = ctx;
+  const topRightText = pool.used === null ? "No reading" : `${pool.estimated ? "about " : ""}${pct(pool.used)} used`;
   const outlook = poolOutlook(pool);
   const shortLines = (pool.short ?? []).map((w) => `${w.name} ${w.used === null ? "–" : `${pct(w.used)} used`}`);
 
-  return h(
-    "div",
-    { class: "b-pool" },
-    h("div", { class: "b-pool-top" }, createProviderMark(doc, pool.provider, 16), h("b", null, pool.name), topRight),
-    renderWeekBar(ctx, pool, division),
-    h("span", { class: `b-note b-${outlook.tone}` }, createIcon(doc, outlook.icon), outlook.text),
-    pool["began-at"] !== null || shortLines.length > 0
-      ? h(
-          "span",
-          { class: "b-sub" },
-          pool["began-at"] !== null && pool["resets-at"] ? `Resets ${formatLongTime(pool["resets-at"])}` : null,
-          shortLines.map((line, i) => [pool["began-at"] !== null || i > 0 ? h("br") : null, line]),
-        )
-      : null,
-    pool["has-models"] === false ? h("span", { class: "b-sub b-warning" }, `No models match ${pool.window}`) : null,
-    pool["is-new"] ? h("span", { class: "b-sub b-info" }, "New") : firstRun ? null : renderPromotion(ctx, pool),
+  const poolTop = reuseNode(
+    `pool-top:${pool.id}`,
+    () => {
+      const mark = createProviderMark(doc, pool.provider, 16);
+      const nameEl = h("b");
+      const rightEl = h("span");
+      const el = h("div", { class: "b-pool-top" }, mark, nameEl, rightEl);
+      el._els = { mark, nameEl, rightEl };
+      return el;
+    },
+    (el) => {
+      const { nameEl, rightEl } = el._els;
+      if (nameEl.textContent !== pool.name) nameEl.textContent = pool.name;
+      const rightCls = pool.used === null ? "b-num b-dim" : "b-num";
+      if (rightEl.className !== rightCls) rightEl.className = rightCls;
+      if (rightEl.textContent !== topRightText) rightEl.textContent = topRightText;
+    },
   );
+
+  const noteEl = reuseNode(
+    `pool-note:${pool.id}`,
+    () => h("span"),
+    (el) => {
+      const sig = `${outlook.tone}\0${outlook.icon}\0${outlook.text}`;
+      if (el._sig !== sig) {
+        el._sig = sig;
+        el.className = `b-note b-${outlook.tone}`;
+        patchChildren(el, [createIcon(doc, outlook.icon), doc.createTextNode(outlook.text)]);
+      }
+    },
+  );
+
+  let subEl = null;
+  if (pool["began-at"] !== null || shortLines.length > 0) {
+    const subSig = `${pool["began-at"]}\0${pool["resets-at"]}\0${shortLines.join("\n")}`;
+    subEl = reuseNode(
+      `pool-sub:${pool.id}`,
+      () => h("span", { class: "b-sub" }),
+      (el) => {
+        if (el._sig !== subSig) {
+          el._sig = subSig;
+          patchChildren(el, [
+            pool["began-at"] !== null && pool["resets-at"] ? doc.createTextNode(`Resets ${formatLongTime(pool["resets-at"])}`) : null,
+            ...shortLines.flatMap((line, i) => [pool["began-at"] !== null || i > 0 ? h("br") : null, doc.createTextNode(line)]),
+          ]);
+        }
+      },
+    );
+  }
+
+  const noModelsEl =
+    pool["has-models"] === false
+      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }), (el) => {
+          const text = `No models match ${pool.window}`;
+          if (el.textContent !== text) el.textContent = text;
+        })
+      : null;
+
+  const tailEl = pool["is-new"]
+    ? reuseNode(`pool-new:${pool.id}`, () => h("span", { class: "b-sub b-info" }, "New"))
+    : firstRun
+      ? null
+      : renderPromotion(ctx, pool);
+
+  const head = reuseNode(`pool-head:${pool.id}`, () => h("div", { class: "b-pool" }));
+  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, subEl, noModelsEl, tailEl]);
+  return head;
 }
 
-function renderOtherWindows(h, division, reuseNode = null) {
+function renderOtherWindows(h, division, reuseNode) {
   const windows = division["other-windows"] ?? [];
   if (windows.length === 0) return null;
-  return renderSection(h, {
-    id: "other-windows",
-    title: "Other limits",
-    reuseNode,
-    children: h(
-      "ul",
-      { class: "b-list" },
+  const list = patchWhenChanged(
+    reuseNode("other-windows-list", () => h("ul", { class: "b-list" })),
+    JSON.stringify(windows),
+    () =>
       windows.map((w) =>
         h(
           "li",
@@ -7300,13 +7506,17 @@ function renderOtherWindows(h, division, reuseNode = null) {
           h("span", { class: "b-num" }, w.used === null ? "No reading" : `${pct(w.used)} used`),
         ),
       ),
-    ),
+  );
+  return renderSection(h, {
+    id: "other-windows",
+    title: "Other limits",
+    reuseNode,
+    children: list,
   });
 }
 
 function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }) {
   const { doc, h, reuseNode, state, mutationsDisabled, openAddForm, copyCommand } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const overview = state.overview;
   const division = overview.division;
   const pools = division.pools ?? [];
@@ -7326,86 +7536,111 @@ function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow,
     }
   }
 
-  const extraLine = (label, valueOf, tooltip = null) =>
-    h(
-      "li",
-      null,
-      h("span", { class: "b-grow" }, h("b", { title: tooltip }, label)),
-      h(
-        "span",
-        { class: "b-uses" },
-        pools.map((pool) => {
-          const val = valueOf(pool);
-          return h("span", null, createProviderMark(doc, pool.provider, 14), val !== null && val > 0 ? pct(val) : "–");
-        }),
-      ),
-      h("span", { class: "b-gap" }),
-    );
+  const extraLine = (key, label, valueOf, tooltip = null) =>
+    reuseNode(`first-extra:${key}`, () => h("li"), (el) => {
+      const vals = pools.map((pool) => {
+        const val = valueOf(pool);
+        return [pool.id, pool.provider, val !== null && val > 0 ? pct(val) : "–"];
+      });
+      const sig = `${label}\0${tooltip ?? ""}\0${JSON.stringify(vals)}`;
+      if (el._sig !== sig) {
+        el._sig = sig;
+        patchChildren(el, [
+          h("span", { class: "b-grow" }, h("b", { title: tooltip }, label)),
+          h(
+            "span",
+            { class: "b-uses" },
+            vals.map(([, provider, text]) => h("span", null, createProviderMark(doc, provider, 14), text)),
+          ),
+          h("span", { class: "b-gap" }),
+        ]);
+      }
+    });
 
-  return h(
-    "div",
-    { class: "b-first" },
-    h("p", { class: "b-lead" }, "No budgets"),
+  const lead = reuseNode("first-run-lead", () => h("p", { class: "b-lead" }, "No budgets"));
+  const poolsWrap =
+    pools.length > 0
+      ? reuseNode(
+          "first-run-pools",
+          () => h("div", { class: "b-pools" }),
+          (el) => {
+            el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
+            patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, division, true)));
+          },
+        )
+      : null;
+
+  let bodyNodes;
+  if (joined) {
+    const projectsUl = reuseNode("first-run-projects", () => h("ul", { class: "b-list b-projects" }));
+    patchChildren(projectsUl, [
+      ...projectRows,
+      hasBefore ? extraLine("before", "Before measuring", (p) => p["before-measuring"]) : null,
+      hasOutside
+        ? extraLine(
+            "outside",
+            "Used elsewhere",
+            (p) => {
+              const unjoinedSum = (overview.unjoined ?? []).reduce((n, u) => n + (u.used.find((x) => x.pool === p.id)?.used ?? 0), 0);
+              const terminalSum = workspaces.reduce((n, ws) => n + (ws["without-thread"]?.find((x) => x.pool === p.id)?.used ?? 0), 0);
+              return round1((p.outside ?? 0) + unjoinedSum + terminalSum);
+            },
+            "Outside your environments",
+          )
+        : null,
+      hasNotDivided ? extraLine("not-divided", "Not divided yet", (p) => p["not-divided"]) : null,
+    ]);
+    const addBtn = reuseButton(doc, h, reuseNode, "add-budget-btn", {
+      className: "b-btn b-primary",
+      iconName: "plus",
+      text: "Add budget",
+      disabled: mutationsDisabled() || state.addForm?.key === "new",
+      onclick: () => openAddForm({ key: "new", first: true }),
+    });
+    bodyNodes = [
+      renderSection(h, {
+        id: "sofar",
+        title: "This week so far",
+        reuseNode,
+        action: addBtn,
+        children: projectsUl,
+      }),
+      renderEnvironments(ctx, true),
+    ];
+  } else {
+    const joinBox = reuseNode("first-run-join", () => h("div", { class: "b-join" }, h("p", null, "Run in each environment:")));
+    patchChildren(joinBox, [
+      joinBox.firstChild,
+      renderCopyCommand(doc, h, {
+        text: overview["join-command"],
+        copyId: "join-cmd",
+        copied: state.copiedKey === "join-cmd",
+        onCopy: copyCommand,
+        reuseNode,
+      }),
+    ]);
+    bodyNodes = [
+      renderSection(h, {
+        id: "join",
+        title: "No environment has joined",
+        reuseNode,
+        children: joinBox,
+      }),
+    ];
+  }
+
+  const wrap = reuseNode("first-run", () => h("div", { class: "b-first" }));
+  patchChildren(wrap, [
+    lead,
     joined && state.addForm?.effect
       ? renderDivided(ctx, { baseDivision: division, displayDivision: state.addForm.effect.division, freshBudgetId: state.addForm.effect.budget, disableEditing: true })
       : null,
     state.addForm && !state.addForm.key.startsWith("project:") ? renderAddBudget(ctx) : null,
-    pools.length > 0
-      ? h("div", { class: "b-pools", style: `--cols:${Math.max(1, pools.length)}` }, pools.map((p) => renderPoolHead(ctx, p, division, true)))
-      : null,
+    poolsWrap,
     renderOtherWindows(h, division, reuseNode),
-    joined
-      ? [
-          renderSection(h, {
-            id: "sofar",
-            title: "This week so far",
-            reuseNode,
-            action: btn({
-              kind: "b-primary",
-              iconName: "plus",
-              text: "Add budget",
-              focusId: "add-budget-btn",
-              disabled: mutationsDisabled() || state.addForm?.key === "new",
-              onclick: () => openAddForm({ key: "new", first: true }),
-            }),
-            children: h(
-              "ul",
-              { class: "b-list b-projects" },
-              projectRows,
-              hasBefore ? extraLine("Before measuring", (p) => p["before-measuring"]) : null,
-              hasOutside
-                ? extraLine(
-                    "Used elsewhere",
-                    (p) => {
-                      const unjoinedSum = (overview.unjoined ?? []).reduce((n, u) => n + (u.used.find((x) => x.pool === p.id)?.used ?? 0), 0);
-                      const terminalSum = workspaces.reduce((n, ws) => n + (ws["without-thread"]?.find((x) => x.pool === p.id)?.used ?? 0), 0);
-                      return round1((p.outside ?? 0) + unjoinedSum + terminalSum);
-                    },
-                    "Outside your environments",
-                  )
-                : null,
-              hasNotDivided ? extraLine("Not divided yet", (p) => p["not-divided"]) : null,
-            ),
-          }),
-          renderEnvironments(ctx, true),
-        ]
-      : renderSection(h, {
-          id: "join",
-          title: "No environment has joined",
-          reuseNode,
-          children: h(
-            "div",
-            { class: "b-join" },
-            h("p", null, "Run in each environment:"),
-            renderCopyCommand(doc, h, {
-              text: overview["join-command"],
-              copyId: "join-cmd",
-              copied: state.copiedKey === "join-cmd",
-              onCopy: copyCommand,
-            }),
-          ),
-        }),
-  );
+    ...bodyNodes,
+  ]);
+  return wrap;
 }
 
 // === page.mjs ===
@@ -7444,6 +7679,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     narrow: measureWidth() <= NARROW_BREAKPOINT,
     selectedPoolId: null,
     drag: null,
+    keyDrag: null,
+    barConflictMessage: null,
     draft: null,
     openedBudgetId: null,
     detailError: null,
@@ -7466,25 +7703,55 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   let refreshInterval = null;
   let pendingFocusKeys = [];
   let pendingAllowFocusEntry = false;
-  let cancelActiveDragFn = null;
+  let activeDrag = null;
   let lastShareReturnFocus = null;
   let lastActionReturnFocus = null;
   const activePressFocus = new Map();
 
-  const registerActiveDrag = (cancelFn) => {
-    if (cancelFn && cancelActiveDragFn && cancelActiveDragFn !== cancelFn) {
-      const prev = cancelActiveDragFn;
-      cancelActiveDragFn = null;
-      prev();
+  const registerActiveDrag = (record, expected = null) => {
+    if (record === null) {
+      if (expected === null || activeDrag === expected) activeDrag = null;
+      return;
     }
-    cancelActiveDragFn = cancelFn;
+    if (activeDrag && activeDrag !== record) {
+      const prev = activeDrag;
+      activeDrag = null;
+      prev.cancel?.();
+    }
+    activeDrag = record;
   };
 
   const cancelActiveDrag = () => {
-    if (cancelActiveDragFn) {
-      const fn = cancelActiveDragFn;
-      cancelActiveDragFn = null;
-      fn();
+    if (activeDrag) {
+      const prev = activeDrag;
+      activeDrag = null;
+      prev.cancel?.();
+    }
+  };
+
+  const validateActiveGestures = () => {
+    const checkCtx = { sessionId: broamStore.sessionId, overview: state.overview };
+    if (activeDrag) {
+      const res = checkActiveDrag(activeDrag, checkCtx);
+      if (!res.holds) {
+        cancelActiveDrag();
+        state.drag = null;
+        if (res.reason === "share-changed") {
+          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+        }
+      }
+    }
+    if (state.keyDrag) {
+      const res = checkActiveDrag(state.keyDrag, checkCtx);
+      if (!res.holds) {
+        state.keyDrag = null;
+        previewController?.abort();
+        previewTimer = clearTimer(previewTimer);
+        state.draft = null;
+        if (res.reason === "share-changed") {
+          state.barConflictMessage = DIVISION_CHANGED_MESSAGE;
+        }
+      }
     }
   };
 
@@ -7571,6 +7838,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
+      validateActiveGestures();
       if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
         state.envError = null;
       }
@@ -7593,6 +7861,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.addForm?.rebasePending) {
         state.addForm.rebasePending = false;
         forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
+      } else if (state.addForm) {
+        forms.reconcileAddSelectOnOverview(answer.result);
       }
       if (state.editForm?.rebasePending) {
         state.editForm.rebasePending = false;
@@ -7604,6 +7874,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (state.capEdit?.rebasePending) {
         state.capEdit.rebasePending = false;
         limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
+      } else if (state.capEdit) {
+        limits.reconcileCapSelectOnOverview(answer.result);
       }
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
@@ -7719,6 +7991,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     lastShareReturnFocus = null;
     state.draft = null;
     state.drag = null;
+    state.keyDrag = null;
+    state.barConflictMessage = null;
     if (restoreReturnFocus && returnKey) setPendingFocus(returnKey, "add-budget-btn");
     render();
   }
@@ -7863,6 +8137,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function setDraftEntry(target, text, poolId, { immediate = false, clear = false } = {}) {
+    state.barConflictMessage = null;
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     if (draft.typing?.key === key) draft.typing.text = clear ? "" : text;
@@ -7883,6 +8158,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   function startTypingShare(target, at, poolId, initialText) {
+    state.keyDrag = null;
+    state.barConflictMessage = null;
     const draft = ensureDraft(poolId);
     const key = targetKey(target);
     const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
@@ -7918,6 +8195,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   function applyPressCleanup(press) {
     if (press.scopeKey === "shares") {
       state.draft = null;
+      state.keyDrag = null;
+      state.barConflictMessage = null;
       return;
     }
     if (press.scopeKey === "budget.add") {
@@ -8225,7 +8504,25 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     signal,
     state,
     features,
+    getSessionId: () => broamStore.sessionId,
     registerActiveDrag,
+    onDragStart: () => {
+      state.keyDrag = null;
+      state.barConflictMessage = null;
+    },
+    onKeyMove: (target, value, poolId, startShare) => {
+      const key = targetKey(target);
+      state.barConflictMessage = null;
+      if (
+        !state.keyDrag ||
+        state.keyDrag.sessionId !== broamStore.sessionId ||
+        state.keyDrag.key !== key ||
+        state.keyDrag.poolId !== poolId
+      ) {
+        state.keyDrag = { sessionId: broamStore.sessionId, key, target, poolId, startShare };
+      }
+      setDraftEntry(target, String(value), poolId, { immediate: true });
+    },
     getPresses,
     getPress,
     hasOpenPress,
@@ -8270,13 +8567,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   };
 
   function render() {
-    if (state.drag && (mutationsDisabled() || Boolean(state.addForm))) {
+    if (activeDrag && (mutationsDisabled() || Boolean(state.addForm))) {
       cancelActiveDrag();
       state.drag = null;
     }
     if (state.undoExpanded && getUndos().length <= 1) {
       state.undoExpanded = false;
     }
+    nodeCache.beginDraw();
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
     const allowFocusEntry = pendingAllowFocusEntry;
@@ -8301,19 +8599,13 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (firstRun) {
         children.push(renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }));
       } else {
-        const addBtn = nodeCache.reuseNode(
-          "add-budget-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary b-end", "data-focus": "add-budget-btn" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = mutationsDisabled() || state.addForm?.key === "new";
-            syncButtonContent(doc, el, { iconName: "plus", text: "Add budget" });
-            el._onPress = () => forms.openAddForm({ key: "new", first: false });
-          },
-        );
+        const addBtn = reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
+          className: "b-btn b-primary b-end",
+          iconName: "plus",
+          text: "Add budget",
+          disabled: mutationsDisabled() || state.addForm?.key === "new",
+          onclick: () => forms.openAddForm({ key: "new", first: false }),
+        });
 
         children.push(
           renderDivided(ctx, {
@@ -8349,7 +8641,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
               id: "budgets-list",
               title: "Budgets",
               reuseNode: nodeCache.reuseNode,
-              action: h("span", { class: "b-dim" }, timeLabel),
+              action: nodeCache.reuseNode("page-narrow-time", () => h("span", { class: "b-dim" }), (el) => {
+                if (el.textContent !== timeLabel) el.textContent = timeLabel;
+              }),
               children: narrowRows,
             }),
             renderLimits(ctx, displayDivision),
@@ -8450,6 +8744,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       return;
     }
     if (reason === "session") {
+      cancelActiveDrag();
       nodeCache.clear();
       overviewController?.abort();
       previewController?.abort();
@@ -8462,6 +8757,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.overview = null;
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
+      state.drag = null;
+      state.keyDrag = null;
+      state.barConflictMessage = null;
       state.draft = null;
       state.detailError = null;
       state.envError = null;
@@ -8944,6 +9242,20 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       };
       if (state.labelForm) {
         state.labelForm.choicesLoading = false;
+        const form = state.labelForm;
+        const budgetIds = new Set(state.choices.budgets.map((b) => b.id));
+        if (budgetIds.size > 0 && form.owner && form.owner !== form.baseOwnerState.selectValue && !budgetIds.has(form.owner)) {
+          form.owner = form.baseOwnerState.selectValue;
+          form.conflictOwner = true;
+        }
+        const workTypeSlugs = new Set(state.choices.workTypes);
+        if (workTypeSlugs.size > 0 && form.workType && form.workType !== form.baseTypeState.selectValue && !workTypeSlugs.has(form.workType)) {
+          form.workType = form.baseTypeState.selectValue;
+          form.conflictType = true;
+        }
+        if (form.conflictOwner || form.conflictType) {
+          form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
+        }
       }
       render();
     } else if (state.labelForm) {
@@ -8992,6 +9304,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       state.transport = null;
       if (state.labelForm) {
         reconcileLabelForm(answer.result);
+        void loadChoices();
       }
       if (answer.result.state === "free") {
         state.otherForm = null;
@@ -9288,32 +9601,18 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           ),
         );
       } else if (press.stage === "open") {
-        const retryKey = retryPressFocusKey(press);
-        const dismissKey = dismissPressFocusKey(press);
-        const retryBtn = reuseNode(
-          retryKey,
-          () => {
-            const btn = createButton(doc, h, { kind: "b-primary", text: "Try again", focusId: retryKey });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
-          },
-          (btn) => {
-            btn.disabled = anyBusyPress();
-            btn._onPress = () => void retryDetailsPress(press);
-          },
-        );
-        const dismissBtn = reuseNode(
-          dismissKey,
-          () => {
-            const btn = createButton(doc, h, { kind: "b-ghost", text: "Dismiss", focusId: dismissKey });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
-          },
-          (btn) => {
-            btn.disabled = anyBusyPress();
-            btn._onPress = () => dismissDetailsPress(press);
-          },
-        );
+        const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(press), {
+          className: "b-btn b-primary",
+          disabled: anyBusyPress(),
+          text: "Try again",
+          onclick: () => void retryDetailsPress(press),
+        });
+        const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(press), {
+          className: "b-btn b-ghost",
+          disabled: anyBusyPress(),
+          text: "Dismiss",
+          onclick: () => dismissDetailsPress(press),
+        });
         const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
         const box = reuseNode(
           boxKey,
@@ -9433,12 +9732,12 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         },
         (sel) => {
           sel.disabled = inputsDisabled;
-          const sig = JSON.stringify(budgetChoices.map((b) => [b.id, b.name]));
-          if (sel._choiceSig !== sig) {
-            sel._choiceSig = sig;
-            sel.replaceChildren(...budgetChoices.map((b) => h("option", { value: b.id }, b.name)));
-          }
-          if (sel.value !== form.owner) sel.value = form.owner;
+          syncSelectOptions(
+            h,
+            sel,
+            budgetChoices.map((b) => [b.id, b.name]),
+            form.owner,
+          );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
@@ -9466,15 +9765,12 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         },
         (sel) => {
           sel.disabled = inputsDisabled;
-          const sig = JSON.stringify(typeSlugs);
-          if (sel._choiceSig !== sig) {
-            sel._choiceSig = sig;
-            sel.replaceChildren(
-              h("option", { value: "" }, "None"),
-              ...typeSlugs.map((slug) => h("option", { value: slug }, workTypeLabel(slug))),
-            );
-          }
-          if (sel.value !== form.workType) sel.value = form.workType;
+          syncSelectOptions(
+            h,
+            sel,
+            [["", "None"], ...typeSlugs.map((slug) => [slug, workTypeLabel(slug)])],
+            form.workType,
+          );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
@@ -9523,38 +9819,27 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
       const savePayload = buildLabelPayload(drawn, form);
-      const saveKey = labelSaveFocusKey(drawn, form);
-      const saveBtn = reuseNode(
-        saveKey,
-        () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "label-save" }, "Save"),
-        (btn) => {
-          btn.disabled = !canSendChange();
-          if (labelBusy) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          const wantBusy = Boolean(labelBusy);
-          if (btn._busyRendered !== wantBusy) {
-            btn._busyRendered = wantBusy;
-            patchChildren(btn, [wantBusy ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Save")]);
-          }
-        },
-      );
+      const saveBtn = reuseButton(doc, h, reuseNode, labelSaveFocusKey(drawn, form), {
+        type: "submit",
+        className: "b-btn b-primary",
+        attrs: { "data-action": "label-save" },
+        disabled: !canSendChange(),
+        ariaBusy: Boolean(labelBusy),
+        iconName: labelBusy ? "loader-circle" : null,
+        iconCls: labelBusy ? "spin" : "",
+        text: "Save",
+      });
 
-      const cancelBtn = reuseNode(
-        "details-label-cancel",
-        () => {
-          const btn = createButton(doc, h, { kind: "b-ghost", text: "Cancel", focusId: "details-label-cancel" });
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const cancelBtn = reuseButton(doc, h, reuseNode, "details-label-cancel", {
+        className: "b-btn b-ghost",
+        disabled: labelBusy,
+        text: "Cancel",
+        onclick: () => {
+          state.labelForm = null;
+          setPendingFocus("details-label-btn", { allowFocusEntry: true });
+          render();
         },
-        (btn) => {
-          btn.disabled = labelBusy;
-          btn._onPress = () => {
-            state.labelForm = null;
-            setPendingFocus("details-label-btn", { allowFocusEntry: true });
-            render();
-          };
-        },
-      );
+      });
 
       const actsRow = reuseNode("w-label-acts", () => h("div", { class: "b-acts" }));
       patchChildren(actsRow, [saveBtn, cancelBtn]);
@@ -9605,24 +9890,16 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const typeText = drawn.label?.["work-type"]?.value ? workTypeLabel(drawn.label["work-type"].value) : null;
     const labelSummary = typeText ? `${drawn.budget.name} · ${typeText}` : drawn.budget.name;
     const actionWord = drawn.budget.id === "unassigned" && !drawn.label?.owner?.value ? "Set budget" : "Change";
-    const labelBtn = reuseNode(
-      "details-label-btn",
-      () => {
-        const icon = createIcon(doc, "tag");
-        const summaryEl = h("span");
-        const actionEl = h("em");
-        const btn = h("button", { type: "button", class: "w-label", "data-focus": "details-label-btn" }, icon, summaryEl, actionEl);
-        btn._els = { summaryEl, actionEl };
-        btn.addEventListener("click", () => btn._onPress?.());
-        return btn;
+    const labelBtn = reuseButton(doc, h, reuseNode, "details-label-btn", {
+      className: "w-label",
+      disabled: !canSendChange(),
+      createChildren: () => [createIcon(doc, "tag"), h("span"), h("em")],
+      onclick: () => openLabelForm(drawn),
+      update: (btn) => {
+        if (btn.children[1].textContent !== labelSummary) btn.children[1].textContent = labelSummary;
+        if (btn.children[2].textContent !== actionWord) btn.children[2].textContent = actionWord;
       },
-      (btn) => {
-        btn.disabled = !canSendChange();
-        btn._onPress = () => openLabelForm(drawn);
-        if (btn._els.summaryEl.textContent !== labelSummary) btn._els.summaryEl.textContent = labelSummary;
-        if (btn._els.actionEl.textContent !== actionWord) btn._els.actionEl.textContent = actionWord;
-      },
-    );
+    });
     return [renderPressFeedback("label", presses), labelBtn];
   }
 
@@ -9689,20 +9966,15 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       submitPayload ?? buildOverridePayload(drawn, "invalid"),
       ctx.pools,
     );
-    const submitBtn = reuseNode(
-      submitKey,
-      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": submitKey }, "Override"),
-      (btn) => {
-        btn.disabled = !parsed.ok || !canSendChange();
-        if (isBusyOther) btn.setAttribute("aria-busy", "true");
-        else btn.removeAttribute("aria-busy");
-        const wantBusy = Boolean(isBusyOther);
-        if (btn._busyRendered !== wantBusy) {
-          btn._busyRendered = wantBusy;
-          patchChildren(btn, [wantBusy ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Override")]);
-        }
-      },
-    );
+    const submitBtn = reuseButton(doc, h, reuseNode, submitKey, {
+      type: "submit",
+      className: "b-btn b-primary",
+      disabled: !parsed.ok || !canSendChange(),
+      ariaBusy: Boolean(isBusyOther),
+      iconName: isBusyOther ? "loader-circle" : null,
+      iconCls: isBusyOther ? "spin" : "",
+      text: "Override",
+    });
 
     const hintEl = hintText
       ? reuseNode(
@@ -9770,50 +10042,40 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       const payload = buildOverridePayload(drawn, amount);
       const focusId = controlIdentityKey("details-override", payload, ctx.pools);
       const buttonKey = amount === "no-limit" ? "no-limit" : String(round1(amount));
-      return reuseNode(
-        focusId,
-        () => {
-          const leftBold = h("b");
-          const leftSub = h("small");
-          const leftSpan = h("span", null, leftBold);
-          const rightSmall = h("small");
-          const btn = h("button", { type: "button", "data-focus": focusId, "data-amount": buttonKey }, leftSpan, rightSmall);
-          btn._els = { leftBold, leftSub, leftSpan, rightSmall };
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const isBusyBtn = busyKey === buttonKey;
+      return reuseButton(doc, h, reuseNode, focusId, {
+        className: `w-amount${highlight ? " w-first" : ""}`,
+        attrs: { "data-amount": buttonKey },
+        ariaBusy: isBusyBtn,
+        ariaDisabled: busy,
+        createChildren: () => [h("span", null, h("b")), h("small")],
+        onclick: () => {
+          if (canSendChange()) pressOverride(payload, buttonKey);
         },
-        (btn) => {
-          btn.className = `w-amount${highlight ? " w-first" : ""}`;
-          if (busyKey === buttonKey) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          if (busy) btn.setAttribute("aria-disabled", "true");
-          else btn.removeAttribute("aria-disabled");
-          btn._onPress = () => {
-            if (!canSendChange()) return;
-            pressOverride(payload, buttonKey);
-          };
-          const { leftBold, leftSub, leftSpan, rightSmall } = btn._els;
+        update: (btn) => {
+          const leftSpan = btn.children[0];
+          const leftBold = leftSpan.children[0];
+          const rightSmall = btn.children[1];
           if (leftBold.textContent !== leftText) leftBold.textContent = leftText;
+          let leftSub = btn._leftSub;
           if (subText) {
+            if (!leftSub) btn._leftSub = leftSub = h("small");
             if (leftSub.textContent !== subText) leftSub.textContent = subText;
             if (leftSub.parentNode !== leftSpan) leftSpan.append(leftSub);
-          } else if (leftSub.parentNode === leftSpan) {
+          } else if (leftSub?.parentNode === leftSpan) {
             leftSpan.removeChild(leftSub);
           }
-          const isBusyBtn = busyKey === buttonKey;
           if (isBusyBtn) {
-            if (btn._busySpin !== true) {
+            if (!btn._busySpin) {
               btn._busySpin = true;
               rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
             }
-          } else {
-            if (btn._busySpin || rightSmall.textContent !== rightText) {
-              btn._busySpin = false;
-              rightSmall.textContent = rightText;
-            }
+          } else if (btn._busySpin || rightSmall.textContent !== rightText) {
+            btn._busySpin = false;
+            rightSmall.textContent = rightText;
           }
         },
-      );
+      });
     };
 
     const { pinned: pinnedAmounts, appended: appendedAmounts } = resolveDisplayedAmounts(drawn, offer.amounts, ctx.key);
@@ -9838,24 +10100,17 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
 
     const anotherControl = state.otherForm
       ? renderAnotherForm(drawn, offer, ctx, busy, overridePress)
-      : reuseNode(
-          ctx.btnKey,
-          () => {
-            const btn = h("button", { type: "button", class: "w-amount", "data-focus": ctx.btnKey }, h("span", null, h("b", null, "Another amount")));
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
+      : reuseButton(doc, h, reuseNode, ctx.btnKey, {
+          className: "w-amount",
+          ariaDisabled: busy,
+          createChildren: () => h("span", null, h("b", null, "Another amount")),
+          onclick: () => {
+            if (!canSendChange()) return;
+            state.otherForm = { contextKey: ctx.key, text: "8", tried: false };
+            setPendingFocus(ctx.inputKey, { allowFocusEntry: true, select: true });
+            render();
           },
-          (btn) => {
-            if (busy) btn.setAttribute("aria-disabled", "true");
-            else btn.removeAttribute("aria-disabled");
-            btn._onPress = () => {
-              if (!canSendChange()) return;
-              state.otherForm = { contextKey: ctx.key, text: "8", tried: false };
-              setPendingFocus(ctx.inputKey, { allowFocusEntry: true, select: true });
-              render();
-            };
-          },
-        );
+        });
 
     const group = reuseNode("w-over", () => {
       const el = h("div", { class: "w-over", role: "group", "aria-label": "Override" });
@@ -9904,36 +10159,28 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const payload = buildMovePayload(drawn, ap);
     const focusId = controlIdentityKey("details-move", payload, ap.pool?.id ? [ap.pool.id] : []);
 
-    const moveBtn = reuseNode(
-      focusId,
-      () => {
-        const mark = createProviderMark(doc, ap.pool.provider, 14);
-        const providerBold = h("b");
-        const modelSpan = h("span", { class: "w-go-model" });
-        const goText = h("span", { class: "w-go-text" }, providerBold, modelSpan);
-        const goWrap = h("span", { class: "w-go" }, mark, goText);
-        const rightSmall = h("small");
-        const btn = h("button", { type: "button", class: "w-amount", "data-focus": focusId }, goWrap, rightSmall);
-        btn._els = { providerBold, modelSpan, rightSmall };
-        btn.addEventListener("click", () => btn._onPress?.());
-        return btn;
+    const moveBtn = reuseButton(doc, h, reuseNode, focusId, {
+      className: "w-amount",
+      ariaBusy: isBusyMove,
+      ariaDisabled: busy,
+      createChildren: () => [
+        h("span", { class: "w-go" }, createProviderMark(doc, ap.pool.provider, 14), h("span", { class: "w-go-text" }, h("b"), h("span", { class: "w-go-model" }))),
+        h("small"),
+      ],
+      onclick: () => {
+        if (canSendChange()) pressMove(payload, ap["provider-name"]);
       },
-      (btn) => {
-        if (isBusyMove) btn.setAttribute("aria-busy", "true");
-        else btn.removeAttribute("aria-busy");
-        if (busy) btn.setAttribute("aria-disabled", "true");
-        else btn.removeAttribute("aria-disabled");
-        btn._onPress = () => {
-          if (!canSendChange()) return;
-          pressMove(payload, ap["provider-name"]);
-        };
-        const { providerBold, modelSpan, rightSmall } = btn._els;
+      update: (btn) => {
+        const goText = btn.children[0].children[1];
+        const providerBold = goText.children[0];
+        const modelSpan = goText.children[1];
+        const rightSmall = btn.children[1];
         const providerLabel = `Continue with ${ap["provider-name"]}`;
         if (providerBold.textContent !== providerLabel) providerBold.textContent = providerLabel;
         if (modelSpan.textContent !== ap["model-name"]) modelSpan.textContent = ap["model-name"];
         const leftText = `${pct(ap.left)} left`;
         if (isBusyMove) {
-          if (btn._busySpin !== true) {
+          if (!btn._busySpin) {
             btn._busySpin = true;
             rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
           }
@@ -9942,7 +10189,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           rightSmall.textContent = leftText;
         }
       },
-    );
+    });
 
     const wrap = reuseNode("w-move-wrap", () => h("div", { class: "w-over" }));
     patchChildren(wrap, [...renderPressFeedback("move", presses), moveBtn]);
@@ -9973,29 +10220,17 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       const isBusyAsk = Boolean(askPress && (askPress.stage === "saving" || askPress.stage === "checking"));
       const payload = buildAskPayload(drawn);
       const focusId = controlIdentityKey("details-ask", payload, threadPoolIds(drawn));
-      const askBtn = reuseNode(
-        focusId,
-        () => {
-          const btn = h("button", { type: "button", "data-focus": focusId });
-          btn.addEventListener("click", () => btn._onPress?.());
-          return btn;
+      const askBtn = reuseButton(doc, h, reuseNode, focusId, {
+        className: ask["worth-it"] ? "b-btn" : "b-link",
+        ariaBusy: isBusyAsk,
+        ariaDisabled: busy,
+        iconName: isBusyAsk ? "loader-circle" : null,
+        iconCls: isBusyAsk ? "spin" : "",
+        text: "Ask what it needs",
+        onclick: () => {
+          if (canSendChange()) pressAsk(payload);
         },
-        (btn) => {
-          btn.className = ask["worth-it"] ? "b-btn" : "b-link";
-          if (isBusyAsk) btn.setAttribute("aria-busy", "true");
-          else btn.removeAttribute("aria-busy");
-          if (busy) btn.setAttribute("aria-disabled", "true");
-          else btn.removeAttribute("aria-disabled");
-          btn._onPress = () => {
-            if (!canSendChange()) return;
-            pressAsk(payload);
-          };
-          if (btn._busyRendered !== isBusyAsk) {
-            btn._busyRendered = isBusyAsk;
-            patchChildren(btn, [isBusyAsk ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode("Ask what it needs")]);
-          }
-        },
-      );
+      });
       const askWrap = reuseNode("w-ask-wrap", () => h("div", { class: "w-ask" }));
       patchChildren(askWrap, [...renderPressFeedback("ask", presses), askBtn, h("small", { class: "b-dim b-num" }, `~${pct(ask.cost)}`)]);
       nodes.push(askWrap);
@@ -10008,6 +10243,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
   }
 
   function render() {
+    nodeCache.beginDraw();
     const savedFocus = captureFocus(root);
     const explicitFocus = pendingFocusKeys;
     const allowFocusEntry = pendingAllowFocusEntry;
@@ -10045,6 +10281,13 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     // Before Broam has verified who asks, never render figures or buttons from an earlier session.
     if (!state.callerVerified) {
       state.drawnThread = null;
+      const retryBtn = (ghost = false) =>
+        reuseButton(doc, h, reuseNode, "details-retry-btn", {
+          className: ghost ? "b-btn b-ghost" : "b-btn",
+          iconName: "refresh-cw",
+          text: "Retry",
+          onclick: () => void loadThread(),
+        });
       if (state.transport?.kind === "denied") {
         children.push(
           h("p", { class: "w-head b-warning" }, createIcon(doc, "plug-zap"), h("span", null, "Broam is not connected")),
@@ -10053,39 +10296,27 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
             "div",
             { class: "w-pad" },
             typeof host.openSettings === "function"
-              ? createButton(doc, h, { text: "Open settings", focusId: "details-settings-btn", onclick: () => host.openSettings() })
+              ? reuseButton(doc, h, reuseNode, "details-settings-btn", { text: "Open settings", onclick: () => host.openSettings() })
               : null,
-            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
+            retryBtn(true),
           ),
         );
       } else if (state.transport?.kind === "unauthenticated") {
         children.push(
           h("p", { class: "w-head b-error", role: "alert" }, createIcon(doc, "circle-alert"), h("span", null, "Sign-in ended")),
           h("p", { class: "b-dim" }, state.transport.message),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn()),
         );
       } else if (state.transport?.kind === "refused") {
         children.push(
           h("p", { class: "b-dim" }, state.transport.message),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn(true)),
         );
       } else if (state.transport?.kind === "unreachable") {
         children.push(
           h("p", { class: "w-head b-warning" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
           h("p", { class: "b-dim" }, "Budgets may not be applied."),
-          h(
-            "div",
-            { class: "w-pad" },
-            createButton(doc, h, { iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-          ),
+          h("div", { class: "w-pad" }, retryBtn()),
         );
       }
       shell.replaceChildren(...children.flat().filter(Boolean));
@@ -10103,40 +10334,29 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     if (state.transport?.kind === "unreachable") {
       const ageText = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
       const openPresses = presses.filter((p) => p.stage === "open");
-      const retryUnreachableBtn = reuseNode("details-retry-btn", () =>
-        createButton(doc, h, { kind: "b-ghost", iconName: "refresh-cw", text: "Retry", focusId: "details-retry-btn", onclick: () => void loadThread() }),
-      );
+      const retryUnreachableBtn = reuseButton(doc, h, reuseNode, "details-retry-btn", {
+        className: "b-btn b-ghost",
+        iconName: "refresh-cw",
+        text: "Retry",
+        onclick: () => void loadThread(),
+      });
       children.push(
         h("p", { class: "w-head b-warning", tabindex: "-1", "data-focus": "details-head" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
         h("p", { class: "b-dim" }, `Budgets may not be applied.${ageText}`),
         openPresses.length > 0
           ? openPresses.map((openPress) => {
-              const retryKey = retryPressFocusKey(openPress);
-              const dismissKey = dismissPressFocusKey(openPress);
-              const retryBtn = reuseNode(
-                retryKey,
-                () => {
-                  const btn = createButton(doc, h, { kind: "b-primary", text: "Try again", focusId: retryKey });
-                  btn.addEventListener("click", () => btn._onPress?.());
-                  return btn;
-                },
-                (btn) => {
-                  btn.disabled = anyBusyPress();
-                  btn._onPress = () => void retryDetailsPress(openPress);
-                },
-              );
-              const dismissBtn = reuseNode(
-                dismissKey,
-                () => {
-                  const btn = createButton(doc, h, { kind: "b-ghost", text: "Dismiss", focusId: dismissKey });
-                  btn.addEventListener("click", () => btn._onPress?.());
-                  return btn;
-                },
-                (btn) => {
-                  btn.disabled = anyBusyPress();
-                  btn._onPress = () => dismissDetailsPress(openPress);
-                },
-              );
+              const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(openPress), {
+                className: "b-btn b-primary",
+                disabled: anyBusyPress(),
+                text: "Try again",
+                onclick: () => void retryDetailsPress(openPress),
+              });
+              const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(openPress), {
+                className: "b-btn b-ghost",
+                disabled: anyBusyPress(),
+                text: "Dismiss",
+                onclick: () => dismissDetailsPress(openPress),
+              });
               const boxKey = `w-press-box:${openPress.scopeKey}:${openPress.id}`;
               return reuseNode(
                 boxKey,
@@ -10312,29 +10532,17 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         const wp = presses.find((p) => p.scopeKey === `${currentPrefix()}withdraw:${ov.id}`);
         const busyWp = Boolean(wp && (wp.stage === "saving" || wp.stage === "checking"));
         const btnLabel = openOverrides.length === 1 ? "Withdraw override" : `Withdraw ${ov.by} (${formatOverrideAmount(ov.amount)})`;
-        return reuseNode(
-          focusId,
-          () => {
-            const btn = h("button", { type: "button", class: "b-btn", "data-focus": focusId, "data-override-id": ov.id });
-            btn.addEventListener("click", () => btn._onPress?.());
-            return btn;
+        return reuseButton(doc, h, reuseNode, focusId, {
+          attrs: { "data-override-id": ov.id },
+          ariaBusy: busyWp,
+          ariaDisabled: !canSendChange(),
+          iconName: busyWp ? "loader-circle" : null,
+          iconCls: busyWp ? "spin" : "",
+          text: btnLabel,
+          onclick: () => {
+            if (canSendChange()) pressWithdraw(payload, ov.id);
           },
-          (btn) => {
-            if (busyWp) btn.setAttribute("aria-busy", "true");
-            else btn.removeAttribute("aria-busy");
-            if (!canSendChange()) btn.setAttribute("aria-disabled", "true");
-            else btn.removeAttribute("aria-disabled");
-            btn._onPress = () => {
-              if (!canSendChange()) return;
-              pressWithdraw(payload, ov.id);
-            };
-            const sig = `${btnLabel}\0${busyWp}`;
-            if (btn._btnSig !== sig) {
-              btn._btnSig = sig;
-              patchChildren(btn, [busyWp ? createIcon(doc, "loader-circle", "spin") : null, doc.createTextNode(btnLabel)]);
-            }
-          },
-        );
+        });
       });
       patchChildren(withdrawWrap, withdrawBtns);
       children.push(renderPressFeedback("withdraw", presses), withdrawWrap);

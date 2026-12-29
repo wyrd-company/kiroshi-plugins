@@ -3,7 +3,7 @@
 import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
-import { controlIdentityKey, createButton, createIcon, patchChildren, safeActiveElement, syncButtonContent, syncInputValue } from "./dom.mjs";
+import { controlIdentityKey, createIcon, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
 import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 export const MAX_REVISION_SYNC = 2;
@@ -125,6 +125,19 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     if (hadConflict) form.conflictMessage = DIVISION_CHANGED_MESSAGE;
     form.rowsOverview = nextOverview;
     form.rowsRevision = nextOverview?.division?.revision ?? null;
+  }
+
+  function reconcileAddSelectOnOverview(nextOverview) {
+    const form = state.addForm;
+    if (!form || !form.product || form.owner) return false;
+    const hasProduct = (nextOverview?.division?.budgets ?? []).some((b) => b.id === form.product && b.product === null && b.id !== "unassigned");
+    if (hasProduct) return false;
+    form.product = null;
+    form.conflictMessage = DIVISION_CHANGED_MESSAGE;
+    form.effect = null;
+    form.previewedKey = null;
+    scheduleAddPreview(true, { keepConflict: true, resetSync: true });
+    return true;
   }
 
   function closeAddForm() {
@@ -636,6 +649,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
   return {
     openAddForm,
     closeAddForm,
+    reconcileAddSelectOnOverview,
     scheduleAddPreview,
     buildAddSubmitPayload,
     canSubmitAddForm,
@@ -653,7 +667,6 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 
 export function renderSays(ctx, { baseDivision, hint = null, target = null, extra = null }) {
   const { doc, h, reuseNode, state, getPress, mutationsDisabled, setDraftEntry, buildShareSavePayload, canSaveDraft, retryDraftPreview, previewShareResets, saveDraft, clearDraft, revisionForPress } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
   const draft = state.draft;
   const sharePress = getPress("shares");
   const shareBusy = sharePress?.stage === "saving" || sharePress?.stage === "checking";
@@ -689,26 +702,34 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     if (target) {
       actsNode = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
       patchChildren(actsNode, [
-        canResetTarget ? btn({ iconName: "undo-2", text: `Same as everywhere, ${commonShareText}`, disabled: mutationsDisabled(), onclick: resetOne }) : null,
-        reuseNode(
-          "cancel-shares-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = false;
-            el._onPress = clearDraft;
-          },
-        ),
+        canResetTarget
+          ? reuseButton(doc, h, reuseNode, `says-reset-one:${saysScope}`, {
+              focusId: null,
+              iconName: "undo-2",
+              text: `Same as everywhere, ${commonShareText}`,
+              disabled: mutationsDisabled(),
+              onclick: resetOne,
+            })
+          : null,
+        reuseButton(doc, h, reuseNode, "cancel-shares-btn", {
+          className: "b-btn b-ghost",
+          text: "Cancel",
+          onclick: clearDraft,
+        }),
       ]);
     }
-    patchChildren(saysEl, [
-      draft?.conflictMessage ? h("p", { class: "b-error", role: "alert" }, draft.conflictMessage) : null,
-      hint ? h("p", { class: "b-dim" }, hint) : null,
-      actsNode,
-    ]);
+    const conflictText = draft?.conflictMessage || (!target ? state.barConflictMessage : null);
+    const conflictEl = conflictText
+      ? reuseNode(`says-conflict:${saysScope}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== conflictText) el.textContent = conflictText;
+        })
+      : null;
+    const hintEl = hint
+      ? reuseNode(`says-hint:${saysScope}`, () => h("p", { class: "b-dim" }), (el) => {
+          if (el.textContent !== hint) el.textContent = hint;
+        })
+      : null;
+    patchChildren(saysEl, [conflictEl, hintEl, actsNode]);
     return saysEl;
   }
 
@@ -765,71 +786,64 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
   const saveKey = controlIdentityKey("save-shares", saveKeyPayload);
 
   const primaryBtn = limit
-    ? reuseNode(
-        "use-limit-btn",
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "use-limit-btn" });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = false;
-          el._onPress = () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true });
-          syncButtonContent(doc, el, { text: `Use ${pct(limit.share)}` });
-        },
-      )
+    ? reuseButton(doc, h, reuseNode, "use-limit-btn", {
+        className: "b-btn b-primary",
+        text: `Use ${pct(limit.share)}`,
+        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+      })
     : draft.previewError
-      ? reuseNode(
-          "retry-shares-preview-btn",
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": "retry-shares-preview-btn" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = Boolean(sharePress) || draft.previewing;
-            el._onPress = () => retryDraftPreview();
-            syncButtonContent(doc, el, { iconName: "refresh-cw", text: "Retry preview" });
-          },
-        )
-      : reuseNode(
-          saveKey,
-          () => {
-            const el = h("button", { type: "button", class: "b-btn b-primary", "data-focus": saveKey, "data-action": "save-shares" });
-            el.addEventListener("click", () => el._onPress?.());
-            return el;
-          },
-          (el) => {
-            el.disabled = !saveReady;
-            el._onPress = () => void saveDraft(builtSave);
-            syncButtonContent(doc, el, {
-              iconName: shareBusy ? "loader-circle" : null,
-              iconCls: shareBusy ? "spin" : "",
-              text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
-            });
-          },
-        );
+      ? reuseButton(doc, h, reuseNode, "retry-shares-preview-btn", {
+          className: "b-btn b-primary",
+          disabled: Boolean(sharePress) || draft.previewing,
+          iconName: "refresh-cw",
+          text: "Retry preview",
+          onclick: () => retryDraftPreview(),
+        })
+      : reuseButton(doc, h, reuseNode, saveKey, {
+          className: "b-btn b-primary",
+          attrs: { "data-action": "save-shares" },
+          disabled: !saveReady,
+          iconName: shareBusy ? "loader-circle" : null,
+          iconCls: shareBusy ? "spin" : "",
+          text: sharePress?.stage === "checking" ? "Checking…" : sharePress?.stage === "saving" ? "Saving…" : "Save",
+          onclick: () => void saveDraft(builtSave),
+        });
 
-  const cancelBtn = reuseNode(
-    "cancel-shares-btn",
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost", "data-focus": "cancel-shares-btn" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = shareBusy;
-      el._onPress = clearDraft;
-    },
+  const cancelBtn = reuseButton(doc, h, reuseNode, "cancel-shares-btn", {
+    className: "b-btn b-ghost",
+    disabled: shareBusy,
+    text: "Cancel",
+    onclick: clearDraft,
+  });
+
+  const linesSig = JSON.stringify([
+    draft.conflictMessage,
+    [...draft.parseErrors.entries()],
+    draft.refusal?.message ?? null,
+    draft.effect ?? null,
+    draft.previewing,
+    sharePress?.stage ?? null,
+    draft.previewError,
+    draft.saveError,
+  ]);
+  const linesEl = patchWhenChanged(
+    reuseNode(`says-lines:${saysScope}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" })),
+    linesSig,
+    () => lines,
   );
-
-  const linesEl = reuseNode(`says-lines:${saysScope}`, () => h("div", { class: "d-lines", role: "status", "aria-live": "polite" }));
-  patchChildren(linesEl, lines);
 
   const actsEl = reuseNode(`says-acts:${saysScope}`, () => h("div", { class: "b-acts" }));
   patchChildren(actsEl, [
     primaryBtn,
-    canResetTarget ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled() || Boolean(sharePress), onclick: resetOne }) : null,
+    canResetTarget
+      ? reuseButton(doc, h, reuseNode, `says-reset-one:${saysScope}`, {
+          focusId: null,
+          iconName: "undo-2",
+          text: "Same as everywhere",
+          disabled: mutationsDisabled() || Boolean(sharePress),
+          onclick: resetOne,
+        })
+      : null,
     cancelBtn,
   ]);
 
@@ -838,8 +852,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
 }
 
 export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
-  const { doc, h, root, reuseNode, shell, signal, state, registerActiveDrag, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
-  const btn = (opts) => createButton(doc, h, opts);
+  const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
   const differingTargets = poolId
@@ -886,11 +899,14 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
   const barNode = state.loading
     ? h("i", { class: "b-skel", style: "block-size:76px" })
     : renderBar({
+        doc,
         h,
         root,
         reuseNode,
         shell,
         signal,
+        sessionId: getSessionId(),
+        baseDivision,
         division: displayDivision,
         poolId,
         vertical: state.narrow,
@@ -901,6 +917,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
         freshBudgetId,
         dragState: state.drag,
         registerActiveDrag,
+        onDragStart,
         onDragLive: (nextDrag) => {
           state.drag = nextDrag;
           render();
@@ -913,6 +930,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
         onDragCommit: (target, value, targetPoolId) => {
           setDraftEntry(target, String(value), targetPoolId, { immediate: true });
         },
+        onKeyMove,
         onType: (target, at, targetPoolId) => startTypingShare(target, at, targetPoolId),
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
         onSave: () => void saveDraft(),
@@ -931,7 +949,13 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
               : "Same as everywhere",
           extra:
             poolId && differingTargets.length > 0
-              ? btn({ iconName: "undo-2", text: "Same as everywhere", disabled: mutationsDisabled(), onclick: resetPool })
+              ? reuseButton(doc, h, reuseNode, `says-reset-pool:${poolId}`, {
+                  focusId: null,
+                  iconName: "undo-2",
+                  text: "Same as everywhere",
+                  disabled: mutationsDisabled(),
+                  onclick: resetPool,
+                })
               : null,
         })
       : null;
@@ -960,139 +984,142 @@ export function renderAddBudget(ctx) {
   const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
   const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
 
+  const fk = form.key;
   const saysNodes = [];
   if (form.conflictMessage) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.conflictMessage));
+    saysNodes.push(
+      reuseNode(`add-conflict-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== form.conflictMessage) el.textContent = form.conflictMessage;
+      }),
+    );
   }
   if (form.plan?.estimate?.pools?.length) {
     const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
     const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
+    const planSig = JSON.stringify([estList, shareParsed?.ok && !form.refusal ? shortPools.map((ep) => [ep.pool, ep.needs - shareParsed.value]) : null]);
     saysNodes.push(
-      h(
-        "p",
-        null,
-        `Estimate ${estList}. `,
+      patchWhenChanged(reuseNode(`add-plan-p:${fk}`, () => h("p")), planSig, () => [
+        doc.createTextNode(`Estimate ${estList}. `),
         shareParsed?.ok && !form.refusal
           ? shortPools.length > 0
             ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)
             : h("span", { class: "b-success" }, "Covered.")
           : null,
-      ),
+      ]),
     );
   }
 
   if (form.shareText.trim() === "" && !form.tried) {
-    saysNodes.push(h("p", { class: "b-dim" }, `${pct(roomValue)} free`));
+    const text = `${pct(roomValue)} free`;
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-dim";
+        if (el.textContent !== text) el.textContent = text;
+      }),
+    );
   } else if (form.shareText.trim() === "" && form.tried) {
-    saysNodes.push(h("p", { class: "b-error" }, "Enter a share."));
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-error";
+        if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
+      }),
+    );
   } else if (shareParsed && !shareParsed.ok) {
-    saysNodes.push(h("p", { class: "b-error" }, shareParsed.message));
+    saysNodes.push(
+      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+        el.className = "b-error";
+        if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
+      }),
+    );
   } else if (form.refusal) {
     const limit = form.refusal.limit;
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error" },
-        form.refusal.message,
-        limit
-          ? [
-              " ",
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "b-link b-strong",
-                  onclick: () => {
-                    form.shareText = String(limit.share);
-                    scheduleAddPreview(true);
-                  },
-                },
-                `Use ${pct(limit.share)}`,
-              ),
-            ]
-          : null,
-      ),
-    );
+    const p = reuseNode(`add-refusal-p:${fk}`, () => h("p", { class: "b-error" }, doc.createTextNode("")));
+    const msgNode = p.firstChild;
+    const leadText = limit ? `${form.refusal.message} ` : form.refusal.message;
+    if (msgNode.nodeValue !== leadText) msgNode.nodeValue = leadText;
+    const limitBtn = limit
+      ? reuseButton(doc, h, reuseNode, `add-use-limit:${fk}`, {
+          className: "b-link b-strong",
+          focusId: null,
+          text: `Use ${pct(limit.share)}`,
+          onclick: () => {
+            form.shareText = String(limit.share);
+            scheduleAddPreview(true);
+          },
+        })
+      : null;
+    patchChildren(p, [msgNode, limitBtn]);
+    saysNodes.push(p);
   } else if (form.effect) {
     const ch = form.effect.changes?.[0];
     const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
-    const lines = renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null });
-    saysNodes.push(h("p", null, lines, leftText));
+    const effSig = JSON.stringify([form.effect, leftText]);
+    saysNodes.push(
+      patchWhenChanged(reuseNode(`add-effect-p:${fk}`, () => h("p")), effSig, () => [
+        renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
+        leftText ? doc.createTextNode(leftText) : null,
+      ]),
+    );
 
     for (const offer of form.effect.offers ?? []) {
       const poolName = poolNameById(displayDivision, offer.pool);
-      saysNodes.push(
-        h(
-          "p",
-          { class: "b-info" },
-          `To keep open on ${poolName}: `,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "b-link b-strong",
-              onclick: () => {
-                form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
-                scheduleAddPreview(true);
-              },
-            },
-            `${pct(offer.share)} on ${poolName}`,
-          ),
-        ),
-      );
+      const p = reuseNode(`add-offer-p:${fk}:${offer.pool}`, () => h("p", { class: "b-info" }, doc.createTextNode("")));
+      const lead = `To keep open on ${poolName}: `;
+      if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+      const offerBtn = reuseButton(doc, h, reuseNode, `add-offer-btn:${fk}:${offer.pool}`, {
+        className: "b-link b-strong",
+        focusId: null,
+        text: `${pct(offer.share)} on ${poolName}`,
+        onclick: () => {
+          form.exceptions = [...form.exceptions.filter((ex) => ex.pool !== offer.pool), { pool: offer.pool, share: offer.share }];
+          scheduleAddPreview(true);
+        },
+      });
+      patchChildren(p, [p.firstChild, offerBtn]);
+      saysNodes.push(p);
     }
     for (const ex of form.exceptions) {
       const poolName = poolNameById(displayDivision, ex.pool);
-      saysNodes.push(
-        h(
-          "p",
-          { class: "b-info" },
-          `${pct(ex.share)} on ${poolName}. `,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "b-link b-strong",
-              onclick: () => {
-                form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
-                scheduleAddPreview(true);
-              },
-            },
-            "Same as everywhere",
-          ),
-        ),
-      );
+      const p = reuseNode(`add-ex-p:${fk}:${ex.pool}`, () => h("p", { class: "b-info" }, doc.createTextNode("")));
+      const lead = `${pct(ex.share)} on ${poolName}. `;
+      if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+      const exBtn = reuseButton(doc, h, reuseNode, `add-ex-btn:${fk}:${ex.pool}`, {
+        className: "b-link b-strong",
+        focusId: null,
+        text: "Same as everywhere",
+        onclick: () => {
+          form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
+          scheduleAddPreview(true);
+        },
+      });
+      patchChildren(p, [p.firstChild, exBtn]);
+      saysNodes.push(p);
     }
   } else if (form.previewing) {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+    saysNodes.push(reuseNode(`add-previewing-p:${fk}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…")));
   }
 
   if (addPress?.stage === "checking") {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…"));
+    saysNodes.push(reuseNode(`add-checking-p:${fk}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether the budget was added…")));
   } else if (form.previewError) {
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error", role: "alert" },
-        form.previewError,
-        " ",
-        h(
-          "button",
-          {
-            type: "button",
-            class: "b-link b-strong",
-            "data-focus": "retry-add-preview-btn",
-            onclick: () => scheduleAddPreview(true),
-          },
-          "Retry preview",
-        ),
-      ),
-    );
+    const p = reuseNode(`add-preview-err-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = `${form.previewError} `;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    const retryBtn = reuseButton(doc, h, reuseNode, "retry-add-preview-btn", {
+      className: "b-link b-strong",
+      text: "Retry preview",
+      onclick: () => scheduleAddPreview(true),
+    });
+    patchChildren(p, [p.firstChild, retryBtn]);
+    saysNodes.push(p);
   } else if (form.error) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, form.error));
+    saysNodes.push(
+      reuseNode(`add-err-p:${fk}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== form.error) el.textContent = form.error;
+      }),
+    );
   }
 
-  const fk = form.key;
   const nameInput = reuseNode(
     "af-name",
     () => {
@@ -1114,7 +1141,9 @@ export function renderAddBudget(ctx) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    form.tried && !form.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+    form.tried && !form.name.trim()
+      ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
   ]);
 
   let partOfField = null;
@@ -1127,13 +1156,12 @@ export function renderAddBudget(ctx) {
         return el;
       },
       (el) => {
-        const sig = JSON.stringify(products.map((p) => [p.id, p.name]));
-        if (el._sig !== sig) {
-          el._sig = sig;
-          el.replaceChildren(h("option", { value: "" }, "None"), ...products.map((prod) => h("option", { value: prod.id }, prod.name)));
-        }
-        const nextVal = form.product ?? "";
-        if (safeActiveElement(root) !== el && el.value !== nextVal) el.value = nextVal;
+        syncSelectOptions(
+          h,
+          el,
+          [["", "None"], ...products.map((prod) => [prod.id, prod.name])],
+          form.product ?? "",
+        );
         el._onChange = (e) => {
           form.product = e.currentTarget.value || null;
           scheduleAddPreview(true);
@@ -1175,7 +1203,7 @@ export function renderAddBudget(ctx) {
   const afSays = reuseNode(`add-says:${fk}`, () => h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }));
   patchChildren(afSays, saysNodes);
   const shareField = reuseNode(`add-f-share:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-share" }, "Share")));
-  patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
+  patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, reuseNode, stripKey: `add-strip:${fk}`, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
 
   let reserveField = null;
   if (form.first) {
@@ -1248,32 +1276,24 @@ export function renderAddBudget(ctx) {
         };
   const addKey = controlIdentityKey("add-budget-submit", addKeyPayload);
 
-  const submitBtn = reuseNode(
-    addKey,
-    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": addKey, "data-action": "add-budget-submit" }),
-    (el) => {
-      el.disabled = !addCanSend;
-      el._payload = addCanSend ? addPayload : null;
-      syncButtonContent(doc, el, {
-        iconName: addBusy ? "loader-circle" : null,
-        iconCls: addBusy ? "spin" : "",
-        text: addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
-      });
-    },
-  );
+  const submitBtn = reuseButton(doc, h, reuseNode, addKey, {
+    type: "submit",
+    className: "b-btn b-primary",
+    attrs: { "data-action": "add-budget-submit" },
+    disabled: !addCanSend,
+    payload: addCanSend ? addPayload : null,
+    iconName: addBusy ? "loader-circle" : null,
+    iconCls: addBusy ? "spin" : "",
+    text: addPress?.stage === "checking" ? "Checking…" : addPress?.stage === "saving" ? "Adding…" : "Add budget",
+  });
 
-  const cancelBtn = reuseNode(
-    `add-cancel:${fk}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = addBusy;
-      el._onPress = closeAddForm;
-    },
-  );
+  const cancelBtn = reuseButton(doc, h, reuseNode, `add-cancel:${fk}`, {
+    className: "b-btn b-ghost",
+    focusId: null,
+    disabled: addBusy,
+    text: "Cancel",
+    onclick: closeAddForm,
+  });
 
   const footer = reuseNode(`add-footer:${fk}`, () => h("footer", { class: "b-acts" }));
   patchChildren(footer, [submitBtn, cancelBtn]);
@@ -1318,45 +1338,53 @@ export function renderEditBudget(ctx, budget) {
   const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
+  const bid = formBudget.id;
   const saysNodes = [];
   if (editing.conflictMessage) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.conflictMessage));
+    saysNodes.push(
+      reuseNode(`edit-conflict-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.conflictMessage) el.textContent = editing.conflictMessage;
+      }),
+    );
   }
   if (editing.refusal) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.refusal.message));
+    saysNodes.push(
+      reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.refusal.message) el.textContent = editing.refusal.message;
+      }),
+    );
   } else if (editing.effect) {
     const lines = renderEffectLines({ h, division: displayDivision, effect: editing.effect, primaryTargetKey: `budget:${budget.id}` });
-    if (lines.length > 0) saysNodes.push(h("p", null, lines));
+    if (lines.length > 0) {
+      saysNodes.push(
+        patchWhenChanged(reuseNode(`edit-effect-p:${bid}`, () => h("p")), JSON.stringify(editing.effect), () => lines),
+      );
+    }
   } else if (editing.previewing) {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+    saysNodes.push(reuseNode(`edit-previewing-p:${bid}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…")));
   }
 
   if (editPress?.stage === "checking") {
-    saysNodes.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…"));
+    saysNodes.push(reuseNode(`edit-checking-p:${bid}`, () => h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking whether changes were saved…")));
   } else if (editing.previewError) {
-    saysNodes.push(
-      h(
-        "p",
-        { class: "b-error", role: "alert" },
-        editing.previewError,
-        " ",
-        h(
-          "button",
-          {
-            type: "button",
-            class: "b-link b-strong",
-            "data-focus": `retry-edit-preview-btn-${budget.id}`,
-            onclick: () => scheduleEditPreview(true),
-          },
-          "Retry preview",
-        ),
-      ),
-    );
+    const p = reuseNode(`edit-preview-err-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = `${editing.previewError} `;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    const retryBtn = reuseButton(doc, h, reuseNode, `retry-edit-preview-btn-${budget.id}`, {
+      className: "b-link b-strong",
+      text: "Retry preview",
+      onclick: () => scheduleEditPreview(true),
+    });
+    patchChildren(p, [p.firstChild, retryBtn]);
+    saysNodes.push(p);
   } else if (editing.error) {
-    saysNodes.push(h("p", { class: "b-error", role: "alert" }, editing.error));
+    saysNodes.push(
+      reuseNode(`edit-err-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
+        if (el.textContent !== editing.error) el.textContent = editing.error;
+      }),
+    );
   }
 
-  const bid = formBudget.id;
   const nameInput = reuseNode(
     `ef-name-${budget.id}`,
     () => {
@@ -1378,7 +1406,9 @@ export function renderEditBudget(ctx, budget) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    editing.tried && !editing.name.trim() ? h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing") : null,
+    editing.tried && !editing.name.trim()
+      ? reuseNode(`edit-name-err:${bid}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
   ]);
 
   let saysEl = null;
@@ -1424,88 +1454,65 @@ export function renderEditBudget(ctx, budget) {
       : { disabled: true, revision: revisionForPress(editing), budget: bid, name: editing.name.trim(), covers: currentCovers };
   const editKey = controlIdentityKey("edit-budget-submit", editKeyPayload);
 
-  const saveBtn = reuseNode(
-    editKey,
-    () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": editKey, "data-action": "edit-budget-submit", "data-budget-id": bid }),
-    (el) => {
-      el.disabled = !editCanSend;
-      el._payload = editCanSend ? editPayload : null;
-      syncButtonContent(doc, el, {
-        iconName: editBusy ? "loader-circle" : null,
-        iconCls: editBusy ? "spin" : "",
-        text: editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
-      });
-    },
-  );
+  const saveBtn = reuseButton(doc, h, reuseNode, editKey, {
+    type: "submit",
+    className: "b-btn b-primary",
+    attrs: { "data-action": "edit-budget-submit", "data-budget-id": bid },
+    disabled: !editCanSend,
+    payload: editCanSend ? editPayload : null,
+    iconName: editBusy ? "loader-circle" : null,
+    iconCls: editBusy ? "spin" : "",
+    text: editPress?.stage === "checking" ? "Checking…" : editPress?.stage === "saving" ? "Saving…" : "Save",
+  });
 
-  const cancelBtn = reuseNode(
-    `edit-cancel:${bid}`,
-    () => {
-      const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = editBusy || removeBusy;
-      el._onPress = () => closeEditForm(budget.id);
-    },
-  );
+  const cancelBtn = reuseButton(doc, h, reuseNode, `edit-cancel:${bid}`, {
+    className: "b-btn b-ghost",
+    focusId: null,
+    disabled: editBusy || removeBusy,
+    text: "Cancel",
+    onclick: () => closeEditForm(budget.id),
+  });
 
   const removePayload = { revision: revisionForPress(editing), budget: bid };
-  const removeKey = controlIdentityKey("edit-budget-remove", removePayload);
-  const removeBtn = reuseNode(
-    removeKey,
-    () => {
-      const el = h("button", {
-        type: "button",
-        class: "b-btn b-ghost b-danger b-end",
-        "data-focus": removeKey,
-        "data-action": "edit-budget-remove",
-        "data-budget-id": bid,
-      });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
-    },
-    (el) => {
-      el.disabled = Boolean(editPress) || Boolean(removePress) || mutationsDisabled();
-      syncButtonContent(doc, el, {
-        iconName: removeBusy ? "loader-circle" : "trash-2",
-        iconCls: removeBusy ? "spin" : "",
-        text: removeBusy ? "Removing…" : "Remove budget",
-      });
-      el._onPress = () => {
-        if (!canSendChange()) return;
-        editing.conflictMessage = null;
-        editing.error = null;
-        void startPress({
-          scopeKey: `rm-budget-${bid}`,
-          action: "budget.remove",
-          payload: removePayload,
-          label: `Remove ${formBudget.name}`,
-          summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
-          onOk: () => {
-            state.openedBudgetId = null;
-            state.editForm = null;
-          },
-          onRefused: (refused) => {
-            if (state.editForm === editing) {
-              editing.effect = null;
-              editing.previewedKey = null;
-              if (refused.code === "division-changed") {
-                editing.conflictMessage = refused.message;
-                editing.rebasePending = true;
-              } else {
-                editing.error = refused.message;
-              }
+  const removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("edit-budget-remove", removePayload), {
+    className: "b-btn b-ghost b-danger b-end",
+    attrs: { "data-action": "edit-budget-remove", "data-budget-id": bid },
+    disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
+    iconName: removeBusy ? "loader-circle" : "trash-2",
+    iconCls: removeBusy ? "spin" : "",
+    text: removeBusy ? "Removing…" : "Remove budget",
+    onclick: () => {
+      if (!canSendChange()) return;
+      editing.conflictMessage = null;
+      editing.error = null;
+      void startPress({
+        scopeKey: `rm-budget-${bid}`,
+        action: "budget.remove",
+        payload: removePayload,
+        label: `Remove ${formBudget.name}`,
+        summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
+        onOk: () => {
+          state.openedBudgetId = null;
+          state.editForm = null;
+        },
+        onRefused: (refused) => {
+          if (state.editForm === editing) {
+            editing.effect = null;
+            editing.previewedKey = null;
+            if (refused.code === "division-changed") {
+              editing.conflictMessage = refused.message;
+              editing.rebasePending = true;
+            } else {
+              editing.error = refused.message;
             }
-          },
-          onLocalError: (message) => {
-            if (state.editForm === editing) editing.error = message;
-          },
-        });
-      };
+          }
+        },
+        onLocalError: (message) => {
+          if (state.editForm === editing) editing.error = message;
+        },
+      });
     },
-  );
+  });
 
   const footer = reuseNode(`edit-footer:${bid}`, () => h("footer", { class: "b-acts" }));
   patchChildren(footer, [saveBtn, cancelBtn, removeBtn]);

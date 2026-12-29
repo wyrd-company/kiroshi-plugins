@@ -2,8 +2,8 @@
 // Resets to claim (shown only when present), Overrides this week (shown only when present),
 // By person, and Models.
 import { isFeatureHidden } from "./constants.mjs";
-import { controlIdentityKey, createButton, createIcon, createProviderMark, patchChildren, renderSection, syncButtonContent } from "./dom.mjs";
-import { andList, formatClockTime, formatDate, formatLongTime, formatShortTime, pct, poolNameById, round1 } from "./format.mjs";
+import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, syncSelectOptions } from "./dom.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, formatClockTime, formatDate, formatLongTime, formatShortTime, pct, poolNameById, round1 } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function renderHeldList(ctx, heldThreads, listKey = "page") {
@@ -15,29 +15,22 @@ export function renderHeldList(ctx, heldThreads, listKey = "page") {
       const info = describeState("held", item, mode);
       if (!info.shown) return null;
       const focusKey = `held-${item.thread.workspace}-${item.thread.thread}`;
-      const btn = reuseNode(
-        `held-btn:${listKey}:${focusKey}`,
-        () => {
-          const el = h("button", { type: "button", class: "b-line-btn", "data-focus": focusKey });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          if (el.getAttribute("aria-label") !== info.spoken) el.setAttribute("aria-label", info.spoken);
-          el._onPress = () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread });
+      const btn = reuseButton(doc, h, reuseNode, `held-btn:${listKey}:${focusKey}`, {
+        className: "b-line-btn",
+        focusId: focusKey,
+        ariaLabel: info.spoken,
+        onclick: () => host.openThread?.({ environmentId: item.thread.workspace, threadId: item.thread.thread }),
+        update: (el) => {
           const sig = `${item.pool.provider}\0${item.title || item.thread.thread}\0${info.why}\0${item.need ? `${item.need.low}:${item.need.high}` : ""}\0${info.badge ? `${info.badge.tone}:${info.badge.icon}:${info.badge.text}` : ""}`;
-          if (el._sig !== sig) {
-            el._sig = sig;
-            patchChildren(el, [
-              createProviderMark(doc, item.pool.provider, 16),
-              h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
-              item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
-              info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
-              createIcon(doc, "chevron-right", "b-dim"),
-            ]);
-          }
+          patchWhenChanged(el, sig, () => [
+            createProviderMark(doc, item.pool.provider, 16),
+            h("span", { class: "b-grow" }, h("b", null, item.title || item.thread.thread), h("span", { class: "b-dim" }, info.why)),
+            item.need ? h("span", { class: "b-needs" }, `Needs ${round1(item.need.low)}–${pct(item.need.high)}`) : null,
+            info.badge ? h("span", { class: `b-state b-${info.badge.tone}` }, createIcon(doc, info.badge.icon), info.badge.text) : null,
+            createIcon(doc, "chevron-right", "b-dim"),
+          ]);
         },
-      );
+      });
       const li = reuseNode(`held-li:${listKey}:${focusKey}`, () => h("li"));
       patchChildren(li, [btn]);
       return li;
@@ -106,29 +99,25 @@ export function renderReady(ctx) {
     return null;
   };
 
-  const addWorkBtn = reuseNode(
-    "add-ready-btn",
-    () => {
-      const el = h("button", { type: "button", class: "b-btn", "data-focus": "add-ready-btn" });
-      el.addEventListener("click", () => el._onPress?.());
-      return el;
+  const addWorkBtn = reuseButton(doc, h, reuseNode, "add-ready-btn", {
+    disabled: mutationsDisabled() || candidates.length === 0,
+    iconName: "plus",
+    text: "Add work",
+    onclick: () => {
+      state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
+      setPendingFocus("ready-select");
+      render();
     },
-    (el) => {
-      el.disabled = mutationsDisabled() || candidates.length === 0;
-      syncButtonContent(doc, el, { iconName: "plus", text: "Add work" });
-      el._onPress = () => {
-        state.readyForm = { choiceKey: candidates[0]?.key ?? "", savingStage: null, pendingChangeId: null, error: null };
-        setPendingFocus("ready-select");
-        render();
-      };
-    },
-  );
+  });
 
   let formNode = null;
   if (readyForm) {
+    if (readyForm.choiceKey && !candidates.some((c) => c.key === readyForm.choiceKey)) {
+      readyForm.choiceKey = candidates[0]?.key ?? "";
+      readyForm.error = DIVISION_CHANGED_MESSAGE;
+    }
     const chosen = candidates.find((c) => c.key === readyForm.choiceKey) ?? null;
     const addPayload = chosen && canSendChange() ? { item: chosen.item } : { disabled: true, choiceKey: readyForm.choiceKey };
-    const addKey = controlIdentityKey("ready-add", addPayload);
     const selectEl = reuseNode(
       "ready-select",
       () => {
@@ -137,44 +126,37 @@ export function renderReady(ctx) {
         return el;
       },
       (el) => {
-        const sig = JSON.stringify(candidates.map((c) => [c.key, c.label]));
-        if (el._sig !== sig) {
-          el._sig = sig;
-          el.replaceChildren(...candidates.map((c) => h("option", { value: c.key }, c.label)));
-        }
-        if (el.value !== readyForm.choiceKey) el.value = readyForm.choiceKey;
+        syncSelectOptions(
+          h,
+          el,
+          candidates.map((c) => [c.key, c.label]),
+          readyForm.choiceKey,
+        );
         el._onChange = (e) => {
           readyForm.choiceKey = e.currentTarget.value;
+          readyForm.error = null;
           render();
         };
       },
     );
-    const submitBtn = reuseNode(
-      addKey,
-      () => h("button", { type: "submit", class: "b-btn b-primary", "data-focus": addKey, "data-action": "ready-add" }),
-      (el) => {
-        el.disabled = !canSendChange() || !chosen;
-        el._payload = chosen ? { item: chosen.item } : null;
-        el._label = chosen?.label ?? "";
-        el._choiceKey = chosen?.key ?? "";
-        syncButtonContent(doc, el, { text: "Add" });
+    const submitBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ready-add", addPayload), {
+      type: "submit",
+      className: "b-btn b-primary",
+      attrs: { "data-action": "ready-add" },
+      disabled: !canSendChange() || !chosen,
+      payload: chosen ? { item: chosen.item, label: chosen.label, choiceKey: chosen.key } : null,
+      text: "Add",
+    });
+    const cancelBtn = reuseButton(doc, h, reuseNode, "ready-cancel-btn", {
+      className: "b-btn b-ghost",
+      focusId: null,
+      text: "Cancel",
+      onclick: () => {
+        state.readyForm = null;
+        setPendingFocus("add-ready-btn");
+        render();
       },
-    );
-    const cancelBtn = reuseNode(
-      "ready-cancel-btn",
-      () => {
-        const el = h("button", { type: "button", class: "b-btn b-ghost" }, "Cancel");
-        el.addEventListener("click", () => el._onPress?.());
-        return el;
-      },
-      (el) => {
-        el._onPress = () => {
-          state.readyForm = null;
-          setPendingFocus("add-ready-btn");
-          render();
-        };
-      },
-    );
+    });
     formNode = reuseNode(
       "ready-form",
       () => {
@@ -194,22 +176,24 @@ export function renderReady(ctx) {
         el._onSubmit = (e) => {
           e.preventDefault();
           if (!canSendChange()) return;
-          const submitter = e.submitter;
-          const payload = submitter?._payload ?? (chosen ? { item: chosen.item } : null);
-          const label = submitter?._label || chosen?.label || "";
-          const choiceKey = submitter?._choiceKey || chosen?.key || "";
-          if (!payload) return;
+          const submitMeta = e.submitter?._payload ?? (chosen ? { item: chosen.item, label: chosen.label, choiceKey: chosen.key } : null);
+          if (!submitMeta) return;
           state.readyForm = null;
           void runAction({
-            key: `ready-add-${choiceKey}`,
+            key: `ready-add-${submitMeta.choiceKey}`,
             action: "ready.add",
-            payload,
-            summary: `${label}: ready`,
+            payload: { item: submitMeta.item },
+            summary: `${submitMeta.label}: ready`,
           });
         };
       },
     );
-    patchChildren(formNode, [selectEl, submitBtn, cancelBtn]);
+    const errEl = readyForm.error
+      ? reuseNode("ready-err", () => h("span", { class: "b-error", role: "alert" }), (el) => {
+          if (el.textContent !== readyForm.error) el.textContent = readyForm.error;
+        })
+      : null;
+    patchChildren(formNode, [selectEl, submitBtn, cancelBtn, errEl]);
   }
 
   let listNode;
@@ -218,68 +202,50 @@ export function renderReady(ctx) {
     const rows = ready.map((entry, idx) => {
       const upMove = idx > 0 ? orderForMove(idx, -1) : null;
       const upPayload = upMove && !mutationsDisabled() ? { items: upMove.ids } : { disabled: true, item: entry.id, dir: -1 };
-      const upKey = controlIdentityKey("ready-order", upPayload);
-      const upBtn = reuseNode(
-        upKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": upKey, "data-action": "ready-order" }, createIcon(doc, "chevron-up"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
+      const upBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:up`, upPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "up" },
+        disabled: idx === 0 || mutationsDisabled(),
+        ariaLabel: `Move ${entry.name} up`,
+        iconName: "chevron-up",
+        text: "",
+        onclick: () => {
+          if (!upMove) return;
+          void runAction({ key: `ready-order-${upMove.moved}`, action: "ready.order", payload: { items: upMove.ids }, summary: "Ready work order updated" });
         },
-        (el) => {
-          el.disabled = idx === 0 || mutationsDisabled();
-          const aria = `Move ${entry.name} up`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => {
-            if (!upMove) return;
-            void runAction({ key: `ready-order-${upMove.moved}`, action: "ready.order", payload: { items: upMove.ids }, summary: "Ready work order updated" });
-          };
-        },
-      );
+      });
 
       const downMove = idx < ready.length - 1 ? orderForMove(idx, 1) : null;
       const downPayload = downMove && !mutationsDisabled() ? { items: downMove.ids } : { disabled: true, item: entry.id, dir: 1 };
-      const downKey = controlIdentityKey("ready-order", downPayload);
-      const downBtn = reuseNode(
-        downKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": downKey, "data-action": "ready-order" }, createIcon(doc, "chevron-down"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
+      const downBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:down`, downPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "down" },
+        disabled: idx === ready.length - 1 || mutationsDisabled(),
+        ariaLabel: `Move ${entry.name} down`,
+        iconName: "chevron-down",
+        text: "",
+        onclick: () => {
+          if (!downMove) return;
+          void runAction({ key: `ready-order-${downMove.moved}`, action: "ready.order", payload: { items: downMove.ids }, summary: "Ready work order updated" });
         },
-        (el) => {
-          el.disabled = idx === ready.length - 1 || mutationsDisabled();
-          const aria = `Move ${entry.name} down`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () => {
-            if (!downMove) return;
-            void runAction({ key: `ready-order-${downMove.moved}`, action: "ready.order", payload: { items: downMove.ids }, summary: "Ready work order updated" });
-          };
-        },
-      );
+      });
 
       const rmPayload = { item: entry.id };
-      const rmKey = controlIdentityKey("ready-remove", rmPayload);
-      const rmBtn = reuseNode(
-        rmKey,
-        () => {
-          const el = h("button", { type: "button", class: "b-btn b-ghost b-square", "data-focus": rmKey, "data-action": "ready-remove" }, createIcon(doc, "x"));
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          const aria = `Take ${entry.name} out`;
-          if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-          el._onPress = () =>
-            void runAction({
-              key: `ready-rm-${entry.id}`,
-              action: "ready.remove",
-              payload: rmPayload,
-              summary: `${entry.name}: removed from ready work`,
-            });
-        },
-      );
+      const rmBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ready-remove", rmPayload), {
+        className: "b-btn b-ghost b-square",
+        attrs: { "data-action": "ready-remove", "data-ready-id": entry.id },
+        disabled: mutationsDisabled(),
+        ariaLabel: `Take ${entry.name} out`,
+        iconName: "x",
+        text: "",
+        onclick: () =>
+          void runAction({
+            key: `ready-rm-${entry.id}`,
+            action: "ready.remove",
+            payload: rmPayload,
+            summary: `${entry.name}: removed from ready work`,
+          }),
+      });
 
       const tools = reuseNode(`ready-tools:${entry.id}`, () => h("span", { class: "b-tools" }));
       patchChildren(tools, [upBtn, downBtn, rmBtn]);
@@ -288,7 +254,8 @@ export function renderReady(ctx) {
       const orderSpan = li.children[0];
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
-      patchChildren(growSpan, [
+      const growSig = JSON.stringify([entry.name, entry.providers?.map((p) => p.name) ?? null, entry.state, entry.release, entry["next-try-at"]]);
+      patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
         entry.providers?.length ? h("span", { class: "b-dim" }, entry.providers.map((p) => p.name).join(", ")) : null,
         describeReadyState(entry),
@@ -315,35 +282,35 @@ export function renderResets(ctx) {
   const resets = state.overview.resets ?? [];
   if (resets.length === 0) return null;
   const division = state.overview.division;
+  const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
+  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, r.pool ? poolNameById(division, r.pool) : null])), () =>
+    resets.map((reset) => {
+      const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
+      const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
+      const claimText = reset["claim-by"]
+        ? reset.because === "runs-out" && reset.pool
+          ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
+          : `Claim by ${formatLongTime(reset["claim-by"])}`
+        : null;
+      return h(
+        "li",
+        null,
+        createProviderMark(doc, reset.provider.id, 16),
+        h(
+          "span",
+          { class: "b-grow" },
+          h("b", null, label),
+          h("span", { class: "b-dim" }, expiry),
+          claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
+        ),
+      );
+    }),
+  );
   return renderSection(h, {
     id: "resets",
     title: "Resets to claim",
     reuseNode,
-    children: h(
-      "ul",
-      { class: "b-list" },
-      resets.map((reset) => {
-        const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
-        const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
-        const claimText = reset["claim-by"]
-          ? reset.because === "runs-out" && reset.pool
-            ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
-            : `Claim by ${formatLongTime(reset["claim-by"])}`
-          : null;
-        return h(
-          "li",
-          null,
-          createProviderMark(doc, reset.provider.id, 16),
-          h(
-            "span",
-            { class: "b-grow" },
-            h("b", null, label),
-            h("span", { class: "b-dim" }, expiry),
-            claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
-          ),
-        );
-      }),
-    ),
+    children: list,
   });
 }
 
@@ -370,32 +337,18 @@ export function renderOverrides(ctx) {
     if (ov.state === "open") {
       const withdrawPayload = { override: ov.id };
       const poolIds = (ov.pools ?? []).map((p) => p.pool?.id ?? p.pool);
-      const withdrawKey = controlIdentityKey("withdraw-override", withdrawPayload, poolIds);
-      withdrawBtn = reuseNode(
-        withdrawKey,
-        () => {
-          const el = h("button", {
-            type: "button",
-            class: "b-btn",
-            "data-focus": withdrawKey,
-            "data-action": "withdraw-override",
-            "data-override-id": ov.id,
-          });
-          el.addEventListener("click", () => el._onPress?.());
-          return el;
-        },
-        (el) => {
-          el.disabled = mutationsDisabled();
-          syncButtonContent(doc, el, { text: "Withdraw" });
-          el._onPress = () =>
-            void runAction({
-              key: `withdraw-${ov.id}`,
-              action: "override.withdraw",
-              payload: withdrawPayload,
-              summary: `Override for ${ov.title ?? "thread"} withdrawn`,
-            });
-        },
-      );
+      withdrawBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("withdraw-override", withdrawPayload, poolIds), {
+        attrs: { "data-action": "withdraw-override", "data-override-id": ov.id },
+        disabled: mutationsDisabled(),
+        text: "Withdraw",
+        onclick: () =>
+          void runAction({
+            key: `withdraw-${ov.id}`,
+            action: "override.withdraw",
+            payload: withdrawPayload,
+            summary: `Override for ${ov.title ?? "thread"} withdrawn`,
+          }),
+      });
     }
 
     const row = reuseNode(`override-row:${ov.id}`, () => {
@@ -430,15 +383,12 @@ export function renderPeople(ctx) {
   const { doc, h, reuseNode, state } = ctx;
   const operators = state.overview.operators ?? [];
   const pools = state.overview.division.pools ?? [];
-  return renderSection(h, {
-    id: "people",
-    title: "By person",
-    reuseNode,
-    children:
-      operators.length > 0
-        ? h(
-            "table",
-            { class: "b-small" },
+  const body =
+    operators.length > 0
+      ? patchWhenChanged(
+          reuseNode("people-table", () => h("table", { class: "b-small" })),
+          JSON.stringify([pools.map((p) => [p.id, p.provider, p.name]), operators]),
+          () => [
             h(
               "thead",
               null,
@@ -464,8 +414,14 @@ export function renderPeople(ctx) {
                 ),
               ),
             ),
-          )
-        : h("p", { class: "b-empty" }, "None"),
+          ],
+        )
+      : reuseNode("people-empty", () => h("p", { class: "b-empty" }, "None"));
+  return renderSection(h, {
+    id: "people",
+    title: "By person",
+    reuseNode,
+    children: body,
   });
 }
 
@@ -473,13 +429,10 @@ export function renderModels(ctx) {
   const { h, reuseNode, state } = ctx;
   const models = state.overview.models ?? [];
   if (models.length === 0) return null;
-  return renderSection(h, {
-    id: "models",
-    title: "Models",
-    reuseNode,
-    children: h(
-      "ul",
-      { class: "b-list" },
+  const list = patchWhenChanged(
+    reuseNode("models-list", () => h("ul", { class: "b-list" })),
+    JSON.stringify(models),
+    () =>
       models.map((m) => {
         const notes = [];
         if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
@@ -491,6 +444,11 @@ export function renderModels(ctx) {
           h("span", { class: "b-dim b-num" }, `${m.requests} requests`),
         );
       }),
-    ),
+  );
+  return renderSection(h, {
+    id: "models",
+    title: "Models",
+    reuseNode,
+    children: list,
   });
 }
