@@ -174,7 +174,7 @@ test("Press on held thread names drawn held-run and drawn model (never newer pol
   await waitTick(40);
 
   // Press 3% on held thread -> sends held-run "run-old-1", model "claude-opus-5-6", amount 3.
-  env.root.querySelector('[data-focus="details-override:run-old-1:3"]').click();
+  env.root.querySelector('[data-focus^="details-override:"][data-amount="3"]').click();
   await waitTick(40);
   const grantCall = calls.find((c) => c.action === "override.grant");
   assert.ok(grantCall);
@@ -199,7 +199,7 @@ test("Press on held thread names drawn held-run and drawn model (never newer pol
   assert.equal(env.root.querySelector('[data-focus^="details-ask:"]'), null);
   assert.match(env.text(), /Next message waits until/u);
 
-  env.root.querySelector('[data-focus="details-override:blocked:no-limit"]').click();
+  env.root.querySelector('[data-focus^="details-override:"][data-amount="no-limit"]').click();
   await waitTick(40);
   const noLimitCall = calls.filter((c) => c.action === "override.grant").at(-1);
   assert.equal(noLimitCall.payload.amount, "no-limit");
@@ -234,7 +234,7 @@ test("Thread going on by itself: stale held-run is refused with not-held, shows 
 
   // Thread resumes by itself before the next poll; user presses 3% on the drawn held view.
   threadGoneOn = true;
-  env.root.querySelector('[data-focus="details-override:run-4a19:3"]').click();
+  env.root.querySelector('[data-focus^="details-override:"][data-amount="3"]').click();
   await waitTick(50);
 
   const grant = calls.find((c) => c.action === "override.grant");
@@ -279,7 +279,7 @@ test("Two people overriding at the same time: both refused not-held case and sta
   });
   t.after(() => envA.cleanup());
   await waitTick(40);
-  envA.root.querySelector('[data-focus="details-override:run-race-1:3"]').click();
+  envA.root.querySelector('[data-focus^="details-override:"][data-amount="3"]').click();
   await waitTick(50);
   assert.match(envA.text(), /The thread is no longer held on that run\./u);
   assert.match(envA.text(), /Override/u);
@@ -331,9 +331,9 @@ test("Two people overriding at the same time: both refused not-held case and sta
   const textB = envB.text();
   assert.match(textB, /0\.6 of 6% of Claude used/u, "must display summed total across simultaneous open overrides");
   assert.match(textB, /Ana Lee 3% · Ben Ito 3%/u);
-  assert.ok(envB.root.querySelector('[data-focus="details-withdraw:ov-ana"]'));
-  assert.ok(envB.root.querySelector('[data-focus="details-withdraw:ov-ben"]'));
-  envB.root.querySelector('[data-focus="details-withdraw:ov-ana"]').click();
+  assert.ok(envB.root.querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-ana"]'));
+  assert.ok(envB.root.querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-ben"]'));
+  envB.root.querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-ana"]').click();
   await waitTick(40);
   assert.equal(withdrawCalls.length, 1);
   assert.equal(withdrawCalls[0].override, "ov-ana");
@@ -361,7 +361,7 @@ test("Lost answer retries once with same change-id, survives remount without aut
   t.after(() => env1.cleanup());
   await waitTick(40);
 
-  env1.root.querySelector('[data-focus="details-override:run-4a19:3"]').click();
+  env1.root.querySelector('[data-focus^="details-override:"][data-amount="3"]').click();
   await waitTick(60);
   const firstTwo = calls.filter((c) => c.action === "override.grant");
   assert.equal(firstTwo.length, 2, "must automatically retry once on lost answer");
@@ -408,7 +408,7 @@ test("Before first thread answer verifies caller, no cached figures or buttons f
   resolveThread();
   await waitTick(40);
   assert.match(env.text(), /Checkout/u);
-  assert.ok(env.root.querySelector('[data-focus="details-override:run-4a19:1"]'));
+  assert.ok(env.root.querySelector('[data-focus^="details-override:"][data-amount="1"]'));
 });
 
 test("Label form sends only changed fields with saw, reconciles peer edits field-by-field, and handles label-changed without auto-resending", async (t) => {
@@ -535,10 +535,10 @@ test("Answering state keeps override amounts pressable with held-run and shows g
 
   assert.match(env.text(), /Estimating/u);
   assert.ok(env.root.querySelector("[data-elapsed-since]"), "shows elapsed seconds while estimating");
-  assert.ok(env.root.querySelector('[data-focus="details-override:run-ans-1:3"]'), "override amounts stay pressable while estimating");
+  assert.ok(env.root.querySelector('[data-focus^="details-override:"][data-amount="3"]'), "override amounts stay pressable while estimating");
 
   // Press 3% while answering -> sends held-run "run-ans-1".
-  env.root.querySelector('[data-focus="details-override:run-ans-1:3"]').click();
+  env.root.querySelector('[data-focus^="details-override:"][data-amount="3"]').click();
   await waitTick(40);
   const grant = calls.find((c) => c.action === "override.grant");
   assert.equal(grant.payload["held-run"], "run-ans-1");
@@ -558,7 +558,7 @@ test("Answering state keeps override amounts pressable with held-run and shows g
   await waitTick(40);
   assert.match(env.text(), /Needs 1–2%: the error text, a check at phone width/u);
   assert.match(env.text(), /6–9 requests at 0\.2%/u);
-  const firstAmountBtn = env.root.querySelector('[data-focus="details-override:run-ans-1:2"]');
+  const firstAmountBtn = env.root.querySelector('[data-focus^="details-override:"][data-amount="2"]');
   assert.match(firstAmountBtn.textContent, /2%/u);
   assert.ok(firstAmountBtn.classList.contains("w-first"), "high end of need is highlighted first");
 
@@ -605,11 +605,11 @@ test("Another amount validates tenths [0.1, 100] and rejects 0, 101, and 0.15 wi
   t.after(() => env.cleanup());
   await waitTick(40);
 
-  env.root.querySelector('[data-focus="details-another-btn"]').click();
+  env.root.querySelector('[data-focus^="details-another-btn:"]').click();
   await waitTick(10);
 
   for (const bad of ["0", "101", "0.15", "abc"]) {
-    const inp = env.root.querySelector('[data-focus="details-another-input"]');
+    const inp = env.root.querySelector('[data-focus^="details-another-input:"]');
     inp.value = bad;
     inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
     await waitTick(10);
@@ -618,7 +618,7 @@ test("Another amount validates tenths [0.1, 100] and rejects 0, 101, and 0.15 wi
   }
   assert.equal(calls.filter((c) => c.action === "override.grant").length, 0, "invalid amounts must never be sent");
 
-  const inp = env.root.querySelector('[data-focus="details-another-input"]');
+  const inp = env.root.querySelector('[data-focus^="details-another-input:"]');
   inp.value = "2.5";
   inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(10);

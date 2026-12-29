@@ -211,8 +211,19 @@ function replacementFocusKeys(key) {
   if (key.startsWith("retry-press-")) return ["toast-undo", "retry-overview-btn", "add-budget-btn"];
   if (key.startsWith("dismiss-press-")) return ["retry-overview-btn", "add-budget-btn"];
   if (key === "toast-undo" || key.startsWith("toast-undo-")) return ["toast-undo", "toast-undo-more", "add-budget-btn"];
-  if (key.startsWith("details-override:") || key === "details-another-input" || key === "details-another-submit" || key === "details-another-btn") {
+  if (
+    key.startsWith("details-override:") ||
+    key.startsWith("details-another-btn:") ||
+    key.startsWith("details-another-input:") ||
+    key.startsWith("details-another-submit:") ||
+    key === "details-another-input" ||
+    key === "details-another-submit" ||
+    key === "details-another-btn"
+  ) {
     return ["details-override-head", "details-head"];
+  }
+  if (key === "details-override-head" || key === "details-active-override-head") {
+    return ["details-head"];
   }
   if (key.startsWith("details-move:") || key.startsWith("details-ask:")) {
     return ["details-head"];
@@ -222,6 +233,9 @@ function replacementFocusKeys(key) {
   }
   if (key === "details-label-budget" || key === "details-label-type" || key === "details-label-whole" || key === "details-label-save" || key === "details-label-cancel") {
     return ["details-label-btn", "details-head"];
+  }
+  if (key === "details-label-btn") {
+    return ["details-head", "details-retry-btn"];
   }
   if (key.startsWith("details-retry-press:") || key.startsWith("details-dismiss-press:")) {
     return ["details-override-head", "details-active-override-head", "details-head"];

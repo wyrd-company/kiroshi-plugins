@@ -7,6 +7,9 @@ import { workTypeLabel } from "./format.mjs";
 
 const threadRefKey = (ref) => `${ref.environmentId}\0${ref.threadId}`;
 const broamRefKey = (ref) => `${ref.workspace}\0${ref.thread}`;
+const DEFAULT_BUDGET_CHOICES = Object.freeze([{ value: "unassigned", label: "Unassigned" }]);
+const DEFAULT_WORK_TYPE_CHOICES = Object.freeze([...FALLBACK_WORK_TYPE_CHOICES]);
+const defaultChoicesFor = (fieldId) => (fieldId === "thread-budget" ? DEFAULT_BUDGET_CHOICES : DEFAULT_WORK_TYPE_CHOICES);
 
 /** Builds a valid Kiroshi choice list for Budget (1..50 items, preserving Unassigned). */
 export function buildBudgetChoices(budgets) {
@@ -163,10 +166,13 @@ const fieldCoordinator = {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
-        obs.lastChoices = null;
+        this.requestSeq += 1;
+        const defaults = defaultChoicesFor(fieldId);
         if (!obs.signal.aborted) {
+          obs.sink.setChoices?.(defaults);
           obs.sink.set(obs.threads.map((thread) => ({ thread, value: null })));
         }
+        obs.lastChoices = defaults;
         if (detail?.callerChanged) this.scheduleRefresh();
       } else if (reason === "change") {
         this.scheduleRefresh();
@@ -208,7 +214,7 @@ export function createThreadFieldContributions() {
       singular: "budget",
       plural: "budgets",
       valueType: "choice",
-      choices: [{ value: "unassigned", label: "Unassigned" }],
+      choices: [...DEFAULT_BUDGET_CHOICES],
       capabilities: ["display", "group", "filter"],
       observe(context) {
         return fieldCoordinator.register("thread-budget", context);
@@ -223,7 +229,7 @@ export function createThreadFieldContributions() {
       singular: "type of work",
       plural: "types of work",
       valueType: "choice",
-      choices: [...FALLBACK_WORK_TYPE_CHOICES],
+      choices: [...DEFAULT_WORK_TYPE_CHOICES],
       capabilities: ["group", "filter"],
       observe(context) {
         return fieldCoordinator.register("work-type", context);

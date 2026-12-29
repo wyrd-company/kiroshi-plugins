@@ -82,6 +82,58 @@ const DETAILS_HOST_HTML = `<!doctype html>
     const contrib = plugin.contributions.find((c) => c.point === "thread-details-widget");
     const pageContrib = plugin.contributions.find((c) => c.point === "sidebar-page");
     const budgetField = plugin.contributions.find((c) => c.point === "thread-field" && c.id === "thread-budget");
+    const workTypeField = plugin.contributions.find((c) => c.point === "thread-field" && c.id === "work-type");
+    const makeMountFields = (threadIds) => {
+      const fac = new AbortController();
+      const published = [];
+      const choices = [];
+      const workPublished = [];
+      const workChoices = [];
+      const failures = [];
+      const threads = threadIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }));
+      const obsBudget = budgetField.observe({
+        threads,
+        signal: fac.signal,
+        callOperation: baseHost.callOperation,
+        getSettings: baseHost.getSettings,
+        onSettingsChange: baseHost.onSettingsChange,
+        sink: {
+          setChoices: (c) => choices.push(c),
+          set: (entries) => published.push(entries),
+          fail: (msg) => failures.push(msg),
+        },
+      });
+      const obsWork = workTypeField.observe({
+        threads,
+        signal: fac.signal,
+        callOperation: baseHost.callOperation,
+        getSettings: baseHost.getSettings,
+        onSettingsChange: baseHost.onSettingsChange,
+        sink: {
+          setChoices: (c) => workChoices.push(c),
+          set: (entries) => workPublished.push(entries),
+          fail: (msg) => failures.push(msg),
+        },
+      });
+      window.__fieldsTest = {
+        published,
+        choices,
+        workPublished,
+        workChoices,
+        failures,
+        updateThreads: (nextIds) => {
+          const next = nextIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }));
+          obsBudget.update?.(next);
+          obsWork.update?.(next);
+        },
+        dispose: () => {
+          fac.abort();
+          obsBudget?.dispose?.();
+          obsWork?.dispose?.();
+        },
+      };
+      return window.__fieldsTest;
+    };
     const defaultScope = {
       thread: { environmentId: "${WS_BUILD}", threadId: "thread-address" },
       project: { environmentId: "${WS_BUILD}", projectId: "project-store" },
@@ -140,33 +192,7 @@ const DETAILS_HOST_HTML = `<!doctype html>
           window.__pageTest = { getRoot: () => pEl.shadowRoot, dispose: () => { pac.abort(); pInst.dispose(); } };
           return window.__pageTest;
         },
-        mountFields: (threadIds) => {
-          const fac = new AbortController();
-          const published = [];
-          const choices = [];
-          const failures = [];
-          const threads = threadIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }));
-          const obs = budgetField.observe({
-            threads,
-            signal: fac.signal,
-            callOperation: baseHost.callOperation,
-            getSettings: baseHost.getSettings,
-            onSettingsChange: baseHost.onSettingsChange,
-            sink: {
-              setChoices: (c) => choices.push(c),
-              set: (entries) => published.push(entries),
-              fail: (msg) => failures.push(msg),
-            },
-          });
-          window.__fieldsTest = {
-            published,
-            choices,
-            failures,
-            updateThreads: (nextIds) => obs.update?.(nextIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }))),
-            dispose: () => { fac.abort(); obs?.dispose?.(); },
-          };
-          return window.__fieldsTest;
-        },
+        mountFields: (threadIds) => makeMountFields(threadIds),
         remount: (nextScope = scope) => {
           live = false;
           ac.abort();
@@ -181,27 +207,7 @@ const DETAILS_HOST_HTML = `<!doctype html>
       mount();
     } else {
       window.__detailsTest = {
-        mountFields: (threadIds) => {
-          const fac = new AbortController();
-          const published = [];
-          const choices = [];
-          const failures = [];
-          const threads = threadIds.map((threadId) => ({ environmentId: "${WS_BUILD}", threadId }));
-          const obs = budgetField.observe({
-            threads,
-            signal: fac.signal,
-            callOperation: baseHost.callOperation,
-            getSettings: baseHost.getSettings,
-            onSettingsChange: baseHost.onSettingsChange,
-            sink: {
-              setChoices: (c) => choices.push(c),
-              set: (entries) => published.push(entries),
-              fail: (msg) => failures.push(msg),
-            },
-          });
-          window.__fieldsTest = { published, choices, failures, dispose: () => { fac.abort(); obs?.dispose?.(); } };
-          return window.__fieldsTest;
-        },
+        mountFields: (threadIds) => makeMountFields(threadIds),
       };
     }
   </script>
@@ -313,7 +319,7 @@ test("Chromium details: override, refused override, lost-answer override (same c
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Held until")');
 
   // 1. Refused override shows Broam's exact refusal inline inside the override group.
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-ov-1:3"]').click()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("The provider\'s own limit is reached")');
   const firstGrant = recorded.find((r) => r.action === "override.grant");
   assert.equal(firstGrant.payload["held-run"], "run-ov-1");
@@ -322,7 +328,7 @@ test("Chromium details: override, refused override, lost-answer override (same c
   // 2. Lost answer on override: automatic retry uses exact same change-id; survives remount without auto-replay; Try again completes it.
   mode = "lost-twice";
   const countBefore = recorded.filter((r) => r.action === "override.grant").length;
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-ov-1:3"]').click()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-retry-press:\\"]") !== null');
   const lostCalls = recorded.filter((r) => r.action === "override.grant").slice(countBefore);
   assert.equal(lostCalls.length, 2, "must auto-retry once after lost answer");
@@ -338,14 +344,14 @@ test("Chromium details: override, refused override, lost-answer override (same c
   // Try again sends the exact same change-id and settles to Override active!
   mode = "ok";
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-retry-press:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-withdraw:ov-granted-1\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-withdraw:\\"][data-override-id=\\"ov-granted-1\\"]") !== null');
   const allLost = recorded.filter((r) => r.action === "override.grant").slice(countBefore);
   assert.equal(allLost.length, 3);
   assert.equal(allLost[2].payload["change-id"], allLost[0].payload["change-id"]);
   assert.equal(appliedGrants.size, 1, "grant applied once, never twice");
 
   // 3. Withdraw override.
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-withdraw:ov-granted-1"]').click()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-granted-1"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Override withdrawn. This turn runs to its end.")');
 });
 
@@ -562,14 +568,14 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Held until")');
 
   // Keyboard check: open Another amount -> Escape returns focus to trigger button -> no dialogs anywhere.
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-another-btn"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().activeElement?.dataset?.focus === "details-another-input"');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().activeElement?.dataset?.focus?.startsWith("details-another-input:")');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().querySelectorAll("dialog, [role=\\"dialog\\"]").length'), 0);
   await page.evaluate(`window.__detailsTest.getRoot().activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
-  await waitFor(page, 'window.__detailsTest.getRoot().activeElement?.dataset?.focus === "details-another-btn"');
+  await waitFor(page, 'window.__detailsTest.getRoot().activeElement?.dataset?.focus?.startsWith("details-another-btn:")');
 
   // 1. Thread goes on by itself while details are open.
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-live-1:3"]').click()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Continued")');
   assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread changed since you saw it\./u);
 
@@ -577,8 +583,8 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   scenario = "race-refused";
   currentView = makeThreadView({ "held-run": "run-live-2" });
   await page.evaluate(`window.__detailsTest.remount()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-live-2:3\\"]") !== null');
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-live-2:3"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("0 of 3% of Claude used")');
   const raceAText = await page.evaluate("window.__detailsTest.getRoot().textContent");
   assert.match(raceAText, /The thread changed since you saw it\./u);
@@ -588,8 +594,8 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   scenario = "race-stacked";
   currentView = makeThreadView({ "held-run": "run-live-3" });
   await page.evaluate(`window.__detailsTest.remount()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-live-3:3\\"]") !== null');
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-live-3:3"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("0 of 6% of Claude used")');
 
   // 4. Phone width & dark mode check: zero horizontal overflow, touch targets >= 40px on .w-amount.
@@ -599,7 +605,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-move:\\"]") !== null');
   const phoneOverflow = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth");
   assert.equal(phoneOverflow, false, "no horizontal overflow at phone width");
-  const amountHeight = await page.evaluate('window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-phone:1\\"]").getBoundingClientRect().height');
+  const amountHeight = await page.evaluate('window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"1\\"]").getBoundingClientRect().height');
   assert.ok(amountHeight >= 40, `expected mobile amount height >= 40, got ${amountHeight}`);
 });
 
@@ -767,13 +773,13 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-r1:3\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
 
   // A. Keyboard repro: focus 3% while estimating [1, 3, 5], poll returns [2, 1, 3, 5] ->
   // 3% stays the EXACT SAME DOM element, keeps position [1, 3, 5, 2], keeps focus, and Enter sends amount: 3!
   await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
-    window.__btn3 = r.querySelector('[data-focus="details-override:run-r1:3"]');
+    window.__btn3 = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
     window.__btn3.focus();
   })()`);
   currentView = makeThreadView({
@@ -787,25 +793,20 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
     },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-r1:2\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"2\\"]") !== null');
 
   const kbState = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
-    const btns = [...r.querySelectorAll('[data-focus^="details-override:run-r1:"]')].map((b) => b.dataset.focus);
-    const sameEl = r.querySelector('[data-focus="details-override:run-r1:3"]') === window.__btn3;
-    const activeKey = r.activeElement?.dataset?.focus ?? null;
-    return { btns, sameEl, activeKey };
+    const btns = [...r.querySelectorAll('[data-focus^="details-override:"]')].map((b) => b.dataset.amount);
+    const sameEl = r.querySelector('[data-focus^="details-override:"][data-amount="3"]') === window.__btn3;
+    const activeAmount = r.activeElement?.dataset?.amount ?? null;
+    return { btns, sameEl, activeAmount };
   })()`);
   assert.equal(kbState.sameEl, true, "3% button must stay the exact same DOM element across poll");
-  assert.equal(kbState.activeKey, "details-override:run-r1:3", "focus must stay on 3%, never move to 1%");
+  assert.equal(kbState.activeAmount, "3", "focus must stay on 3%, never move to 1%");
   assert.deepEqual(
     kbState.btns.slice(0, 4),
-    [
-      "details-override:run-r1:1",
-      "details-override:run-r1:3",
-      "details-override:run-r1:5",
-      "details-override:run-r1:2",
-    ],
+    ["1", "3", "5", "2"],
     "while focus is in the list, existing amounts keep their place and new 2% appends at end",
   );
 
@@ -824,11 +825,11 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
     blocked: { ...makeThreadView().blocked, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
   });
   await page.evaluate(`document.getElementById("outside-host-input").focus(); window.__detailsTest.refresh();`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-r1-ptr:3\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]")?.dataset?.focus?.includes("run-r1-ptr")');
   const beforeRect = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     const g = r.querySelector('.w-over[role="group"]');
-    const b = r.querySelector('[data-focus="details-override:run-r1-ptr:3"]');
+    const b = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
     const gr = g.getBoundingClientRect();
     const br = b.getBoundingClientRect();
     return { x: br.left + br.width / 2, y: br.top + br.height / 2, relTop: Math.round(br.top - gr.top) };
@@ -843,36 +844,31 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
     },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-r1-ptr:2\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"2\\"]") !== null');
   const whileHovered = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     const g = r.querySelector('.w-over[role="group"]');
-    const b = r.querySelector('[data-focus="details-override:run-r1-ptr:3"]');
+    const b = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
     return {
       relTop: Math.round(b.getBoundingClientRect().top - g.getBoundingClientRect().top),
-      order: [...r.querySelectorAll('[data-focus^="details-override:run-r1-ptr:"]')].map((el) => el.dataset.focus).slice(0, 4),
+      order: [...r.querySelectorAll('[data-focus^="details-override:"]')].map((el) => el.dataset.amount).slice(0, 4),
     };
   })()`);
   assert.equal(whileHovered.relTop, beforeRect.relTop, "3% must not shift inside the override list under the pointer");
-  assert.deepEqual(whileHovered.order, [
-    "details-override:run-r1-ptr:1",
-    "details-override:run-r1-ptr:3",
-    "details-override:run-r1-ptr:5",
-    "details-override:run-r1-ptr:2",
-  ]);
+  assert.deepEqual(whileHovered.order, ["1", "3", "5", "2"]);
   // Move pointer away -> both pointer and focus are out -> order updates to [2, 1, 3, 5]!
   await page.mouse("mouseMoved", 2, 2, { buttons: 0 });
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelectorAll("[data-focus^=\\"details-override:run-r1-ptr:\\"]")[0]?.dataset?.focus === "details-override:run-r1-ptr:2"');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelectorAll("[data-focus^=\\"details-override:\\"]")[0]?.dataset?.amount === "2"');
 
   // C. Vanished control (3% removed, and move model changed): focus goes to part heading where Enter does nothing!
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-r1-ptr:3"]').focus()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').focus()`);
   currentView = makeThreadView({
     state: "held",
     "held-run": "run-r1-ptr",
     blocked: { ...makeThreadView().blocked, override: { ...makeThreadView().blocked.override, amounts: [1, 5] } },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-r1-ptr:3\\"]") === null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") === null');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus'), "details-override-head");
   const countBeforeHeadEnter = recorded.filter((c) => c.action === "override.grant" || c.action === "thread.move").length;
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
@@ -1065,33 +1061,33 @@ test("Chromium review repro 3 (r5090317896): delayed refusal/open press stays bo
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
   await page.evaluate(`window.__detailsTest.updateThread("thread-a")`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-A:3\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]")?.dataset?.focus?.includes("run-A")');
 
   // Press 3% on Thread A, switch widget to Thread B before Thread A's refusal returns.
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-A:3"]').click()`);
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   for (let i = 0; i < 40 && !releaseThreadARefusal; i += 1) await new Promise((r) => setTimeout(r, 20));
   assert.ok(releaseThreadARefusal, "Thread A override must be in flight");
 
   await page.evaluate(`window.__detailsTest.updateThread("thread-b")`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-B:3\\"]") !== null');
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-B:3"]').focus()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]")?.dataset?.focus?.includes("run-B")');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').focus()`);
 
   // Release Thread A's refusal -> Thread B must show ZERO refusal words and keep its focus!
   releaseThreadARefusal();
   await new Promise((r) => setTimeout(r, 120));
   const textB = await page.evaluate("window.__detailsTest.getRoot().textContent");
   assert.doesNotMatch(textB, /The thread changed since you saw it\./u, "Thread A refusal must never appear on Thread B");
-  assert.equal(await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus'), "details-override:run-B:3");
+  assert.ok((await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus ?? ""')).includes("run-B"));
 
   // Now create a lost-answer open press on Thread A, switch to Thread B (absent), switch back to Thread A (restored!).
   modeA = "lost";
   await page.evaluate(`window.__detailsTest.updateThread("thread-a")`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-A:3\\"]") !== null');
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-override:run-A:3"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]")?.dataset?.focus?.includes("run-A")');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-retry-press:\\"]") !== null');
 
   await page.evaluate(`window.__detailsTest.updateThread("thread-b")`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-override:run-B:3\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]")?.dataset?.focus?.includes("run-B")');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-retry-press:\\"]")'), null, "Thread A open press must not appear on Thread B");
 
   await page.evaluate(`window.__detailsTest.updateThread("thread-a")`);
@@ -1168,7 +1164,7 @@ test("Chromium review repros 4 & 6 (r5090318115, r5090323158): open override and
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-withdraw:ov-weekly-1\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-withdraw:\\"][data-override-id=\\"ov-weekly-1\\"]") !== null');
 
   const cardText = await page.evaluate("window.__detailsTest.getRoot().textContent");
   assert.match(cardText, /Codex’s limit is reached/u);
@@ -1193,12 +1189,438 @@ test("Chromium review repros 4 & 6 (r5090318115, r5090323158): open override and
   assert.equal(labelCall.payload["whole-period"], true);
 
   // Withdraw button works even while held on provider limit!
-  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-withdraw:ov-weekly-1"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-withdraw:ov-weekly-1\\"]") === null');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-weekly-1"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-withdraw:\\"][data-override-id=\\"ov-weekly-1\\"]") === null');
   assert.equal(recorded.find((c) => c.action === "override.withdraw").payload.override, "ov-weekly-1");
 });
 
-test("Chromium fuzz: renewing details at random moments during each kind of press sends only what was under the finger", async (t) => {
+test("Chromium review round 2 repro 1 (r5090615211): control identity includes provider, model, pools, and held-run; changes move focus to heading", async (t) => {
+  let currentView = makeThreadView({
+    state: "blocked",
+    "held-run": null,
+    model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    blocked: { ...makeThreadView().blocked, "another-provider": null, ask: null, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
+  });
+  const recorded = [];
+  const harness = await startDetailsHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "thread") return { result: { result: currentView } };
+    if (action === "override.grant") return { result: { result: { "undo-until": null } } };
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
+
+  // 1. Model & provider change on a blocked thread with identical amount 3% and state "blocked":
+  // old 3% disappears, focus moves to Override heading, and Enter sends ZERO override.grant!
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    window.__claudeBtn3 = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
+    window.__claudeBtn3.focus();
+  })()`);
+  currentView = makeThreadView({
+    state: "blocked",
+    "held-run": null,
+    model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
+    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    blocked: { ...makeThreadView().blocked, "another-provider": null, ask: null, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
+  });
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Checkout, Codex")');
+  const afterModelChange = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      sameEl: r.querySelector('[data-focus^="details-override:"][data-amount="3"]') === window.__claudeBtn3,
+      activeFocus: r.activeElement?.dataset?.focus ?? null,
+    };
+  })()`);
+  assert.equal(afterModelChange.sameEl, false, "3% control on Codex must be a new element, never reusing Claude's 3%");
+  assert.equal(afterModelChange.activeFocus, "details-override-head", "focus must move to Override heading when model changes");
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(recorded.filter((c) => c.action === "override.grant").length, 0, "Enter on heading after model change must grant nothing");
+
+  // 2. Pool change alone (same provider, same model, same amount 3%, same state) ALSO creates a new control and moves focus to heading!
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    window.__codex7dBtn3 = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
+    window.__codex7dBtn3.focus();
+  })()`);
+  currentView = makeThreadView({
+    state: "blocked",
+    "held-run": null,
+    model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
+    used: [{ pool: { id: "codex/5h", provider: "codex", name: "Codex 5h" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    blocked: {
+      ...makeThreadView().blocked,
+      reasons: [{ kind: "budget", text: "Checkout has used its 40% of Codex 5h", pool: "codex/5h" }],
+      "another-provider": null,
+      ask: null,
+      override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] },
+    },
+  });
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Codex 5h")');
+  const afterPoolChange = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      sameEl: r.querySelector('[data-focus^="details-override:"][data-amount="3"]') === window.__codex7dBtn3,
+      activeFocus: r.activeElement?.dataset?.focus ?? null,
+    };
+  })()`);
+  assert.equal(afterPoolChange.sameEl, false, "pool change must create a new override button");
+  assert.equal(afterPoolChange.activeFocus, "details-override-head", "focus must move to Override heading when pool changes");
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(recorded.filter((c) => c.action === "override.grant").length, 0, "Enter on heading after pool change must grant nothing");
+
+  // 3. Held-run change while Another amount form is open closes the stale form and moves focus to Override heading!
+  currentView = makeThreadView({ state: "held", "held-run": "run-r2-a" });
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-another-btn:\\"]")?.dataset?.focus?.includes("run-r2-a")');
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().activeElement?.dataset?.focus?.startsWith("details-another-input:")');
+  currentView = makeThreadView({ state: "held", "held-run": "run-r2-b" });
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-another-btn:\\"]")?.dataset?.focus?.includes("run-r2-b")');
+  assert.equal(await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus'), "details-override-head");
+});
+
+test("Chromium review round 2 repro 2 (r5090615523): defers drawing during pointer-down, key-down, and IME composition, and keeps forms mounted in place", async (t) => {
+  let threadPollCount = 0;
+  let currentView = makeThreadView({
+    state: "held",
+    "held-run": "run-r2-draw",
+    model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+  });
+  const recorded = [];
+  const harness = await startDetailsHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "thread") {
+      threadPollCount += 1;
+      return { result: { result: currentView } };
+    }
+    if (action === "threads") {
+      return {
+        result: {
+          result: {
+            caller: currentView.caller,
+            threads: [],
+            budgets: [
+              { id: "storefront/checkout-epic", name: "Checkout" },
+              { id: "billing", name: "Billing" },
+              { id: "unassigned", name: "Unassigned" },
+            ],
+            "work-types": ["review", "building"],
+          },
+        },
+      };
+    }
+    return { result: { result: { "undo-until": null } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+
+  // A. Open label form, change Budget, press mouse down on Save, deliver a normal thread poll with newer usage,
+  // verify DOM did NOT redraw while mouse is down and form/select/Save kept exact element identity, then release -> Save sends thread.label and deferred usage draws right after!
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("#broam-lf-budget option[value=\\"billing\\"]") !== null');
+  const saveRect = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    const sel = r.querySelector('[data-focus="details-label-budget"]');
+    sel.value = "billing";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    window.__labelFormEl = r.querySelector("form.w-form");
+    window.__labelSelEl = sel;
+    window.__labelSaveEl = r.querySelector('[data-focus="details-label-save"]');
+    const rect = window.__labelSaveEl.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+
+  await page.mouse("mouseMoved", saveRect.x, saveRect.y, { buttons: 0 });
+  await page.mouse("mousePressed", saveRect.x, saveRect.y, { buttons: 1 });
+
+  currentView = makeThreadView({
+    ...currentView,
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.9, budget: { used: 39.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+  });
+  const pollsBeforeSave = threadPollCount;
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  for (let i = 0; i < 40 && threadPollCount === pollsBeforeSave; i += 1) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
+
+  const duringMouseDown = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      text: r.textContent,
+      sameForm: r.querySelector("form.w-form") === window.__labelFormEl,
+      sameSel: r.querySelector('[data-focus="details-label-budget"]') === window.__labelSelEl,
+      sameSave: r.querySelector('[data-focus="details-label-save"]') === window.__labelSaveEl,
+    };
+  })()`);
+  assert.equal(duringMouseDown.sameForm, true, "label form must stay mounted across poll");
+  assert.equal(duringMouseDown.sameSel, true, "label select must stay mounted across poll");
+  assert.equal(duringMouseDown.sameSave, true, "Save button must stay mounted across poll");
+  assert.match(duringMouseDown.text, /42\.2 of 40%/u, "nothing is drawn while pointer is down");
+  assert.doesNotMatch(duringMouseDown.text, /39\.2 of 40%/u, "newer poll must wait until pointer release");
+
+  await page.mouse("mouseReleased", saveRect.x, saveRect.y, { buttons: 0 });
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("39.2 of 40%")');
+  const labelCalls = recorded.filter((c) => c.action === "thread.label");
+  assert.equal(labelCalls.length, 1, "Save click across a poll must send thread.label");
+  assert.equal(labelCalls[0].payload.owner, "billing");
+
+  // B. Custom override form stays mounted across a normal poll AND defers drawing during IME composition!
+  await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-another-input:\\"]") !== null');
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    window.__anotherFormEl = r.querySelector("form.b-another");
+    window.__anotherInputEl = r.querySelector('[data-focus^="details-another-input:"]');
+    window.__anotherSubmitEl = r.querySelector('[data-focus^="details-another-submit:"]');
+  })()`);
+  currentView = makeThreadView({
+    ...currentView,
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 2.1, budget: { used: 38.4, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:30Z" }],
+  });
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("38.4 of 40%")');
+  const anotherKept = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      sameForm: r.querySelector("form.b-another") === window.__anotherFormEl,
+      sameInput: r.querySelector('[data-focus^="details-another-input:"]') === window.__anotherInputEl,
+      sameSubmit: r.querySelector('[data-focus^="details-another-submit:"]') === window.__anotherSubmitEl,
+    };
+  })()`);
+  assert.deepEqual(anotherKept, { sameForm: true, sameInput: true, sameSubmit: true }, "Another amount form must stay mounted across polls");
+
+  // IME compositionstart -> poll -> still untouched -> compositionend -> deferred update draws!
+  await page.evaluate(`window.__anotherInputEl.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))`);
+  currentView = makeThreadView({
+    ...currentView,
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 2.3, budget: { used: 37.5, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:40Z" }],
+  });
+  const pollsBeforeIme = threadPollCount;
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  for (let i = 0; i < 40 && threadPollCount === pollsBeforeIme; i += 1) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.doesNotMatch(await page.evaluate("window.__detailsTest.getRoot().textContent"), /37\.5 of 40%/u, "nothing drawn during IME composition");
+  await page.evaluate(`window.__anotherInputEl.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))`);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("37.5 of 40%")');
+
+  // Close Another amount so we can test real keyboard Space keyDown -> poll -> keyUp AND pointer-leave deferral!
+  await page.evaluate(`window.__anotherInputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-another-btn:\\"]") !== null');
+
+  // C. Keyboard Space held down on Claude 3% while poll switches to Codex: nothing drawn until Space keyUp, and Space activates Claude 3%!
+  await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    window.__kbBtn3 = r.querySelector('[data-focus^="details-override:"][data-amount="3"]');
+    window.__kbBtn3.focus();
+  })()`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 });
+  currentView = makeThreadView({
+    ...currentView,
+    model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
+    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.0, budget: { used: 31.1, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:50Z" }],
+  });
+  const pollsBeforeSpace = threadPollCount;
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  for (let i = 0; i < 40 && threadPollCount === pollsBeforeSpace; i += 1) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
+
+  const whileSpaceHeld = await page.evaluate(`(() => {
+    const r = window.__detailsTest.getRoot();
+    return {
+      sameBtn: r.querySelector('[data-focus^="details-override:"][data-amount="3"]') === window.__kbBtn3,
+      text: r.textContent,
+    };
+  })()`);
+  assert.equal(whileSpaceHeld.sameBtn, true, "nothing drawn between keydown and keyup on a control");
+  assert.doesNotMatch(whileSpaceHeld.text, /31\.1 of 40%/u);
+
+  const grantsBeforeSpace = recorded.filter((c) => c.action === "override.grant").length;
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("31.1 of 40%")');
+  const spaceGrants = recorded.filter((c) => c.action === "override.grant").slice(grantsBeforeSpace);
+  assert.equal(spaceGrants.length, 1, "Space release must activate the held Claude 3% button");
+  assert.equal(spaceGrants[0].payload.model, "claude-opus-5-6");
+  assert.equal(spaceGrants[0].payload.amount, 3);
+
+  // D. Pointer held down in details, poll arrives, then pointer leaves without clicking -> deferred poll draws immediately on leave!
+  const btn1Rect = await page.evaluate(`(() => {
+    const b = window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="1"]');
+    const r = b.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await page.mouse("mouseMoved", btn1Rect.x, btn1Rect.y, { buttons: 0 });
+  await page.mouse("mousePressed", btn1Rect.x, btn1Rect.y, { buttons: 1 });
+  currentView = makeThreadView({
+    ...currentView,
+    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.0, budget: { used: 29.9, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:55Z" }],
+  });
+  const pollsBeforeLeave = threadPollCount;
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  for (let i = 0; i < 40 && threadPollCount === pollsBeforeLeave; i += 1) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.doesNotMatch(await page.evaluate("window.__detailsTest.getRoot().textContent"), /29\.9 of 40%/u);
+  await page.mouse("mouseMoved", 2, 2, { buttons: 1 });
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("29.9 of 40%")');
+  await page.mouse("mouseReleased", 2, 2, { buttons: 0 });
+});
+
+test("Chromium review round 2 repro 3 (r5090615825): caller change immediately clears thread-list choices, values, and filters before new read completes", async (t) => {
+  let caller = "caller-ana-r2-fields";
+  let releaseCallerBThreads = null;
+  let holdCallerBThreads = false;
+
+  const harness = await startDetailsHarness(async ({ action, payload }) => {
+    if (action === "thread") {
+      return {
+        result: {
+          result: makeThreadView({
+            caller,
+            budget: caller === "caller-ana-r2-fields" ? { id: "ana-secret", name: "Ana Secret Budget" } : { id: "ben-team", name: "Ben Team Budget" },
+          }),
+        },
+      };
+    }
+    if (action === "threads") {
+      if (caller === "caller-ben-r2-fields" && holdCallerBThreads) {
+        await new Promise((resolve) => {
+          releaseCallerBThreads = resolve;
+        });
+      }
+      if (caller === "caller-ana-r2-fields") {
+        return {
+          result: {
+            result: {
+              caller,
+              threads: payload.threads.map((th) => ({ thread: th, budget: "ana-secret", "work-type": "incident-triage", held: false })),
+              budgets: [
+                { id: "ana-secret", name: "Ana Secret Budget" },
+                { id: "unassigned", name: "Unassigned" },
+              ],
+              "work-types": ["incident-triage", "review"],
+            },
+          },
+        };
+      }
+      return {
+        result: {
+          result: {
+            caller,
+            threads: payload.threads.map((th) => ({ thread: th, budget: "ben-team", "work-type": "building", held: false })),
+            budgets: [
+              { id: "ben-team", name: "Ben Team Budget" },
+              { id: "unassigned", name: "Unassigned" },
+            ],
+            "work-types": ["building", "review"],
+          },
+        },
+      };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  let browser;
+  let page;
+  t.after(async () => {
+    releaseCallerBThreads?.();
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ana Secret Budget")');
+
+  await page.evaluate(`window.__detailsTest.mountFields(["thread-x"])`);
+  await waitFor(page, 'window.__fieldsTest.choices.at(-1)?.some((c) => c.value === "ana-secret")');
+  await waitFor(page, 'window.__fieldsTest.workChoices.at(-1)?.some((c) => c.value === "incident-triage")');
+
+  // Switch to Caller B and HOLD Caller B's threads response, then let details detect Caller B first.
+  caller = "caller-ben-r2-fields";
+  holdCallerBThreads = true;
+  await page.evaluate(`window.__detailsTest.refresh()`);
+  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ben Team Budget")');
+
+  // Wait until Caller B's threads fetch is actually held in flight.
+  for (let i = 0; i < 40 && !releaseCallerBThreads; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(releaseCallerBThreads, "Caller B threads refresh must be in flight");
+
+  // While Caller B's threads read is STILL PENDING:
+  // both fields must have already cleared values to null AND reset choices so ZERO Caller A choices or filters remain!
+  const midSwitch = await page.evaluate(`({
+    budgetValues: window.__fieldsTest.published.at(-1),
+    budgetChoices: window.__fieldsTest.choices.at(-1),
+    workValues: window.__fieldsTest.workPublished.at(-1),
+    workChoices: window.__fieldsTest.workChoices.at(-1),
+    failures: window.__fieldsTest.failures,
+  })`) ;
+  assert.deepEqual(midSwitch.failures, []);
+  assert.equal(midSwitch.budgetValues[0].value, null, "budget row values must clear to null at once on caller change");
+  assert.equal(midSwitch.workValues[0].value, null, "work-type row values must clear to null at once on caller change");
+  assert.equal(
+    midSwitch.budgetChoices.some((c) => c.value === "ana-secret"),
+    false,
+    "previous caller's budget choice must vanish from sidebar filter before new read returns",
+  );
+  assert.deepEqual(
+    midSwitch.budgetChoices,
+    [{ value: "unassigned", label: "Unassigned" }],
+    "budget choices reset immediately to session-independent default",
+  );
+  assert.equal(
+    midSwitch.workChoices.some((c) => c.value === "incident-triage"),
+    false,
+    "previous caller's custom work-type choice must vanish before new read returns",
+  );
+  // Mirror Kiroshi's forgetTakenChoices: any filter Caller A had on ana-secret or incident-triage is gone at once!
+  const remainingBudgetFilter = ["ana-secret"].filter((k) => midSwitch.budgetChoices.some((c) => c.value === k));
+  const remainingWorkFilter = ["incident-triage"].filter((k) => midSwitch.workChoices.some((c) => c.value === k));
+  assert.deepEqual(remainingBudgetFilter, []);
+  assert.deepEqual(remainingWorkFilter, []);
+
+  // Release Caller B's threads response -> Caller B's choices and values publish cleanly!
+  holdCallerBThreads = false;
+  releaseCallerBThreads();
+  await waitFor(page, 'window.__fieldsTest.choices.at(-1)?.some((c) => c.value === "ben-team")');
+  await waitFor(page, 'window.__fieldsTest.published.at(-1)?.[0]?.value === "ben-team"');
+  await waitFor(page, 'window.__fieldsTest.workPublished.at(-1)?.[0]?.value === "building"');
+});
+
+test("Chromium fuzz: renewing details (including provider/model and held-run changes) across split presses sends only what was under the finger", async (t) => {
   // Deterministic seeded PRNG so CI runs are reproducible.
   let seed = 20261229;
   const rand = () => {
@@ -1207,12 +1629,16 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
   };
 
   let seq = 0;
+  let threadPollCount = 0;
   let currentView = makeThreadView({ "held-run": "run-fuzz-0" });
   const recorded = [];
 
   const harness = await startDetailsHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "thread") return { result: { result: currentView } };
+    if (action === "thread") {
+      threadPollCount += 1;
+      return { result: { result: currentView } };
+    }
     if (action === "threads") {
       return {
         result: {
@@ -1240,24 +1666,28 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
 
-  const scenarios = ["override", "move", "ask", "withdraw", "label"];
-  for (let round = 0; round < 2; round += 1) {
+  const scenarios = ["override", "another", "move", "ask", "withdraw", "label"];
+  const renewalModes = ["reorder", "provider-change", "held-run-change"];
+  for (const renewalMode of renewalModes) {
     for (const kind of scenarios) {
       seq += 1;
       const runId = `run-fuzz-${seq}`;
+      const nextRunId = `run-fuzz-next-${seq}`;
       const ovId = `ov-fuzz-${seq}`;
-      const modelA = `gemini-3.8-flash-${seq}`;
-      const modelB = `gpt-6.2-newer-${seq}`;
+      const moveModelA = `gemini-3.8-flash-${seq}`;
+      const moveModelB = `gpt-6.2-newer-${seq}`;
 
       currentView = makeThreadView({
         state: kind === "withdraw" || kind === "label" ? "free" : "held",
         "held-run": kind === "withdraw" || kind === "label" ? null : runId,
+        model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
+        used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
         blocked:
           kind === "withdraw" || kind === "label"
             ? null
             : {
                 ...makeThreadView().blocked,
-                "another-provider": { ...makeThreadView().blocked["another-provider"], model: modelA, "model-name": `Model ${seq}` },
+                "another-provider": { ...makeThreadView().blocked["another-provider"], model: moveModelA, "model-name": `Model ${seq}` },
                 override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] },
               },
         overrides:
@@ -1269,14 +1699,16 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
       await page.evaluate(`window.__detailsTest.remount()`);
       const selector =
         kind === "override"
-          ? `[data-focus="details-override:${runId}:3"]`
-          : kind === "move"
-            ? `[data-focus^="details-move:${runId}:"][data-focus$=":${modelA}"]`
-            : kind === "ask"
-              ? `[data-focus^="details-ask:${runId}:"]`
-              : kind === "withdraw"
-                ? `[data-focus="details-withdraw:${ovId}"]`
-                : `[data-focus="details-label-btn"]`;
+          ? `[data-focus^="details-override:"][data-amount="3"]`
+          : kind === "another"
+            ? `[data-focus^="details-another-btn:"]`
+            : kind === "move"
+              ? `[data-focus^="details-move:"]`
+              : kind === "ask"
+                ? `[data-focus^="details-ask:"]`
+                : kind === "withdraw"
+                  ? `[data-focus^="details-withdraw:"][data-override-id="${ovId}"]`
+                  : `[data-focus="details-label-btn"]`;
       await waitFor(page, `window.__detailsTest.getRoot().querySelector(${JSON.stringify(selector)}) !== null`);
 
       if (kind === "label") {
@@ -1288,10 +1720,17 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
           b.value = "billing";
           b.dispatchEvent(new Event("change", { bubbles: true }));
         })()`);
+      } else if (kind === "another") {
+        await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
+        await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-another-submit:\\"]") !== null');
       }
 
-      // Hover over the target button, then mutate serverView with newer amounts/model and renew at a random delay!
-      const clickSelector = kind === "label" ? '[data-focus="details-label-save"]' : selector;
+      const clickSelector =
+        kind === "label"
+          ? '[data-focus="details-label-save"]'
+          : kind === "another"
+            ? '[data-focus^="details-another-submit:"]'
+            : selector;
       const rect = await page.evaluate(`(() => {
         const el = window.__detailsTest.getRoot().querySelector(${JSON.stringify(clickSelector)});
         const r = el.getBoundingClientRect();
@@ -1300,49 +1739,89 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
       await page.mouse("mouseMoved", rect.x, rect.y, { buttons: 0 });
 
       const countBefore = recorded.length;
-      const delayBeforeRenew = Math.floor(rand() * 25);
-      // Prepare a renewed view on the SAME held-run with reordered amounts `[2, 1, 3, 5]` (for override)
-      // or a newer model (for move) and trigger refresh while pressing.
-      if (kind === "override") {
+
+      // Mutate server view according to renewalMode: reorder amounts, switch provider/model, or advance held-run!
+      if (renewalMode === "provider-change") {
         currentView = {
           ...currentView,
-          blocked: { ...currentView.blocked, override: { ...currentView.blocked.override, amounts: [2, 1, 3, 5] } },
+          model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
+          used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.4, budget: { used: 35.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          blocked: currentView.blocked
+            ? {
+                ...currentView.blocked,
+                "another-provider": { ...currentView.blocked["another-provider"], "provider-instance": "codex/alt", model: moveModelB, "model-name": "Newer Model" },
+                override: { ...currentView.blocked.override, amounts: [2, 1, 3, 5] },
+              }
+            : null,
         };
-      } else if (kind === "move") {
+      } else if (renewalMode === "held-run-change") {
         currentView = {
           ...currentView,
-          blocked: {
-            ...currentView.blocked,
-            "another-provider": { ...currentView.blocked["another-provider"], model: modelB, "model-name": "Newer Model" },
-          },
+          "held-run": currentView["held-run"] ? nextRunId : null,
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.6, budget: { used: 39.5, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          blocked: currentView.blocked
+            ? {
+                ...currentView.blocked,
+                override: { ...currentView.blocked.override, amounts: [2, 1, 3, 5] },
+              }
+            : null,
+        };
+      } else {
+        currentView = {
+          ...currentView,
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: 41.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          blocked: currentView.blocked
+            ? {
+                ...currentView.blocked,
+                "another-provider": { ...currentView.blocked["another-provider"], model: moveModelB, "model-name": "Newer Model" },
+                override: { ...currentView.blocked.override, amounts: [2, 1, 3, 5] },
+              }
+            : null,
         };
       }
 
-      const renewPromise = (async () => {
-        await new Promise((r) => setTimeout(r, delayBeforeRenew));
+      // Split the press directly across a renewal (mousePressed -> renewal arrives while held -> mouseReleased)!
+      const splitOverRenewal = renewalMode !== "reorder" || rand() < 0.7;
+      if (splitOverRenewal) {
+        const pollsBefore = threadPollCount;
+        await page.mouse("mousePressed", rect.x, rect.y, { buttons: 1 });
         await page.evaluate(`window.__detailsTest.refresh()`);
-      })();
-
-      // Click the exact coordinates that were under the finger!
-      await page.mouse("mousePressed", rect.x, rect.y, { buttons: 1 });
-      await new Promise((r) => setTimeout(r, Math.floor(rand() * 20)));
-      await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
-      await renewPromise;
+        for (let i = 0; i < 40 && threadPollCount === pollsBefore; i += 1) await new Promise((r) => setTimeout(r, 15));
+        await new Promise((r) => setTimeout(r, 10 + Math.floor(rand() * 20)));
+        await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
+      } else {
+        const delayBeforeRenew = Math.floor(rand() * 20);
+        const renewPromise = (async () => {
+          await new Promise((r) => setTimeout(r, delayBeforeRenew));
+          await page.evaluate(`window.__detailsTest.refresh()`);
+        })();
+        await page.mouse("mousePressed", rect.x, rect.y, { buttons: 1 });
+        await new Promise((r) => setTimeout(r, Math.floor(rand() * 20)));
+        await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
+        await renewPromise;
+      }
       await new Promise((r) => setTimeout(r, 80));
 
       const sent = recorded.slice(countBefore).filter((c) => c.action !== "thread" && c.action !== "threads");
       for (const call of sent) {
         if (kind === "override") {
           assert.equal(call.action, "override.grant");
-          assert.equal(call.payload.amount, 3, "must only send 3% that was under the finger, never 2% or 1%");
-          assert.equal(call.payload["held-run"], runId);
+          assert.equal(call.payload.amount, 3, `${renewalMode}: must only send 3% that was under the finger`);
+          assert.equal(call.payload.model, "claude-opus-5-6", `${renewalMode}: must never grant on replacement model`);
+          assert.equal(call.payload["held-run"], runId, `${renewalMode}: must never grant on newer held-run`);
+        } else if (kind === "another") {
+          assert.equal(call.action, "override.grant");
+          assert.equal(call.payload.amount, 8, `${renewalMode}: custom form must send drawn 8%`);
+          assert.equal(call.payload.model, "claude-opus-5-6", `${renewalMode}: custom form must send drawn model`);
+          assert.equal(call.payload["held-run"], runId, `${renewalMode}: custom form must send drawn held-run`);
         } else if (kind === "move") {
           assert.equal(call.action, "thread.move");
-          assert.equal(call.payload.model, modelA, "must never silently move to newer modelB");
-          assert.equal(call.payload["held-run"], runId);
+          assert.equal(call.payload.model, moveModelA, `${renewalMode}: must never silently move to newer moveModelB`);
+          assert.equal(call.payload["held-run"], runId, `${renewalMode}: must never move on newer held-run`);
         } else if (kind === "ask") {
           assert.equal(call.action, "need.ask");
-          assert.equal(call.payload["held-run"], runId);
+          assert.equal(call.payload.model, "claude-opus-5-6", `${renewalMode}: must ask on drawn model`);
+          assert.equal(call.payload["held-run"], runId, `${renewalMode}: must ask on drawn held-run`);
         } else if (kind === "withdraw") {
           assert.equal(call.action, "override.withdraw");
           assert.equal(call.payload.override, ovId);
@@ -1352,8 +1831,10 @@ test("Chromium fuzz: renewing details at random moments during each kind of pres
           assert.equal(call.payload["whole-period"], true);
         }
       }
-      if (kind !== "move") {
-        assert.ok(sent.length >= 1, `expected ${kind} press to send its drawn action`);
+      if (splitOverRenewal) {
+        assert.equal(sent.length, 1, `${renewalMode}/${kind}: split press across renewal must always deliver its drawn press`);
+      } else if (kind !== "move") {
+        assert.ok(sent.length >= 1, `${renewalMode}/${kind}: expected press to send its drawn action`);
       }
     }
   }
