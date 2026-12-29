@@ -1,0 +1,17 @@
+version: "3"
+
+tasks:
+  build:
+    desc: Build the Broam plugin's frontend bundle
+    cmds:
+      - pnpm run build
+
+  lint:
+    desc: Check that the Broam plugin's frontend bundle is up to date
+    cmds:
+      - pnpm run lint
+
+  test:
+    desc: Run the Broam plugin's tests
+    cmds:
+      - pnpm run test

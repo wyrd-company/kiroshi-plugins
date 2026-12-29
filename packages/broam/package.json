@@ -1,0 +1,150 @@
+{
+  "name": "@wyrd-company/kiroshi-plugin-broam",
+  "version": "0.1.0",
+  "description": "Kiroshi plugin for Broam: view and divide AI provider weekly budgets in T3 Code",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://github.com/wyrd-company/kiroshi-plugins/tree/main/packages/broam#readme",
+  "bugs": "https://github.com/wyrd-company/kiroshi-plugins/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wyrd-company/kiroshi-plugins.git",
+    "directory": "packages/broam"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "kiroshi-plugin"
+  ],
+  "files": [
+    "CHANGELOG.md",
+    "src/backend.mjs",
+    "src/frontend.mjs"
+  ],
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "node scripts/build.mjs --check",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  },
+  "kiroshi": {
+    "pluginId": "wyrd.broam",
+    "hostApi": "^1.0.0",
+    "places": [
+      "controller"
+    ],
+    "access": {
+      "required": [
+        "connection.call:wyrd.broam.service"
+      ]
+    },
+    "configuration": {
+      "title": "Broam",
+      "description": "Shows and divides each AI provider's weekly allowance between budgets in T3 Code.",
+      "settings": {}
+    },
+    "connections": [
+      {
+        "name": "service",
+        "title": "Broam",
+        "actions": [
+          "overview",
+          "thread",
+          "threads",
+          "turn.check",
+          "shares.preview",
+          "shares.save",
+          "budget.preview",
+          "budget.add",
+          "budget.edit",
+          "budget.remove",
+          "lending.save",
+          "thread.label",
+          "override.grant",
+          "override.withdraw",
+          "need.ask",
+          "thread.move",
+          "ready.add",
+          "ready.order",
+          "ready.remove",
+          "promotion.save",
+          "promotion.remove",
+          "workspace.hold",
+          "workspace.remove",
+          "change.undo"
+        ],
+        "credential": false,
+        "signed": true,
+        "personOnly": true,
+        "controllerOnly": true
+      }
+    ],
+    "frontend": {
+      "module": "src/frontend.mjs"
+    },
+    "backend": {
+      "runtime": "javascript",
+      "module": "src/backend.mjs",
+      "backendContract": "1.5",
+      "operations": [
+        {
+          "name": "wyrd.broam/v1/call",
+          "input": {
+            "type": "object",
+            "required": [
+              "action",
+              "payload"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "overview",
+                  "thread",
+                  "threads",
+                  "turn.check",
+                  "shares.preview",
+                  "shares.save",
+                  "budget.preview",
+                  "budget.add",
+                  "budget.edit",
+                  "budget.remove",
+                  "lending.save",
+                  "thread.label",
+                  "override.grant",
+                  "override.withdraw",
+                  "need.ask",
+                  "thread.move",
+                  "ready.add",
+                  "ready.order",
+                  "ready.remove",
+                  "promotion.save",
+                  "promotion.remove",
+                  "workspace.hold",
+                  "workspace.remove",
+                  "change.undo"
+                ]
+              },
+              "payload": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object"
+          },
+          "access": [
+            "connection.call:wyrd.broam.service"
+          ],
+          "thread": "none"
+        }
+      ]
+    }
+  }
+}
