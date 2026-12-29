@@ -84,9 +84,15 @@ const fieldCoordinator = {
     if (seq !== this.requestSeq || controller.signal.aborted) return;
 
     if (!answer.ok) {
-      if (answer.kind === "denied") {
+      if (answer.kind !== "cancelled") {
+        const message =
+          answer.kind === "denied"
+            ? answer.message || "Broam is not connected."
+            : answer.kind === "refused"
+              ? answer.refused?.message || "Broam refused to list thread budgets."
+              : answer.message || "Could not read thread budgets from Broam.";
         for (const obs of [...this.observers.values()]) {
-          if (!obs.signal.aborted) obs.sink.fail(answer.message || "Broam is not connected.");
+          if (!obs.signal.aborted) obs.sink.fail(message);
         }
       }
       return;

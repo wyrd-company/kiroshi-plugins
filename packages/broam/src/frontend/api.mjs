@@ -22,16 +22,26 @@ export function classifyTransportError(error) {
   return { ok: false, kind: "unreachable", code, message };
 }
 
-/** Calls one Broam action through the Controller backend. Never throws. */
+/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap at the common boundary. Never throws. */
 export async function callBroam(host, action, payload, { signal } = {}) {
   if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled." };
+  const input = { action, payload };
+  const encodedBytes = utf8Bytes(JSON.stringify(input));
+  if (encodedBytes > MAX_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      kind: "payload_too_large",
+      code: "payload_too_large",
+      message: "Request is too large to send. Choose fewer items and try again.",
+    };
+  }
   if (typeof host?.callOperation !== "function") {
     return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available." };
   }
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
       target: { kind: "controller" },
-      input: { action, payload },
+      input,
       ...(signal ? { signal } : {}),
     });
     const body = reply?.result;
@@ -64,14 +74,15 @@ export async function submitChange(host, action, payload, { changeId, signal, on
 
 /**
  * Splits a list of Kiroshi `ThreadRef`s into Broam `threads` payload chunks,
- * each with at most 100 threads and at most 60,000 UTF-8 bytes as JSON.
+ * each with at most 100 threads and at most 60,000 UTF-8 bytes as JSON (including the RPC envelope).
  */
 export function chunkThreads(threads) {
   if (!threads || threads.length === 0) return [[]];
   const chunks = [];
   let current = [];
-  // Envelope `{"threads":[]}` is 14 bytes.
-  let bytes = 14;
+  // Full input envelope `{"action":"threads","payload":{"threads":[]}}` is 45 bytes.
+  const ENVELOPE_BYTES = utf8Bytes(JSON.stringify({ action: "threads", payload: { threads: [] } }));
+  let bytes = ENVELOPE_BYTES;
   for (const ref of threads) {
     const item = { workspace: ref.environmentId, thread: ref.threadId };
     const itemBytes = utf8Bytes(JSON.stringify(item));
@@ -79,7 +90,7 @@ export function chunkThreads(threads) {
     if (current.length > 0 && (current.length >= MAX_THREADS_PER_CALL || bytes + sep + itemBytes > MAX_PAYLOAD_BYTES)) {
       chunks.push(current);
       current = [item];
-      bytes = 14 + itemBytes;
+      bytes = ENVELOPE_BYTES + itemBytes;
     } else {
       current.push(item);
       bytes += sep + itemBytes;
@@ -89,8 +100,32 @@ export function chunkThreads(threads) {
   return chunks;
 }
 
+const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too_large"]);
+
+async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
+  const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
+  if (answer.ok || answer.kind === "cancelled") return answer;
+  if (splitsLeft > 0 && chunk.length > 1 && CAN_SPLIT_CODES.has(answer.code)) {
+    const mid = Math.ceil(chunk.length / 2);
+    const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, splitsLeft: splitsLeft - 1 });
+    if (!left.ok) return left;
+    const right = await fetchThreadsChunk(host, chunk.slice(mid), { signal, splitsLeft: splitsLeft - 1 });
+    if (!right.ok) return right;
+    return {
+      ok: true,
+      result: {
+        threads: [...(left.result.threads ?? []), ...(right.result.threads ?? [])],
+        budgets: right.result.budgets ?? left.result.budgets ?? [],
+        "work-types": right.result["work-types"] ?? left.result["work-types"] ?? [],
+      },
+    };
+  }
+  return answer;
+}
+
 /**
  * Reads the Broam budget & work type for all listed threads across chunks.
+ * On a reply-too-large failure (`backend_failed`/`invalid_reply`), splits a chunk in half at most twice.
  * Takes `budgets` and `work-types` whole from the last chunk's answer.
  */
 export async function fetchThreads(host, threads, { signal } = {}) {
@@ -99,7 +134,7 @@ export async function fetchThreads(host, threads, { signal } = {}) {
   let budgets = [];
   let workTypes = [];
   for (const chunk of chunks) {
-    const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
+    const answer = await fetchThreadsChunk(host, chunk, { signal, splitsLeft: 2 });
     if (!answer.ok) return answer;
     entries.push(...(answer.result.threads ?? []));
     budgets = answer.result.budgets ?? [];

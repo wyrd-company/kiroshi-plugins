@@ -787,7 +787,6 @@ export function renderEditBudget(ctx, budget, division) {
   const overview = state.overview;
   const editing = state.editForm;
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
-  const parentName = budget.product ? division.budgets.find((b) => b.id === budget.product)?.name ?? null : null;
   const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
 
   return h(
@@ -839,8 +838,6 @@ export function renderEditBudget(ctx, budget, division) {
         h,
         overview,
         value: editing.covers,
-        initialCovers: budget.covers ?? [],
-        parentName,
         onChange: (next) => {
           editing.covers = next;
           render();

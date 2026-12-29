@@ -1,6 +1,7 @@
 // Approved Covers checklist: environments with nested projects, and thread groups.
-// Never shows explanatory copy before anything is ticked; reports consequences only when
-// a tick or untick would move coverage (and how much use moves when Broam's preview says so).
+// Never guesses where an unticked item goes (Broam decides); shows "Moves from …" only when
+// ticking an item that the overview establishes belongs to another budget, plus moved usage
+// from Broam's preview when available.
 import { createIcon } from "./dom.mjs";
 import { sameSource, sourceKey } from "./format.mjs";
 
@@ -9,11 +10,9 @@ export function renderCovers({
   h,
   overview,
   value,
-  initialCovers = [],
   movedUseText = null,
   onChange,
   selfId = null,
-  parentName = null,
   epic = false,
   wrong = false,
   query = "",
@@ -25,14 +24,12 @@ export function renderCovers({
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);
   const has = (source) => value.some((item) => sameSource(item, source));
-  const was = (source) => initialCovers.some((item) => sameSource(item, source));
   const flip = (source) => {
     const next = has(source) ? value.filter((item) => !sameSource(item, source)) : [...value, source];
     onChange(next);
   };
 
   let movesAny = false;
-  const untickDest = parentName ?? "Unassigned";
 
   const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
     const key = sourceKey(source);
@@ -70,41 +67,21 @@ export function renderCovers({
   for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
-    const wsWas = was(wsSource);
     const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
-    const wsMovesOut = Boolean(selfId && wsWas && !wsTicked);
     const wsMovesIn = Boolean(wsOther && wsTicked);
-    if (wsMovesIn || wsMovesOut) movesAny = true;
-    const wsNote = wsOther
-      ? wsTicked
-        ? `Moves from ${wsOther}`
-        : `In ${wsOther}`
-      : wsMovesOut
-        ? `Moves to ${untickDest}`
-        : wsTicked
-          ? "Incl. new projects"
-          : null;
-    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn || wsMovesOut }));
+    if (wsMovesIn) movesAny = true;
+    const wsNote = wsOther ? (wsTicked ? `Moves from ${wsOther}` : `In ${wsOther}`) : wsTicked ? "Incl. new projects" : null;
+    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
-      const projWas = was(projSource);
       const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
       const inherited = wsTicked && !projTicked && !projOther;
-      const projMovesOut = Boolean(selfId && projWas && !projTicked && !inherited);
       const projMovesIn = Boolean(projOther && projTicked);
-      if (projMovesIn || projMovesOut) movesAny = true;
-      const projNote = projOther
-        ? projTicked
-          ? `Moves from ${projOther}`
-          : wsTicked
-            ? `Stays in ${projOther}`
-            : `In ${projOther}`
-        : projMovesOut
-          ? `Moves to ${untickDest}`
-          : null;
-      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn || projMovesOut }));
+      if (projMovesIn) movesAny = true;
+      const projNote = projOther ? (projTicked ? `Moves from ${projOther}` : wsTicked ? `Stays in ${projOther}` : `In ${projOther}`) : null;
+      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn }));
     }
   }
 
@@ -113,13 +90,11 @@ export function renderCovers({
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
-      const tgWas = was(tgSource);
       const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
-      const tgMovesOut = Boolean(selfId && tgWas && !tgTicked);
       const tgMovesIn = Boolean(tgOther && tgTicked);
-      if (tgMovesIn || tgMovesOut) movesAny = true;
-      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : tgMovesOut ? `Moves to ${untickDest}` : null;
-      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn || tgMovesOut }));
+      if (tgMovesIn) movesAny = true;
+      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : null;
+      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn }));
     }
   }
 

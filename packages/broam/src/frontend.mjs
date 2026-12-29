@@ -334,16 +334,26 @@ function classifyTransportError(error) {
   return { ok: false, kind: "unreachable", code, message };
 }
 
-/** Calls one Broam action through the Controller backend. Never throws. */
+/** Calls one Broam action through the Controller backend. Enforces the UTF-8 payload cap at the common boundary. Never throws. */
 async function callBroam(host, action, payload, { signal } = {}) {
   if (signal?.aborted) return { ok: false, kind: "cancelled", code: "cancelled", message: "Cancelled." };
+  const input = { action, payload };
+  const encodedBytes = utf8Bytes(JSON.stringify(input));
+  if (encodedBytes > MAX_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      kind: "payload_too_large",
+      code: "payload_too_large",
+      message: "Request is too large to send. Choose fewer items and try again.",
+    };
+  }
   if (typeof host?.callOperation !== "function") {
     return { ok: false, kind: "unreachable", code: "unavailable", message: "Plugin operations are not available." };
   }
   try {
     const reply = await host.callOperation(CALL_OPERATION, {
       target: { kind: "controller" },
-      input: { action, payload },
+      input,
       ...(signal ? { signal } : {}),
     });
     const body = reply?.result;
@@ -376,14 +386,15 @@ async function submitChange(host, action, payload, { changeId, signal, onStage, 
 
 /**
  * Splits a list of Kiroshi `ThreadRef`s into Broam `threads` payload chunks,
- * each with at most 100 threads and at most 60,000 UTF-8 bytes as JSON.
+ * each with at most 100 threads and at most 60,000 UTF-8 bytes as JSON (including the RPC envelope).
  */
 function chunkThreads(threads) {
   if (!threads || threads.length === 0) return [[]];
   const chunks = [];
   let current = [];
-  // Envelope `{"threads":[]}` is 14 bytes.
-  let bytes = 14;
+  // Full input envelope `{"action":"threads","payload":{"threads":[]}}` is 45 bytes.
+  const ENVELOPE_BYTES = utf8Bytes(JSON.stringify({ action: "threads", payload: { threads: [] } }));
+  let bytes = ENVELOPE_BYTES;
   for (const ref of threads) {
     const item = { workspace: ref.environmentId, thread: ref.threadId };
     const itemBytes = utf8Bytes(JSON.stringify(item));
@@ -391,7 +402,7 @@ function chunkThreads(threads) {
     if (current.length > 0 && (current.length >= MAX_THREADS_PER_CALL || bytes + sep + itemBytes > MAX_PAYLOAD_BYTES)) {
       chunks.push(current);
       current = [item];
-      bytes = 14 + itemBytes;
+      bytes = ENVELOPE_BYTES + itemBytes;
     } else {
       current.push(item);
       bytes += sep + itemBytes;
@@ -401,8 +412,32 @@ function chunkThreads(threads) {
   return chunks;
 }
 
+const CAN_SPLIT_CODES = new Set(["backend_failed", "invalid_reply", "payload_too_large"]);
+
+async function fetchThreadsChunk(host, chunk, { signal, splitsLeft = 2 } = {}) {
+  const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
+  if (answer.ok || answer.kind === "cancelled") return answer;
+  if (splitsLeft > 0 && chunk.length > 1 && CAN_SPLIT_CODES.has(answer.code)) {
+    const mid = Math.ceil(chunk.length / 2);
+    const left = await fetchThreadsChunk(host, chunk.slice(0, mid), { signal, splitsLeft: splitsLeft - 1 });
+    if (!left.ok) return left;
+    const right = await fetchThreadsChunk(host, chunk.slice(mid), { signal, splitsLeft: splitsLeft - 1 });
+    if (!right.ok) return right;
+    return {
+      ok: true,
+      result: {
+        threads: [...(left.result.threads ?? []), ...(right.result.threads ?? [])],
+        budgets: right.result.budgets ?? left.result.budgets ?? [],
+        "work-types": right.result["work-types"] ?? left.result["work-types"] ?? [],
+      },
+    };
+  }
+  return answer;
+}
+
 /**
  * Reads the Broam budget & work type for all listed threads across chunks.
+ * On a reply-too-large failure (`backend_failed`/`invalid_reply`), splits a chunk in half at most twice.
  * Takes `budgets` and `work-types` whole from the last chunk's answer.
  */
 async function fetchThreads(host, threads, { signal } = {}) {
@@ -411,7 +446,7 @@ async function fetchThreads(host, threads, { signal } = {}) {
   let budgets = [];
   let workTypes = [];
   for (const chunk of chunks) {
-    const answer = await callBroam(host, "threads", { threads: chunk }, { signal });
+    const answer = await fetchThreadsChunk(host, chunk, { signal, splitsLeft: 2 });
     if (!answer.ok) return answer;
     entries.push(...(answer.result.threads ?? []));
     budgets = answer.result.budgets ?? [];
@@ -1146,18 +1181,17 @@ input, select, textarea { font: inherit; color: inherit; }
 
 // === covers.mjs ===
 // Approved Covers checklist: environments with nested projects, and thread groups.
-// Never shows explanatory copy before anything is ticked; reports consequences only when
-// a tick or untick would move coverage (and how much use moves when Broam's preview says so).
+// Never guesses where an unticked item goes (Broam decides); shows "Moves from …" only when
+// ticking an item that the overview establishes belongs to another budget, plus moved usage
+// from Broam's preview when available.
 function renderCovers({
   doc,
   h,
   overview,
   value,
-  initialCovers = [],
   movedUseText = null,
   onChange,
   selfId = null,
-  parentName = null,
   epic = false,
   wrong = false,
   query = "",
@@ -1169,14 +1203,12 @@ function renderCovers({
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);
   const has = (source) => value.some((item) => sameSource(item, source));
-  const was = (source) => initialCovers.some((item) => sameSource(item, source));
   const flip = (source) => {
     const next = has(source) ? value.filter((item) => !sameSource(item, source)) : [...value, source];
     onChange(next);
   };
 
   let movesAny = false;
-  const untickDest = parentName ?? "Unassigned";
 
   const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
     const key = sourceKey(source);
@@ -1214,41 +1246,21 @@ function renderCovers({
   for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
-    const wsWas = was(wsSource);
     const wsOther = ws["covered-by"] && ws["covered-by"] !== selfId ? budgetName(ws["covered-by"]) : null;
-    const wsMovesOut = Boolean(selfId && wsWas && !wsTicked);
     const wsMovesIn = Boolean(wsOther && wsTicked);
-    if (wsMovesIn || wsMovesOut) movesAny = true;
-    const wsNote = wsOther
-      ? wsTicked
-        ? `Moves from ${wsOther}`
-        : `In ${wsOther}`
-      : wsMovesOut
-        ? `Moves to ${untickDest}`
-        : wsTicked
-          ? "Incl. new projects"
-          : null;
-    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn || wsMovesOut }));
+    if (wsMovesIn) movesAny = true;
+    const wsNote = wsOther ? (wsTicked ? `Moves from ${wsOther}` : `In ${wsOther}`) : wsTicked ? "Incl. new projects" : null;
+    items.push(makeRow({ source: wsSource, text: ws.name, iconName: "server", note: wsNote, moves: wsMovesIn }));
 
     for (const proj of shown) {
       const projSource = { kind: "project", workspace: ws.id, project: proj.id };
       const projTicked = has(projSource);
-      const projWas = was(projSource);
       const projOther = proj["covered-by"] && proj["covered-by"] !== selfId ? budgetName(proj["covered-by"]) : null;
       const inherited = wsTicked && !projTicked && !projOther;
-      const projMovesOut = Boolean(selfId && projWas && !projTicked && !inherited);
       const projMovesIn = Boolean(projOther && projTicked);
-      if (projMovesIn || projMovesOut) movesAny = true;
-      const projNote = projOther
-        ? projTicked
-          ? `Moves from ${projOther}`
-          : wsTicked
-            ? `Stays in ${projOther}`
-            : `In ${projOther}`
-        : projMovesOut
-          ? `Moves to ${untickDest}`
-          : null;
-      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn || projMovesOut }));
+      if (projMovesIn) movesAny = true;
+      const projNote = projOther ? (projTicked ? `Moves from ${projOther}` : wsTicked ? `Stays in ${projOther}` : `In ${projOther}`) : null;
+      items.push(makeRow({ source: projSource, text: proj.name, sub: true, inherited, note: projNote, moves: projMovesIn }));
     }
   }
 
@@ -1257,13 +1269,11 @@ function renderCovers({
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
       const tgTicked = has(tgSource);
-      const tgWas = was(tgSource);
       const tgOther = tg["covered-by"] && tg["covered-by"] !== selfId ? budgetName(tg["covered-by"]) : null;
-      const tgMovesOut = Boolean(selfId && tgWas && !tgTicked);
       const tgMovesIn = Boolean(tgOther && tgTicked);
-      if (tgMovesIn || tgMovesOut) movesAny = true;
-      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : tgMovesOut ? `Moves to ${untickDest}` : null;
-      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn || tgMovesOut }));
+      if (tgMovesIn) movesAny = true;
+      const tgNote = tgOther ? (tgTicked ? `Moves from ${tgOther}` : `In ${tgOther}`) : null;
+      items.push(makeRow({ source: tgSource, text: tg.name, iconName: "layers", note: tgNote, moves: tgMovesIn }));
     }
   }
 
@@ -3242,7 +3252,6 @@ function renderEditBudget(ctx, budget, division) {
   const overview = state.overview;
   const editing = state.editForm;
   const isEpic = Boolean(budget.product || budget.id.includes("/"));
-  const parentName = budget.product ? division.budgets.find((b) => b.id === budget.product)?.name ?? null : null;
   const coversWrong = editing.tried && !isEpic && editing.covers.length === 0;
 
   return h(
@@ -3294,8 +3303,6 @@ function renderEditBudget(ctx, budget, division) {
         h,
         overview,
         value: editing.covers,
-        initialCovers: budget.covers ?? [],
-        parentName,
         onChange: (next) => {
           editing.covers = next;
           render();
@@ -5471,9 +5478,15 @@ const fieldCoordinator = {
     if (seq !== this.requestSeq || controller.signal.aborted) return;
 
     if (!answer.ok) {
-      if (answer.kind === "denied") {
+      if (answer.kind !== "cancelled") {
+        const message =
+          answer.kind === "denied"
+            ? answer.message || "Broam is not connected."
+            : answer.kind === "refused"
+              ? answer.refused?.message || "Broam refused to list thread budgets."
+              : answer.message || "Could not read thread budgets from Broam.";
         for (const obs of [...this.observers.values()]) {
-          if (!obs.signal.aborted) obs.sink.fail(answer.message || "Broam is not connected.");
+          if (!obs.signal.aborted) obs.sink.fail(message);
         }
       }
       return;
