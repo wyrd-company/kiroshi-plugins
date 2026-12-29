@@ -298,9 +298,13 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
   assert.equal(appliedIds.size, 1);
 
-  // Undo it back to 40%.
+  // Undo it back to 40% and wait for the follow-up overview to land before opening the next draft.
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="toast-undo"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Undone.")');
+  await waitFor(
+    page,
+    'window.__broamTest.getRoot().querySelector("[data-focus=\\"bar-share-budget:storefront/checkout-epic\\"]")?.textContent.trim() === "40%"',
+  );
 
   // 2. Refused share by typing 60% -> shows Broam's refusal and "Use 55%".
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:storefront/checkout-epic"]').click()`);
@@ -742,6 +746,9 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
 
   // Draft retires and Undo appears immediately while follow-up overview is STILL held!
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=\\"toast-undo\\"]") !== null');
+  for (let i = 0; i < 80 && !releaseOverview; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   assert.equal(Boolean(releaseOverview), true, "follow-up overview must still be pending");
   assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"save-shares-btn\\"]") === null'), true, "Save button must already be gone");
   assert.equal(await page.evaluate('window.__broamTest.getRoot().activeElement?.dataset?.focus'), "toast-undo");
