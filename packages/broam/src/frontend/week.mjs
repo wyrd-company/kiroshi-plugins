@@ -319,7 +319,7 @@ export function renderPoolHead(ctx, pool, division, firstRun) {
 
   const noModelsEl =
     pool["has-models"] === false
-      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "None of your models use this limit."))
+      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "No model used lately counts toward this limit."))
       : null;
 
   const tailEl = pool["is-new"]

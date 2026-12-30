@@ -586,7 +586,8 @@ test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", a
   await settle();
 
   const text = element.shadowRoot.textContent;
-  assert.match(text, /None of your models use this limit\./u);
+  assert.match(text, /No model used lately counts toward this limit\./u);
+  assert.doesNotMatch(text, /None of your models use this limit/u);
   assert.doesNotMatch(text, /No models match/u);
   assert.doesNotMatch(text, /\b7d\b/u);
   assert.doesNotMatch(text, /thread-uuid-internal-999/u);

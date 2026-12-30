@@ -7532,7 +7532,7 @@ function renderPoolHead(ctx, pool, division, firstRun) {
 
   const noModelsEl =
     pool["has-models"] === false
-      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "None of your models use this limit."))
+      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "No model used lately counts toward this limit."))
       : null;
 
   const tailEl = pool["is-new"]
@@ -9655,14 +9655,16 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     form.conflictOwner = false;
     form.conflictType = false;
     form.conflictMessage = null;
+    const fieldParts = [
+      ...(payload.owner !== undefined ? ["budget"] : []),
+      ...(payload["work-type"] !== undefined ? ["type of work"] : []),
+    ];
     const pressLabel =
-      payload.owner !== undefined && payload["work-type"] !== undefined
-        ? "Change budget and type of work"
-        : payload.owner !== undefined
-          ? "Change budget"
-          : payload["work-type"] !== undefined
-            ? "Change type of work"
-            : "Move this week’s use";
+      fieldParts.length === 0
+        ? "Move this week’s use"
+        : payload["whole-period"]
+          ? `Change ${fieldParts.join(", ")}${fieldParts.length > 1 ? "," : ""} and move this week’s use`
+          : `Change ${fieldParts.join(" and ")}`;
     void runTaggedPress({
       suffix: "label",
       place: "label",

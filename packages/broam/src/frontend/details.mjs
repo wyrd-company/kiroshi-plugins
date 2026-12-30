@@ -773,14 +773,16 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     form.conflictOwner = false;
     form.conflictType = false;
     form.conflictMessage = null;
+    const fieldParts = [
+      ...(payload.owner !== undefined ? ["budget"] : []),
+      ...(payload["work-type"] !== undefined ? ["type of work"] : []),
+    ];
     const pressLabel =
-      payload.owner !== undefined && payload["work-type"] !== undefined
-        ? "Change budget and type of work"
-        : payload.owner !== undefined
-          ? "Change budget"
-          : payload["work-type"] !== undefined
-            ? "Change type of work"
-            : "Move this week’s use";
+      fieldParts.length === 0
+        ? "Move this week’s use"
+        : payload["whole-period"]
+          ? `Change ${fieldParts.join(", ")}${fieldParts.length > 1 ? "," : ""} and move this week’s use`
+          : `Change ${fieldParts.join(" and ")}`;
     void runTaggedPress({
       suffix: "label",
       place: "label",

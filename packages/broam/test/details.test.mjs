@@ -994,7 +994,7 @@ test("details words avoid interface jargon ('label', 'Type limit') and Save stay
   cb.dispatchEvent(new env.win.Event("change", { bubbles: true }));
   assert.equal(env.root.querySelector('[data-action="label-save"]').disabled, true);
 
-  // Pick Billing -> Save enables; fail thread.label with lost answer -> notice says "Change budget", not "label".
+  // Pick Billing (whole-period unchecked) -> Save enables; lost answer says "Change budget", not "label".
   const bSel = env.root.querySelector('[data-focus="details-label-budget"]');
   bSel.value = "billing";
   bSel.dispatchEvent(new env.win.Event("change", { bubbles: true }));
@@ -1003,5 +1003,27 @@ test("details words avoid interface jargon ('label', 'Type limit') and Save stay
   env.root.querySelector('[data-action="label-save"]').click();
   await waitTick(60);
   assert.match(env.text(), /Outcome unknown: Change budget\./u);
+  assert.doesNotMatch(env.text(), /\blabel\b/iu);
+  assert.doesNotMatch(env.text(), /move this week’s use\./u);
+
+  // Dismiss, check Move this week’s use too, and resend -> notice names both the budget change and the move.
+  env.root.querySelector('[data-focus^="details-dismiss-press"]').click();
+  await waitTick(30);
+  const cb2 = env.root.querySelector('[data-focus="details-label-whole"]');
+  cb2.checked = true;
+  cb2.dispatchEvent(new env.win.Event("change", { bubbles: true }));
+  env.root.querySelector('[data-action="label-save"]').click();
+  await waitTick(60);
+  assert.match(env.text(), /Outcome unknown: Change budget and move this week’s use\./u);
+
+  // Dismiss, also pick a type of work -> notice names budget, type of work, and moving this week’s use.
+  env.root.querySelector('[data-focus^="details-dismiss-press"]').click();
+  await waitTick(30);
+  const tSel = env.root.querySelector('[data-focus="details-label-type"]');
+  tSel.value = "building";
+  tSel.dispatchEvent(new env.win.Event("change", { bubbles: true }));
+  env.root.querySelector('[data-action="label-save"]').click();
+  await waitTick(60);
+  assert.match(env.text(), /Outcome unknown: Change budget, type of work, and move this week’s use\./u);
   assert.doesNotMatch(env.text(), /\blabel\b/iu);
 });
