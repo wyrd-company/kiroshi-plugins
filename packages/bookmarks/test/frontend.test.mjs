@@ -282,6 +282,35 @@ test("the next person to sign in to the same window sees nothing from before", a
   assert.equal(ana.mount("thread-details-widget").element.textContent, "");
 });
 
+test("the focus stays in the list when the row that has it is removed", async () => {
+  const thread = createThread();
+  thread.add(BRIEF, BOARD);
+  const ana = openWindow(thread);
+  const panel = ana.mount("right-panel-tab");
+  await wait();
+  for (const [title, next] of [["Design brief", "More for Release board"], ["Release board", "Add a link"]]) {
+    panel.find(`More for ${title}`).focus();
+    await panel.press(`More for ${title}`);
+    ana.menu.Remove();
+    await wait();
+    assert.equal(ana.focused(), next);
+  }
+});
+
+test("an address that is too long is refused at the field, and not cut", async () => {
+  const thread = createThread();
+  const ana = openWindow(thread);
+  const panel = ana.mount("right-panel-tab");
+  await wait();
+  await panel.press("Add a link");
+  const long = `https://example.com/${"x".repeat(4_000)}`;
+  await panel.type("Address", long);
+  await panel.press("Save");
+  assert.match(panel.element.textContent, /An address has up to 4,000 characters\./u);
+  assert.equal(panel.find("Address").value, long);
+  assert.deepEqual(ana.notes, []);
+});
+
 test("a change that fails says so, and the form keeps what was typed", async () => {
   const thread = createThread();
   thread.add(BRIEF);

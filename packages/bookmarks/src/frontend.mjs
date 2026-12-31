@@ -372,6 +372,8 @@ function mountPanel(context) {
     const pinned = bookmarks.filter((bookmark) => bookmark.pinned);
     const others = bookmarks.filter((bookmark) => !bookmark.pinned);
     const key = root.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+    const lines = [...root.querySelectorAll(".line")];
+    const held = lines.findIndex((line) => line.contains(document.activeElement));
     arrange(root, [
       ...(pinned.length > 0 ? [headings.pinned, ...pinned.map(rowOf)] : []),
       ...(pinned.length > 0 && others.length > 0 ? [headings.others] : []),
@@ -380,7 +382,10 @@ function mountPanel(context) {
       ...(form?.url === null ? [] : [addLine]),
     ]);
     for (const url of rows.keys()) if (!bookmarks.some((bookmark) => bookmark.url === url)) rows.delete(url);
-    if (key && !root.contains(document.activeElement)) focus(key);
+    if (!key || root.contains(document.activeElement)) return;
+    focus(key);
+    // The row that had the focus is gone, so the next one gets it. The last line, which adds a link, stays.
+    if (held >= 0 && !root.contains(document.activeElement)) lines.slice(held + 1).find((line) => line.isConnected)?.lastElementChild.focus();
   }
 
   function openForm(bookmark) {
@@ -402,16 +407,18 @@ function mountPanel(context) {
     async function save(event) {
       event.preventDefault();
       if (isBusy) return;
-      if (!/^https?:$/u.test(URL.parse(url.input.value.trim())?.protocol ?? "")) {
-        url.setError("An address starts with https:// or http://.");
+      const address = URL.parse(url.input.value.trim());
+      const isLink = /^https?:$/u.test(address?.protocol ?? "");
+      if (!isLink || address.href.length > URL_MAX_LENGTH) {
+        url.setError(isLink ? "An address has up to 4,000 characters." : "An address starts with https:// or http://.");
         return url.input.focus();
       }
       isBusy = true;
       const name = title.input.value.trim();
-      const link = { url: url.input.value.trim(), ...(name && { title: name }) };
+      const link = { url: address.href, ...(name && { title: name }) };
       const isSaved = await (bookmark ? change(view, "edit", { url: bookmark.url, link }) : change(view, "add", { links: [link] }));
       isBusy = false;
-      if (isSaved && !view.signal.aborted) close(bookmark ? `more ${URL.parse(link.url).href}` : "add");
+      if (isSaved && !view.signal.aborted) close(bookmark ? `more ${link.url}` : "add");
     }
     const node = h(
       "form",
