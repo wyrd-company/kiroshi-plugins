@@ -200,18 +200,18 @@ function mountPinned(context) {
 
 const STYLES = `
 .wyrd-bookmarks {
-  display: grid; padding: 6px; color: var(--foreground); font-size: 0.875rem; line-height: 1.25rem;
+  display: grid; color: var(--foreground); font-size: 0.875rem; line-height: 1.25rem;
   h2 { padding: 4px 8px; font-size: 0.75rem; line-height: 1rem; font-weight: 500; color: var(--muted-foreground); }
   h2:not(:first-child) { margin-top: 4px; }
   .line { display: flex; align-items: center; min-width: 0; min-height: 32px; padding-right: 4px; border-radius: var(--radius-md); }
-  .line:is(:hover, :focus-within, :has([aria-expanded="true"])) { background: color-mix(in srgb, var(--accent) 60%, transparent); }
+  .line:is(:hover, :has(:focus-visible), :has([aria-expanded="true"])) { background: color-mix(in srgb, var(--accent) 60%, transparent); }
   .open { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0 8px; border-radius: inherit; text-align: start; cursor: pointer; }
   .open:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
   .open svg { flex: none; width: 16px; height: 16px; color: var(--muted-foreground); }
   .open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .quiet { color: var(--muted-foreground); }
   /* As on T3 Code's linked items, what a row can do shows on the row in use. A finger cannot point, so it always shows there. */
-  @media (hover: hover) { .line:not(:hover, :focus-within, :has([aria-expanded="true"])) > button:not(.open) { opacity: 0; } }
+  @media (hover: hover) { .line:not(:hover, :has(:focus-visible), :has([aria-expanded="true"])) > button:not(.open) { opacity: 0; } }
   form { display: grid; gap: 10px; padding: 6px 8px 8px; }
   .end { display: flex; justify-content: flex-end; gap: 6px; }
 }`;
