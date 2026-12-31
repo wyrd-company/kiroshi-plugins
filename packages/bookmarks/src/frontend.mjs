@@ -7,6 +7,7 @@ const PLUGIN_ID = "wyrd.bookmarks";
 const CONFIRMATION_MS = 2_000;
 const TITLE_MAX_LENGTH = 200;
 const URL_MAX_LENGTH = 4_000;
+const LINKS_PER_CALL = 100;
 
 // Lucide's icons, which are T3 Code's too: https://lucide.dev (ISC).
 const icon = (shape) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>`;
@@ -196,6 +197,8 @@ const nameOf = ({ title, url }) => title ?? url.replace(/^https?:\/\//u, "").rep
 function mountAnswerButton(context) {
   const { element, host } = context;
   let links = [];
+  /** The links that are not on the list yet, as it is now. */
+  let left = [];
   let view = null;
   let label = "";
   let confirming = false;
@@ -208,16 +211,17 @@ function mountAnswerButton(context) {
 
   function draw() {
     if (confirming || view === null || view.known.bookmarks === null) return;
-    const left = links.filter(({ url }) => !view.known.bookmarks.some((bookmark) => bookmark.url === url));
+    left = links.filter(({ url }) => !view.known.bookmarks.some((bookmark) => bookmark.url === url));
     if (left.length === 0) return show("");
-    show(left.length === 1 ? `Bookmark ${nameOf(left[0])}` : `Bookmark ${left.length} links`, BOOKMARK_PLUS, () => void save(left));
+    show(left.length === 1 ? `Bookmark ${nameOf(left[0])}` : `Bookmark ${left.length} links`, BOOKMARK_PLUS, () => void save());
   }
 
-  async function save(left) {
+  async function save() {
     if (confirming) return;
     // Like T3 Code's own copy button, it says for a moment that it worked. Then it has nothing left to do.
     confirming = true;
-    const isSaved = await change(view, "add", { links: left });
+    let isSaved = true;
+    for (let from = 0; isSaved && from < left.length; from += LINKS_PER_CALL) isSaved = await change(view, "add", { links: left.slice(from, from + LINKS_PER_CALL) });
     if (view.signal.aborted) return;
     if (isSaved) {
       show("Bookmarked", CHECK, () => {});

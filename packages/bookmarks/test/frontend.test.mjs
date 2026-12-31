@@ -208,6 +208,29 @@ test("the button under an answer adds the links that are not there yet, says so 
   assert.ok(button.find("Bookmark the board"));
 });
 
+test("the button adds what is missing when it is pressed, also when its name stayed the same", async () => {
+  const thread = createThread();
+  const [one, two, three] = [1, 2, 3].map((n) => `https://example.com/${n}`);
+  thread.add({ url: one, title: "One" });
+  const button = openWindow(thread).mount("message-action", answer(`[one](${one}) [two](${two}) [three](${three})`));
+  await wait();
+  assert.ok(button.find("Bookmark 2 links"));
+  thread.call("remove", { url: one });
+  thread.add({ url: two, title: "The name that somebody gave" });
+  await wait();
+  await button.press("Bookmark 2 links");
+  assert.deepEqual(thread.call("list").bookmarks.map(({ title }) => title), ["The name that somebody gave", "one", "three"]);
+});
+
+test("an answer with very many links is saved whole", async () => {
+  const thread = createThread();
+  const button = openWindow(thread).mount("message-action", answer(Array.from({ length: 230 }, (_, n) => `https://example.com/${n}`).join("\n")));
+  await wait();
+  await button.press("Bookmark 230 links");
+  assert.equal(thread.call("list").bookmarks.length, 230);
+  assert.ok(button.find("Bookmarked"));
+});
+
 test("no button stands under a person's message or an answer without links, and an answer that grows gets one", async () => {
   const thread = createThread();
   const ana = openWindow(thread);
