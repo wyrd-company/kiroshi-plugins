@@ -112,19 +112,34 @@ export function createThreadStore(env) {
 
   /** What a file in the store holds, or `null` when there is none or it is damaged. */
   function readJson(path) {
+    // A folder that this account cannot use is no answer, so that is no `null`.
+    const text = readText(path);
     try {
-      return JSON.parse(readText(path));
+      return JSON.parse(text);
     } catch {
       return null;
+    }
+  }
+
+  /** The token that gave a thread its identity, or `null`. */
+  const readToken = (threadId) => readText(tokenPath(threadId))?.trim() || null;
+
+  /** Deletes the token of a thread because `token` has ended, unless the thread has a newer one by now. */
+  function dropToken(threadId, token) {
+    try {
+      if (readText(tokenPath(threadId))?.trim() === token) rmSync(tokenPath(threadId), { force: true });
+    } catch {
+      // It has ended all the same, which is what the caller has to say. The next look tries again.
     }
   }
 
   /** An identity that a token gave ends with the token. The helper deletes one that was revoked, and this one that is over. */
   function hasEnded(threadId, { version, until }) {
     if (version !== TOKEN_RECORD_VERSION) return false;
-    if (!existsSync(tokenPath(threadId))) return true;
+    const token = readToken(threadId);
+    if (!token) return true;
     const isOver = Date.parse(until) <= Date.now();
-    if (isOver) rmSync(tokenPath(threadId), { force: true });
+    if (isOver) dropToken(threadId, token);
     return isOver;
   }
 
@@ -211,13 +226,9 @@ export function createThreadStore(env) {
     /** The text of a thread's record, by which `writeToken` sees whether it is still the same. */
     textOf: (threadId) => readText(recordPath(threadId)),
 
-    /** The token that gave a thread its identity, or `null`. */
-    readToken: (threadId) => readText(tokenPath(threadId))?.trim() || null,
+    readToken,
 
-    /** Deletes the token of a thread, unless it has a newer one by now. */
-    endToken(threadId, token) {
-      if (this.readToken(threadId) === token) rmSync(tokenPath(threadId), { force: true });
-    },
+    dropToken,
 
     /**
      * Gives a thread the identity of an operator for as long as `token` counts, and says whether it did. It takes the

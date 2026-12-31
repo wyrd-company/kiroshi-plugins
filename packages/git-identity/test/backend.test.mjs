@@ -110,7 +110,22 @@ test("the Agent uses no folder for records that another account owns", (t) => {
     while (reply[0] === 1) reply = resume({ result: { settings: BEN } });
     assert.deepEqual(reply, [2, { code: "wyrd.git-identity/folder_unavailable", message: "Git Identity cannot use its folder on this server." }], operation);
   }
+  assert.deepEqual(invoke({ operation: "wyrd.git-identity/v1/list-thread-identities", input: { threadIds: ["t"] }, target: AGENT }), [2, { code: "wyrd.git-identity/folder_unavailable", message: "Git Identity cannot use its folder on this server." }]);
+  assert.throws(() => createThreadStore(process.env).readPeople(), /Another account owns/u);
   assert.equal(store.read("t").name, ANA.name);
+});
+
+test("a file that this account cannot read is not the same as none", { skip: process.getuid() === 0 && "root can read everything" }, (t) => {
+  const { root } = useStore(t);
+  const store = createThreadStore(process.env);
+  bind(ANA);
+  store.writePeople({ ben: BEN });
+  store.wait("u", { parent: "t" });
+  for (const path of [join(root, "threads", "t.json"), join(root, "people.json"), join(root, "waiting", "u.json")]) chmodSync(path, 0o000);
+  for (const look of [() => store.read("t"), () => store.readPeople(), () => store.takeOver("v", "u")]) assert.throws(look, { code: "EACCES" });
+  assert.equal(call("list-thread-identities", { input: { threadIds: ["nobody's"] } }).result.entries["nobody's"], null);
+  writeFileSync(join(root, "threads", "damaged.json"), "{");
+  assert.equal(store.read("damaged"), null);
 });
 
 test("what people type is saved as the shim compares and reads it", (t) => {
@@ -338,7 +353,7 @@ test("a token gives way to nobody and takes nobody's place, whoever writes at th
   assert.throws(() => store.writeToken("v", "kynes.ben.newer", { ...BEN, emailOverrides: 1n }, "ben", null), TypeError);
   assert.deepEqual([store.read("v").name, store.readToken("v")], [BEN.name, "kynes.ben.secret"]);
   // The old one ended, but the thread has a newer one by now.
-  store.endToken("v", "kynes.ben.older");
+  store.dropToken("v", "kynes.ben.older");
   assert.equal(store.readToken("v"), "kynes.ben.secret");
 });
 

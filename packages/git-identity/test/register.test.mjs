@@ -288,6 +288,33 @@ test("a command leaves nothing running", { skip: !existsSync("/proc/self/environ
   assert.deepEqual(mine(), []);
 });
 
+test("the agent reads what is wrong with the folder, and that a token has ended also when its file stays", { skip: process.getuid() === 0 && "root can do everything" }, async (t) => {
+  const here = setUp(t);
+  here.answer({ ...VALID, expires: new Date(Date.now() + 2_000).toISOString() });
+  here.register();
+  const people = join(here.state, "people.json");
+  chmodSync(people, 0o000);
+  for (const { status, said } of [here.commit(), here.register()]) {
+    assert.equal(status, 1);
+    assert.match(said, /cannot use Git Identity's folder on this server \(EACCES\)/u);
+  }
+  chmodSync(people, 0o600);
+
+  const tokens = join(here.state, "tokens");
+  chmodSync(tokens, 0o500);
+  try {
+    for (const [reason, words] of [["revoked", /does not count any more\. Its operator revoked it/u], ["expired", /does not count any more\. It has expired/u]]) {
+      here.answer({ ...VALID, valid: false, reason });
+      assert.match(here.commit().said, words);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    assert.match(here.commit().said, /token that let this thread commit as Ben Ito has ended/u);
+    assert.equal(readdirSync(tokens).length, 1);
+  } finally {
+    chmodSync(tokens, 0o700);
+  }
+});
+
 test("Git waits ten seconds for Kynes and not longer, also for one that listens to nothing", (t) => {
   const here = setUp(t);
   here.register();

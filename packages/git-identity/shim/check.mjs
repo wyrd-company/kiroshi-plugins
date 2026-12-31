@@ -33,7 +33,7 @@ try {
   const why = answer.why ?? (answer.operator === operator ? null : `${answer.operator} signed it, and not ${operator}.`);
   if (why) {
     // These two are for good, so the thread is for whoever opens it next.
-    if (["expired", "revoked"].includes(answer.reason)) store.endToken(threadId, token);
+    if (["expired", "revoked"].includes(answer.reason)) store.dropToken(threadId, token);
     stop(`the Kynes token that let this thread commit as ${name} does not count any more. ${why}`, again);
   }
 } catch (error) {
