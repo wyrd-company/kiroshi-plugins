@@ -95,14 +95,14 @@ A few seconds later, choose **Check again** once more, and nothing is left to do
 
 ### Remove the helper
 
-Run these commands as the account that runs T3 Code. The first one takes its lines out of the profile again, and the plugin's page then asks for the helper:
+Run these commands as the account that runs T3 Code. The first one takes its lines out of the profile again and deletes the [tokens](#let-agents-register-their-own-threads) that threads were registered with. The plugin's page then asks for the helper:
 
 ```sh
 KIROSHI_GIT_IDENTITY_STATE_DIR='<state folder>' kiroshi-git-identity uninstall
 npm uninstall --global @wyrd-company/kiroshi-plugin-git-identity
 ```
 
-Then restart T3 Code on the server. When you delete the helper by hand instead, the page goes on saying that nothing is left to do, and [threads commit as the server](#troubleshooting).
+Then restart T3 Code on the server. When you delete the helper by hand instead, delete the folder `tokens` in the state folder too. In that case, the page goes on saying that nothing is left to do, and [threads commit as the server](#troubleshooting).
 
 ### When the Agent runs under another account
 
@@ -153,9 +153,9 @@ The owner is the first part of the repository's path, such as `acme` in `github.
 
 ### Threads that agents start
 
-Forked and delegated threads take over the identity of the thread they came from. When an agent runs its first command before that has happened, the helper asks T3 Code itself, with the command `t3`, where the thread came from. It does so only when Git would have to stop otherwise.
+Forked and delegated threads take over the identity of the thread they came from, unless [a token gave it](#let-agents-register-their-own-threads). When an agent runs its first command before that has happened, the helper asks T3 Code itself, with the command `t3`, where the thread came from. It does so only when Git would have to stop otherwise.
 
-An agent can also start a thread of its own that came from no other one. Nobody can tell whose it is, so Git refuses to commit there until somebody opens the thread, or until it takes over the identity of a thread that you name. The second works when the Agent and the threads share one account:
+An agent can also start a thread of its own that came from no other one. Nobody can tell whose it is, so Git refuses to commit there until somebody opens the thread, the agent [registers it with a token](#let-agents-register-their-own-threads), or it takes over the identity of a thread that you name. The last works when the Agent and the threads share one account:
 
 ```sh
 kiroshi-git-identity copy --from <thread-id>
@@ -163,9 +163,9 @@ kiroshi-git-identity copy --from <thread-id>
 
 ## Let agents register their own threads
 
-[Kynes](https://github.com/wyrd-company/kynes) lets a person, the operator, sign a token that says what an agent may do for them. An agent whose token holds the grant `operator=<handle>` can give its own thread that person's identity, and nobody has to open the thread. This needs the command `kynes` on the T3 Code server, and it works when the Agent and the threads share one account.
+[Kynes](https://github.com/wyrd-company/kynes) lets a person, the operator, sign a token that says what an agent may do for them. An agent whose token holds the grant `operator=<handle>` can give its own thread that person's identity, and nobody has to open the thread. This needs the commands `kynes` and `node` on the T3 Code server, and it works when the Agent and the threads share one account.
 
-As the service owner, name the people once. On the plugin's page, add each operator under **People that a Kynes token can name**, with their handle in Kynes and the email that they sign in with. The email of their sign-in counts, and not the one that they enter in their details, so nobody can take somebody else's place. Each person then enters their details as usual and opens one thread. Whoever has not signed in to Kiroshi since it was updated to 0.7.0 signs out and in once before that, because Kiroshi did not keep that email earlier.
+As the service owner, name the people once. On the plugin's page, add each operator under **People that a Kynes token can name**, with their handle in Kynes and the email that they sign in with. The email of their sign-in counts, and not the one that they enter in their details, so nobody can take somebody else's place. Your list decides, so change it when that email changes. A handle that is there twice, also in other letters, leads to nobody. Each person then enters their details as usual and opens one thread. Whoever has not signed in to Kiroshi since it was updated to 0.7.0 signs out and in once before that, because Kiroshi did not keep that email earlier.
 
 The agent runs this in its thread:
 
@@ -175,14 +175,20 @@ KYNES_TOKEN='<token>' kiroshi-git-identity register
 
 With `--token-file <path>`, it takes the token from a file. The command says as whom the thread commits now and until when, and repeats the rules that the token sets. When it changes nothing, it says why and what to do.
 
-- **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired or its operator has revoked it, Git stops and says so. Registering again with a new token of the same operator goes on.
-- **When Kynes does not answer** within ten seconds, Git stops too. Try again in a moment.
+- **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired, its operator has revoked it, or you have taken the operator off your list, Git stops and says so. Registering again with a new token of the same operator goes on. Commands that such a command starts, as in a hook or `rebase --exec`, share its check.
+- **When Kynes does not answer** within ten seconds, or not clearly, Git stops too. Try again in a moment.
 - **A person's choice comes first.** A token does not replace an identity that somebody chose, or that the thread took over from the one it came from. **Use my identity** replaces one that came with a token at any time. Only the record of an agent's own bot, which another program wrote and whose name ends in `[bot]`, makes way for a token.
 - **A token is for one thread.** Threads that are forked or delegated from it get nothing of it. Their agent reads how to ask for a narrower token of its own.
 
 ![The thread details with the row of Git Identity. It says Ben Ortiz and Token, and is open to show the email, that an SSH key is set, and until when the Kynes token counts](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/token.png)
 
 The row in the thread details says **Token** after the name, and shows the end when you press it. The token stays on the server, in a file that only its account can read.
+
+All agents on a server share that account, so they can read the tokens of each other's threads. Give each thread a token of its own that grants `operator=<handle>` and nothing else, such as with this, by an agent that holds a wider one:
+
+```sh
+KYNES_TOKEN='<token>' kynes attenuate --to 't3-thread:<thread-id>' --keep operator=<handle> --seal
+```
 
 ## Update from 0.3.0
 
@@ -222,7 +228,8 @@ Versions before 0.3.0 read identities from OpenBao, Vault or an `identities` set
 | Commits use the server's own Git configuration | The helper is gone, such as after somebody deleted it or a version manager changed Node.js, or the agent is [not covered](#which-agents-are-covered). In the thread, `command -v git` prints a path that ends in `shim/git`, and `echo "$T3CODE_THREAD_ID"` prints the thread. If the first does not, run the [helper's command](#install-the-helper-on-each-server) again. |
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
-| `the Kynes token that let this thread commit as … does not count any more` | The token expired or its operator revoked it. The agent needs a new one and [registers again](#let-agents-register-their-own-threads), or somebody opens the thread. |
+| `the Kynes token that let this thread commit as … does not count any more` | The rest of the sentence says why, mostly that it expired or that its operator revoked it. The agent needs a new one and [registers again](#let-agents-register-their-own-threads), or somebody opens the thread. |
+| `this thread commits as …, and the operator … has other details now` | The person changed their name or email, or your list leads to somebody else. The agent [registers again](#let-agents-register-their-own-threads) with the token that it has. |
 | `… is not on the list “People that a Kynes token can name”` | A service owner adds that operator on the plugin's page. The server hears of it when somebody opens a thread there or a new one starts. |
 | `Git Identity does not know the details of … yet` | That person enters their details and opens a thread on this server. If they have, they sign out of Kiroshi and in again once, then open a thread. If that does not help, they sign in with another email than the one on the list, or two accounts share it. An email that two accounts share names nobody. |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. An `IdentityAgent` in the server's SSH configuration replaces the agent in the thread's `SSH_AUTH_SOCK`. |

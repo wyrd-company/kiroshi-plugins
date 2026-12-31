@@ -62,11 +62,11 @@ export function createThreadStore(env) {
   }
 
   /** Writes `content` beside `path`, then hands the temporary file to `publish`. */
-  function publishFile(path, content, publish) {
+  function publishFile(path, content, publish, mode = fileMode) {
     const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
     try {
-      writeFileSync(temporary, content, { flag: "wx", mode: fileMode });
-      chmodSync(temporary, fileMode);
+      writeFileSync(temporary, content, { flag: "wx", mode });
+      chmodSync(temporary, mode);
       return publish(temporary);
     } finally {
       try {
@@ -98,26 +98,35 @@ export function createThreadStore(env) {
     (record.sshPublicKeyPath === undefined || isText(record.sshPublicKeyPath)) &&
     (record.emailOverrides === undefined || (record.emailOverrides !== null && typeof record.emailOverrides === "object" && Object.values(record.emailOverrides).every(isText)));
 
-  /** What a file in the store holds, or `null` when there is none or it is damaged. */
-  function readJson(path) {
-    let text;
+  /** The text of a file in the store, or `null` when there is none. */
+  function readText(path) {
     try {
       ownMode(root);
       ownMode(dirname(path));
-      text = readFileSync(path, "utf8");
+      return readFileSync(path, "utf8");
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
     }
+  }
+
+  /** What a file in the store holds, or `null` when there is none or it is damaged. */
+  function readJson(path) {
     try {
-      return JSON.parse(text);
+      return JSON.parse(readText(path));
     } catch {
       return null;
     }
   }
 
-  /** An identity that a token gave ends with the token. The helper deletes one that was revoked. */
-  const hasEnded = (threadId, { version, until }) => version === TOKEN_RECORD_VERSION && (Date.parse(until) <= Date.now() || !existsSync(tokenPath(threadId)));
+  /** An identity that a token gave ends with the token. The helper deletes one that was revoked, and this one that is over. */
+  function hasEnded(threadId, { version, until }) {
+    if (version !== TOKEN_RECORD_VERSION) return false;
+    if (!existsSync(tokenPath(threadId))) return true;
+    const isOver = Date.parse(until) <= Date.now();
+    if (isOver) rmSync(tokenPath(threadId), { force: true });
+    return isOver;
+  }
 
   /** The record of the identity that a thread has now, or `null` when it has none that this version can read or it has ended. */
   function read(threadId) {
@@ -137,26 +146,31 @@ export function createThreadStore(env) {
     publishFile(path, `${JSON.stringify({ ...known, ...news }, null, 2)}\n`, (temporary) => renameSync(temporary, path));
   }
 
-  /** Writes a record. Without `replace`, an existing readable one wins, even when another writer published it a moment ago. */
-  function publish(threadId, record, replace) {
+  /**
+   * Writes a record, and says whether it did. `mayReplace` gets the text of one that is there at the last moment, which
+   * another writer can have published a moment ago.
+   */
+  function publish(threadId, record, mayReplace) {
     const path = recordPath(threadId);
     ensureDirectory(root);
     ensureDirectory(threads);
-    publishFile(path, `${JSON.stringify(record, null, 2)}\n`, (temporary) => {
-      if (!replace) {
-        try {
-          linkSync(temporary, path);
-          return;
-        } catch (error) {
-          if (error.code !== "EEXIST") throw error;
-          // A damaged record binds nothing, and neither does one that has ended, so it must not block a bind forever.
-          if (read(threadId)) return;
-        }
+    const isWritten = publishFile(path, `${JSON.stringify(record, null, 2)}\n`, (temporary) => {
+      try {
+        linkSync(temporary, path);
+        return true;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
       }
+      if (!mayReplace(readText(path))) return false;
       renameSync(temporary, path);
+      return true;
     });
-    rmSync(waitingPath(threadId), { force: true });
+    if (isWritten) rmSync(waitingPath(threadId), { force: true });
+    return isWritten;
   }
+
+  /** A damaged record binds nothing, and neither does one that has ended, so it must not block a bind forever. */
+  const isOpen = (threadId) => read(threadId) === null;
 
   return {
     /**
@@ -181,7 +195,7 @@ export function createThreadStore(env) {
 
     read,
 
-    /** Binds an identity to a thread. Without `replace`, a record that is there stays. */
+    /** Binds an identity to a thread. Without `replace`, a record that is there stays, and its token with it. */
     write(threadId, identity, { replace, sourceTarget }) {
       const { sshPublicKey, ...publicFields } = identity;
       const record = {
@@ -191,28 +205,44 @@ export function createThreadStore(env) {
         boundAt: new Date().toISOString(),
         sourceTarget,
       };
-      publish(threadId, record, replace);
-      rmSync(tokenPath(threadId), { force: true });
+      if (publish(threadId, record, () => replace || isOpen(threadId))) rmSync(tokenPath(threadId), { force: true });
+    },
+
+    /** The text of a thread's record, by which `writeToken` sees whether it is still the same. */
+    textOf: (threadId) => readText(recordPath(threadId)),
+
+    /** The token that gave a thread its identity, or `null`. */
+    readToken: (threadId) => readText(tokenPath(threadId))?.trim() || null,
+
+    /** Deletes the token of a thread, unless it has a newer one by now. */
+    endToken(threadId, token) {
+      if (this.readToken(threadId) === token) rmSync(tokenPath(threadId), { force: true });
     },
 
     /**
-     * Gives a thread the identity of an operator for as long as `token` counts. The token is for this account alone.
-     * The new record takes the place of the one that was there in one step, so the thread always has one of them.
+     * Gives a thread the identity of an operator for as long as `token` counts, and says whether it did. It takes the
+     * place of the record with the text `held` in one step, so the thread always has one of them, and of no other: a
+     * person can have chosen one meanwhile. The token is for this account alone.
      */
-    writeToken(threadId, token, person, operator, until) {
+    writeToken(threadId, token, person, operator, until, held = readText(recordPath(threadId))) {
+      const path = tokenPath(threadId);
+      const former = readText(path);
+      const keep = (text) => publishFile(path, text, (temporary) => renameSync(temporary, path), 0o600);
+      const record = { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() };
       ensureDirectory(root);
-      ensureDirectory(join(root, "tokens"), 0o700);
-      publishFile(tokenPath(threadId), `${token}\n`, (temporary) => {
-        chmodSync(temporary, 0o600);
-        renameSync(temporary, tokenPath(threadId));
-      });
+      ensureDirectory(dirname(path), 0o700);
+      keep(`${token}\n`);
+      let isWritten = false;
       try {
-        publish(threadId, { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() }, true);
-      } catch (error) {
-        // The record that was there stays, and only one from a token needs the file.
-        if (readJson(recordPath(threadId))?.version !== TOKEN_RECORD_VERSION) rmSync(tokenPath(threadId), { force: true });
-        throw error;
+        isWritten = publish(threadId, record, (text) => text === held);
+      } finally {
+        if (!isWritten) {
+          // As it was before. Only a record from a token needs one.
+          if (former !== null && readJson(recordPath(threadId))?.version === TOKEN_RECORD_VERSION) keep(former);
+          else rmSync(path, { force: true });
+        }
       }
+      return isWritten;
     },
 
     /** The people that a token can name on this server, by their operator's handle, or `null` before anybody told it. */
@@ -241,7 +271,7 @@ export function createThreadStore(env) {
       for (let id = parentId, step = 0; id && step < MAX_PARENTS; step += 1) {
         if (hasRecord(id)) {
           const record = read(id);
-          if (record?.sourceTarget) publish(threadId, record, false);
+          if (record?.sourceTarget) publish(threadId, record, () => isOpen(threadId));
           return;
         }
         id = readJson(waitingPath(id))?.parent;

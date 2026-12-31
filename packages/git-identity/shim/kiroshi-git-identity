@@ -122,7 +122,8 @@ if [ "$*" = uninstall ]; then
     grep -qsF -- "$start" "$profile" || continue
     change_profile remove "$profile" || fail "this account cannot change $profile, so it is as it was. Take the lines of Git Identity out of it, then run this again."
   done
-  rm -f -- "$helper/running" "$helper/installed" || exit
+  # Without the helper, nothing uses the tokens any more.
+  rm -rf -- "$helper/running" "$helper/installed" "$state/tokens" || exit
   echo 'The Git helper is no longer on PATH for new shells. Restart T3 Code on this server, then remove the npm package.'
   exit
 fi

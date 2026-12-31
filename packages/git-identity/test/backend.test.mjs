@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
@@ -292,6 +293,72 @@ test("who leaves the list, or gets another address there, leaves the team's data
   assert.equal(peopleOf(store), null);
 });
 
+test("a name that is on the list twice, in other letters, leads to nobody", (t) => {
+  const store = useStore(t);
+  const team = { revision: null, value: null };
+  bind(BEN, { email: "ben@example.com", owner: LIST, team });
+  const owner = { operators: { Ben: "ben@example.com", "ben ": "carol@example.com", ana: "ana@example.com" } };
+  for (const [settings, email] of [[BEN, "ben@example.com"], [{ ...BEN, name: "Carol" }, "carol@example.com"], [BEN, "ben@example.com"], [ANA, "ana@example.com"]]) {
+    call("get-thread-identity", { threadId: "t", settings, email, owner, team });
+    assert.deepEqual([team.value.ben, peopleOf(store).ben], [undefined, null]);
+  }
+  assert.equal(peopleOf(store).ana.name, ANA.name);
+});
+
+test("an owner who clears the list clears the team's data, also through a server that never knew of it", (t) => {
+  useStore(t);
+  const team = { revision: null, value: null };
+  bind(ANA, { email: "ana@example.com", owner: LIST, team });
+  assert.deepEqual(Object.keys(team.value), ["ana"]);
+  const other = useStore(t);
+  call("on-thread-created", { threadId: "new", owner: { operators: {} }, team });
+  assert.deepEqual([team.value, peopleOf(other)], [{}, null]);
+});
+
+test("a token gives way to nobody and takes nobody's place, whoever writes at the same moment", (t) => {
+  const { root } = useStore(t);
+  const store = createThreadStore(process.env);
+  const sourceTarget = { kind: "agent" };
+  const files = () => readdirSync(join(root, "tokens"));
+  store.writeToken("t", "kynes.ben.secret", BEN, "ben", null);
+  // Somebody opens the thread without knowing of the token yet.
+  store.write("t", ANA, { replace: false, sourceTarget });
+  assert.deepEqual([store.read("t").name, files()], [BEN.name, ["t"]]);
+
+  // Somebody chooses the thread while the token is checked, whether it had an identity before or none.
+  for (const threadId of ["t", "u"]) {
+    const held = store.textOf(threadId);
+    store.write(threadId, ANA, { replace: true, sourceTarget });
+    assert.equal(store.writeToken(threadId, "kynes.ben.newer", BEN, "ben", null, held), false);
+    assert.equal(store.read(threadId).name, ANA.name);
+  }
+  assert.deepEqual(files(), []);
+  // A renewal that fails leaves what was there.
+  store.writeToken("v", "kynes.ben.secret", BEN, "ben", null);
+  assert.throws(() => store.writeToken("v", "kynes.ben.newer", { ...BEN, emailOverrides: 1n }, "ben", null), TypeError);
+  assert.deepEqual([store.read("v").name, store.readToken("v")], [BEN.name, "kynes.ben.secret"]);
+  // The old one ended, but the thread has a newer one by now.
+  store.endToken("v", "kynes.ben.older");
+  assert.equal(store.readToken("v"), "kynes.ben.secret");
+});
+
+test("a token is private from its first byte, also where a group may read the records", (t) => {
+  const { root } = useStore(t);
+  process.env.KIROSHI_GIT_IDENTITY_GROUP_READABLE = "1";
+  const store = createThreadStore(process.env);
+  const { writeFileSync: original } = fs;
+  const seen = [];
+  t.mock.method(fs, "writeFileSync", (path, text, options) => {
+    original(path, text, options);
+    if (String(text).includes("secret")) seen.push(...modes(path));
+  });
+  syncBuiltinESMExports();
+  store.writeToken("t", "kynes.ben.secret", BEN, "ben", null);
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.deepEqual([seen, modes(join(root, "tokens", "t"))], [[0o600], [0o600]]);
+});
+
 test("an identity from a token is for its thread alone, says when it ends, and is over when it has", (t) => {
   const store = useStore(t);
   const own = createThreadStore(process.env);
@@ -310,6 +377,7 @@ test("an identity from a token is for its thread alone, says when it ends, and i
   // Once it ended, the thread is for whoever opens it, and not for where it came from.
   own.writeToken("t", "kynes.ana.secret", { name: ANA.name, defaultEmail: ANA.defaultEmail }, "ana", new Date(Date.now() - 1).toISOString());
   assert.equal(seen(BEN).identity, null);
+  assert.equal(existsSync(join(store.root, "tokens", "t")), false);
   assert.deepEqual(created("t", from("first")), { isBound: false });
   const { identity } = bind({ ...BEN, name: "Carol" }, { thread: from("first") }).result;
   assert.equal(identity.name, "Carol");

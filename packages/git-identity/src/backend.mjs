@@ -64,9 +64,13 @@ const lower = (text) => text.trim().toLowerCase();
  * an owner named them. Owners name people by the email of their sign-in, which nobody can enter for themselves.
  * `mine` is absent without a person.
  */
-function* syncPeople(store, { operators = {} }, mine) {
-  const listed = Object.entries(operators).map(([handle, email]) => [lower(handle), lower(email)]);
-  if (listed.length === 0 && store.readPeople() === null) return;
+function* syncPeople(store, { operators }, mine) {
+  const cleared = operators !== undefined;
+  const listed = Object.entries(operators ?? {}).map(([handle, email]) => [lower(handle), lower(email)]);
+  // An owner who has cleared the list left it empty, which is not the same as none.
+  if (listed.length === 0 && !cleared && store.readPeople() === null) return;
+  // The same name twice, in other letters, could be either of the two.
+  const isOnce = (handle) => listed.filter(([other]) => other === handle).length === 1;
   const { result: account } = mine !== undefined && listed.length > 0 ? yield { operation: "account.read", input: {} } : {};
   const caller = account?.email && lower(account.email);
   let { result: stored } = yield { operation: "state.read", input: { owner: "team", key: "people" } };
@@ -77,6 +81,7 @@ function* syncPeople(store, { operators = {} }, mine) {
     const known = stored.value ?? {};
     const people = Object.fromEntries(
       listed.flatMap(([handle, email]) => {
+        if (!isOnce(handle)) return [];
         if (email === caller) return mine ? [[handle, { email, identity: mine }]] : [];
         return known[handle]?.email === email ? [[handle, known[handle]]] : [];
       }),

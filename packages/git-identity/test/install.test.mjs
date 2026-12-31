@@ -84,7 +84,13 @@ for (const [shell, profile] of [["/bin/bash", ".profile"], ["/bin/zsh", ".zshrc"
     assert.equal(execute(setup).status, 0);
     restart();
 
+    // Nobody needs the tokens of threads any more. The threads keep what people chose.
+    for (const folder of ["tokens", "threads"]) {
+      mkdirSync(join(home, "it's state", folder), { recursive: true });
+      writeFileSync(join(home, "it's state", folder, "t"), "kynes.ben.secret");
+    }
     assert.equal(execute(setup.replace(/install$/u, "uninstall")).status, 0);
+    assert.deepEqual(["tokens", "threads"].map((folder) => existsSync(join(home, "it's state", folder))), [false, true]);
     assert.equal(readFileSync(join(home, profile), "utf8"), original);
     assert.equal(check().title, title);
   });

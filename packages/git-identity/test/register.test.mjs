@@ -33,7 +33,9 @@ const file = words.includes("--token-file") ? words[words.indexOf("--token-file"
 const token = file ? fs.readFileSync(file, "utf8").trim() : process.env.KYNES_TOKEN;
 fs.appendFileSync(${JSON.stringify(join(home, "asked"))}, JSON.stringify({ words, token }) + "\\n");
 const { said, status, wait } = JSON.parse(fs.readFileSync(${JSON.stringify(join(home, "kynes.json"))}, "utf8"));
-setTimeout(() => { if (status !== 3) console.log(JSON.stringify(said)); process.exit(status); }, wait);`);
+if (wait) fs.writeFileSync(${JSON.stringify(join(home, "hangs"))}, String(process.pid));
+process.on("SIGTERM", () => {});
+setTimeout(() => { if (status !== 3) console.log(typeof said === "string" ? said : JSON.stringify(said)); process.exit(status); }, wait);`);
   script("t3", 'console.log(JSON.stringify({ thread: { parentThreadId: require("./parents.json")[process.argv[4]] ?? null } }));');
   writeFileSync(join(commands, "parents.json"), "{}");
   const env = { HOME: home, PATH: `${SHIM_DIR}:${REAL_GIT_DIR}:/usr/bin:/bin:${commands}:${join(process.execPath, "..")}`, GIT_CONFIG_NOSYSTEM: "1", KIROSHI_GIT_IDENTITY_STATE_DIR: state, T3CODE_THREAD_ID: threadId };
@@ -73,7 +75,7 @@ test("an agent registers its own thread with a token and commits as the operator
     const [first, ...later] = here.asked();
     assert.deepEqual(first, { words: ["verify", "--no-offline", "--json", "--as", `t3-thread:${threadId}`], token: SECRET });
     assert.equal(later.length, 2);
-    for (const { words, token } of later) assert.deepEqual([words.slice(-4), words.includes("--no-offline"), token], [["--as", `t3-thread:${threadId}`, "--grant", "operator=ben"], true, SECRET]);
+    for (const { words, token } of later) assert.deepEqual([words.slice(-3), words.includes("--no-offline"), token], [["--json", "--as", `t3-thread:${threadId}`], true, SECRET]);
 
     // Commands that need no identity do not ask, and the token is where only this account reads it.
     here.git("status");
@@ -100,16 +102,14 @@ test("a token that does not count, or not for this, changes nothing and says why
     [{ ...VALID, valid: false, reason: "revoked" }, 1, /Its operator revoked it/u],
     [{ ...VALID, valid: false, reason: "not-holder" }, 1, /given to another thread, and a token counts for its holder alone/u],
     [{ ...VALID, valid: false, reason: "bad-signature" }, 1, /Kynes says: bad-signature/u],
-    [{ ...VALID, "holder-checked": false }, 0, /did not check whether the token is yours/u],
-    [{ ...VALID, "revocation-checked": false }, 0, /did not check whether the token is yours and still counts/u],
     [{ ...VALID, grants: [{ name: "merge", value: "ben" }] }, 0, /does not hold the grant operator=ben/u],
     // Ben cannot say that somebody works for Ana.
     [{ ...VALID, grants: [{ name: "operator", value: "ana" }] }, 0, /does not hold the grant operator=ben/u],
     [{ ...VALID, operator: "carol", grants: [{ name: "operator", value: "carol" }] }, 0, /carol is not on the list “People that a Kynes token can name”.*A service owner can add carol/su],
     [{ ...VALID, operator: "ana", grants: [{ name: "operator", value: "ana" }] }, 0, /does not know the details of ana yet/u],
     [{ ...VALID, operator: "__proto__", grants: [{ name: "operator", value: "__proto__" }] }, 0, /__proto__ is not on the list/u],
-    [VALID, 3, /Kynes did not answer.*Nothing was changed\. Try again/su],
-    [VALID, 2, /not set up right/u],
+    [VALID, 3, /Kynes did not answer.*Try again in a moment\.\n.*Nothing was changed/u],
+    [VALID, 2, /not set up right on this server.* kynes config validate --mode client/u],
   ];
   const here = setUp(t);
   for (const [said, status, words] of cases) {
@@ -130,7 +130,7 @@ test("a person whom Kiroshi does not know yet: the agent reads each reason, and 
   assert.equal(status, 1);
   assert.match(said, /ben has to enter them in T3 Code, in Settings → Plugins → Git Identity, and open a thread/u);
   assert.match(said, /ben signs out of Kiroshi and in again once/u);
-  assert.match(said, /two accounts share it, and a service owner has to look\. Nothing was changed\./u);
+  assert.match(said, /two accounts share it, or the list has ben twice, and a service owner has to look\. Nothing was changed\./u);
   assert.equal(here.store.isKnown(here.threadId), false);
 });
 
@@ -148,7 +148,7 @@ test("without Kynes on a server nothing speaks of it", (t) => {
   assert.doesNotMatch(usage(bare) + here.commit(bare).said, /kynes|register/iu);
   assert.match(usage({ PATH: `${bare.PATH}:${here.commands}` }), /register \[--token-file/u);
   assert.match(here.commit().said, /kiroshi-git-identity register/u);
-  assert.match(here.register(bare).said, /`kynes` is not on the PATH/u);
+  assert.match(here.register(bare).said, /`kynes`, which checks the token, is not on the PATH/u);
 });
 
 test("an identity ends with its token, Git says so, and a new token of the same operator renews it", (t) => {
@@ -156,10 +156,10 @@ test("an identity ends with its token, Git says so, and a new token of the same 
   here.register();
   // Kynes is away: nothing is lost, and nothing is committed.
   here.answer(VALID, 3);
-  assert.match(here.commit().said, /Kynes did not answer, so Git cannot tell whether this thread may still commit as Ben Ito/u);
+  assert.match(here.commit().said, /this thread commits as Ben Ito with a Kynes token\. Kynes did not answer, so the token could not be checked\. Try again/u);
   assert.equal(here.store.read(here.threadId).name, BEN.name);
   here.answer({ ...VALID, valid: false, reason: "unknown-operator" });
-  assert.match(here.commit().said, /does not count any more \(unknown-operator\)/u);
+  assert.match(here.commit().said, /does not count any more\. Kynes does not know the operator who signed it/u);
   assert.equal(here.store.read(here.threadId).name, BEN.name);
   here.answer(VALID);
   assert.equal(here.commit().status, 0);
@@ -167,7 +167,7 @@ test("an identity ends with its token, Git says so, and a new token of the same 
   here.answer({ ...VALID, valid: false, reason: "revoked" });
   const refused = here.commit();
   assert.equal(refused.status, 1);
-  assert.match(refused.said, /does not count any more \(revoked\).*kiroshi-git-identity register/su);
+  assert.match(refused.said, /does not count any more\. Its operator revoked it.*kiroshi-git-identity register/su);
   assert.deepEqual([here.store.read(here.threadId), here.store.isKnown(here.threadId)], [null, true]);
   assert.match(here.commit().said, /token that let this thread commit as Ben Ito has ended/u);
 
@@ -180,7 +180,115 @@ test("an identity ends with its token, Git says so, and a new token of the same 
   assert.equal(here.asked().at(-1).token, "kynes.ben.newer");
 });
 
-test("Git waits ten seconds for Kynes and not longer", (t) => {
+test("an answer that does not say everything is as good as none, for registering and for each command", (t) => {
+  const fresh = setUp(t);
+  const registered = setUp(t);
+  assert.equal(registered.register().status, 0);
+  const before = readdirSync(fresh.state, { recursive: true }).sort();
+  const without = (key) => Object.fromEntries(Object.entries(VALID).filter(([name]) => name !== key));
+  const answers = [
+    ...Object.keys(VALID).filter((key) => key !== "reason").map((key) => [without(key), 0]),
+    ["", 0], ['{"valid":true,"operator":"ben"', 0], ["null", 0], ["[]", 0], ["", 1], [VALID, 1], [VALID, 4], [VALID, 101],
+    [{ ...VALID, valid: "true" }, 0], [{ ...VALID, valid: false, reason: "revoked" }, 0], [{ valid: false }, 1],
+    [{ ...VALID, "holder-checked": false }, 0], [{ ...VALID, "revocation-checked": false }, 0],
+    [{ ...VALID, operator: null }, 0], [{ ...VALID, grants: "operator=ben" }, 0], [{ ...VALID, grants: [null] }, 0], [{ ...VALID, directives: [{ text: "Be kind." }] }, 0],
+    [{ ...VALID, expires: "soon" }, 0], [{ ...VALID, expires: "tomorrow 1" }, 0], [{ ...VALID, expires: 4_070_908_800 }, 0],
+  ];
+  for (const [said, status] of answers) {
+    const label = JSON.stringify([said, status]);
+    for (const here of [fresh, registered]) here.answer(said, status);
+    for (const refused of [fresh.register(), registered.register({ KYNES_TOKEN: "kynes.ben.newer" }), registered.commit()]) {
+      assert.equal(refused.status, 1, label);
+      assert.match(refused.said, /an answer that does not say whether the token counts, so it could not be checked/u, label);
+      assert.doesNotMatch(refused.said, /Error|at .*\.mjs/u, label);
+    }
+    assert.deepEqual(readdirSync(fresh.state, { recursive: true }).sort(), before, label);
+    assert.equal(registered.store.readToken(registered.threadId), SECRET, label);
+  }
+  // Somebody else signed that somebody works for Ben, or signed for themselves.
+  for (const value of ["ben", "ana"]) {
+    registered.answer({ ...VALID, operator: "ana", grants: [{ name: "operator", value }] });
+    assert.equal(registered.commit().status, 1, value);
+  }
+  registered.answer(VALID);
+  assert.equal(registered.commit().status, 0);
+});
+
+test("a push asks Kynes too, and one with a token that ended leaves the other side as it was", (t) => {
+  const here = setUp(t);
+  const remote = join(here.home, "remote.git");
+  execFileSync(join(REAL_GIT_DIR, "git"), ["init", "-q", "--bare", remote], { env: here.env });
+  const there = () => execFileSync(join(REAL_GIT_DIR, "git"), ["-C", remote, "for-each-ref", "--format=%(refname)"], { env: here.env, encoding: "utf8" }).trim();
+  here.register();
+  here.commit();
+  const asked = here.asked().length;
+  here.answer({ ...VALID, valid: false, reason: "expired" });
+  const refused = here.git("push", "-q", remote, "main");
+  assert.equal(refused.status, 1);
+  assert.match(refused.said, /does not count any more\. It has expired\./u);
+  assert.equal(there(), "");
+  assert.equal(here.asked().length, asked + 1);
+  assert.equal(here.store.readToken(here.threadId), null);
+
+  here.answer(VALID);
+  here.register();
+  const pushed = here.git("push", "-q", remote, "main");
+  assert.equal(pushed.status, 0, pushed.said);
+  assert.equal(there(), "refs/heads/main");
+});
+
+test("a token that ends while it is in use stops the next command, without asking Kynes, and is deleted", async (t) => {
+  const here = setUp(t);
+  here.answer({ ...VALID, expires: new Date(Date.now() + 2_000).toISOString() });
+  assert.equal(here.register().status, 0);
+  assert.equal(here.commit().status, 0);
+  const asked = here.asked().length;
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const refused = here.commit();
+  assert.equal(refused.status, 1);
+  assert.match(refused.said, /token that let this thread commit as Ben Ito has ended/u);
+  assert.deepEqual([here.asked().length, readdirSync(join(here.state, "tokens"))], [asked, []]);
+});
+
+test("whoever an owner takes off the list, or whose name now leads to somebody else, is not named any more", (t) => {
+  const here = setUp(t);
+  here.register();
+  const asked = here.asked().length;
+  for (const [people, words] of [
+    [{ ana: PERSON }, /The operator ben is not on the list “People that a Kynes token can name”/u],
+    [{ ben: null }, /or has not entered everything/u],
+    [{}, /not on the list/u],
+    [{ ben: { ...PERSON, name: "Carol Diaz", defaultEmail: "carol@example.com" } }, /the operator ben has other details now.*kiroshi-git-identity register/u],
+  ]) {
+    here.store.writePeople(people);
+    const refused = here.commit();
+    assert.equal(refused.status, 1);
+    assert.match(refused.said, words);
+  }
+  assert.equal(here.asked().length, asked);
+  assert.equal(here.register().status, 0);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Carol Diaz <carol@example.com>");
+  here.store.writePeople({ ben: PERSON });
+  here.register();
+  assert.equal(here.commit().status, 0);
+});
+
+test("a command leaves nothing running", { skip: !existsSync("/proc/self/environ") && "only Linux says it" }, (t) => {
+  const here = setUp(t);
+  here.register();
+  const mine = () => readdirSync("/proc").filter((pid) => /^\d+$/u.test(pid)).filter((pid) => {
+    try {
+      return readFileSync(`/proc/${pid}/environ`, "utf8").includes(`KIROSHI_GIT_IDENTITY_STATE_DIR=${here.state}`);
+    } catch {
+      return false;
+    }
+  });
+  for (let commits = 0; commits < 3; commits += 1) assert.equal(here.commit().status, 0);
+  assert.deepEqual(mine(), []);
+});
+
+test("Git waits ten seconds for Kynes and not longer, also for one that listens to nothing", (t) => {
   const here = setUp(t);
   here.register();
   here.answer(VALID, 0, 60_000);
@@ -188,6 +296,14 @@ test("Git waits ten seconds for Kynes and not longer", (t) => {
   assert.match(here.commit().said, /Kynes did not answer/u);
   const seconds = (Date.now() - started) / 1000;
   assert.ok(seconds > 9 && seconds < 14, `${seconds} s`);
+  assert.throws(() => process.kill(Number(readFileSync(join(here.home, "hangs"), "utf8")), 0), { code: "ESRCH" });
+});
+
+test("the file's name is not repeated, because it can be the token itself", (t) => {
+  const { status, said } = setUp(t).register({}, "--token-file", SECRET);
+  assert.equal(status, 1);
+  assert.match(said, /the file that --token-file names cannot be read \(ENOENT\)/u);
+  assert.equal(said.includes(SECRET), false);
 });
 
 test("a token does not replace what a person chose, or another operator", (t) => {

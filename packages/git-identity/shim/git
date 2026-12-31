@@ -474,43 +474,10 @@ if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z 
 fi
 # --- Does the token still count? ---------------------------------------------------------------------
 
-limited() { # runs the words after $1, and stops them after that many seconds
-  local pid watcher status seconds=$1
-  shift
-  "$@" &
-  pid=$!
-  (sleep "$seconds" && kill "$pid") >/dev/null 2>&1 &
-  watcher=$!
-  wait "$pid" 2>/dev/null
-  status=$?
-  kill "$watcher" 2>/dev/null
-  return "$status"
-}
-
-check_token() {
-  local token_file said reason status
-  local again="Ask whoever gave you the token for a new one and run: kiroshi-git-identity register. Or ask $name to open this thread in T3 Code, or to send a message in it."
-  token_file=$state_dir/tokens/$(thread_file_name "$T3CODE_THREAD_ID")
-  [ -r "$token_file" ] || die "the Kynes token that let this thread commit as $name has ended." "$again"
-  command -v kynes >/dev/null || die "this thread commits as $name with a Kynes token, and the command kynes that checks it is not on PATH."
-  said=$(limited 10 kynes verify --no-offline --json --token-file "$token_file" --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$operator" 2>/dev/null </dev/null)
-  status=$?
-  reason=$(printf '%s' "$said" | LC_ALL=C grep -oE '"reason": ?"[a-z-]+"' | head -n 1)
-  reason=${reason#*:*\"} reason=${reason%\"}
-  case "$status" in
-    0) ;;
-    1 | 4)
-      # Those two are for good, so whoever opens the thread can give it an identity again.
-      case "$reason" in expired | revoked) rm -f -- "$token_file" ;; esac
-      die "the Kynes token that let this thread commit as $name does not count any more (${reason:-it lacks operator=$operator})." "$again"
-      ;;
-    2) die "this thread commits as $name with a Kynes token, and Kynes is not set up right here. Run: kynes config validate" ;;
-    *) die "Kynes did not answer, so Git cannot tell whether this thread may still commit as $name. Try again in a moment." ;;
-  esac
-}
 # The commands that this one starts do not ask again.
 if [ "$version" = 3 ] && [ "${KIROSHI_GIT_TOKEN_CHECKED:-}" != "$T3CODE_THREAD_ID" ]; then
-  check_token
+  command -v node >/dev/null || die "this thread commits as $name with a Kynes token, and the command node, which checks it, is not on PATH."
+  KIROSHI_GIT_IDENTITY_STATE_DIR=$state_dir node "$self_dir/check.mjs" "$name" >&2 </dev/null || exit 1
   export KIROSHI_GIT_TOKEN_CHECKED=$T3CODE_THREAD_ID
 fi
 
