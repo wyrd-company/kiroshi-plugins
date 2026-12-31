@@ -2,7 +2,7 @@
 
 Kiroshi plugin that keeps links with a T3 Code thread, for everyone who works in it and for its coding agents
 
-A thread produces links that matter later: a project board, a brief, a preview, a test report. Bookmarks keeps them with the thread, so nobody has to look for them in the conversation. They belong to the thread and not to a person. Everyone who can open it sees the same list, and a change shows in every open window at once.
+A thread produces links that matter later: a project board, a brief, a preview, a test report. Bookmarks keeps them with the thread, so nobody has to look for them in the conversation. They belong to the thread and not to a person. Everyone who can open it sees the same list, and a change shows in every open window without a reload.
 
 ![The Bookmarks surface in T3 Code's side panel, with a pinned link apart from the others](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/bookmarks/assets/panel.png)
 
