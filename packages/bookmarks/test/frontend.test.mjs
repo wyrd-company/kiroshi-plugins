@@ -311,9 +311,40 @@ test("the links of an answer are those that a reader sees as links", () => {
     "~~~\nhttps://example.com/unfinished": [],
     "[a file](src/main.js) and [mail](mailto:ana@example.com)": [],
     "<https://example.com/brief>": [{ url: BRIEF.url }],
+    "[https://example.com/brief](https://example.com/brief)": [{ url: BRIEF.url, title: "https://example.com/brief" }],
+    "[see https://example.com/a](https://example.com/b)": [{ url: "https://example.com/b", title: "see https://example.com/a" }],
+    "[see https://example.com/a] and list[0": [{ url: "https://example.com/a" }],
+    "[1]: https://example.com/brief": [{ url: BRIEF.url }],
+    "\\[Design brief\\](https://example.com/brief)": [{ url: BRIEF.url }],
+    "``a ` https://example.com/a`` https://example.com/brief": [{ url: BRIEF.url }],
+    "An open ` tick and https://example.com/brief": [{ url: BRIEF.url }],
+    "~~~\nhttps://example.com/a\n~~~~\nhttps://example.com/brief": [{ url: BRIEF.url }],
+    [`https://example.com/${"x".repeat(4_000)} https://example.com/brief`]: [{ url: BRIEF.url }],
   };
   for (const [markdown, links] of Object.entries(cases)) assert.deepEqual(linksIn(markdown), links, markdown);
-  const started = performance.now();
-  linksIn("[".repeat(20_000) + "`".repeat(20_000) + "https://example.com/(".repeat(2_000));
-  assert.ok(performance.now() - started < 1_000);
+});
+
+test("a longer answer takes longer to read in proportion, whatever stands in it", () => {
+  const texts = {
+    "an open bracket before images": (n) => `[${"![a]".repeat(n)}`,
+    "brackets": (n) => "[".repeat(n),
+    "closed brackets": (n) => `${"[".repeat(n)}${"]".repeat(n)}`,
+    "open images": (n) => "![".repeat(n),
+    "backticks": (n) => "`".repeat(n),
+    "backticks in the text": (n) => `a ${"`".repeat(n)} b`,
+    "single backticks": (n) => "`a ``".repeat(n),
+    "tildes": (n) => "~".repeat(n),
+    "links that do not end": (n) => "[a](https://example.com/ (".repeat(n),
+    "links with an open title": (n) => "[a](https://example.com/ \"b".repeat(n),
+    "closing parentheses": (n) => `https://example.com/${")".repeat(n)}`,
+    "opening parentheses": (n) => `https://example.com/${"(".repeat(n)}`,
+    "points in an address": (n) => `https://example.com/${".".repeat(n)}a`,
+    "one long link text": (n) => `[${"[a".repeat(n)}${"]".repeat(n)}](https://example.com/)`,
+    "backslashes": (n) => "\\".repeat(n),
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    const started = performance.now();
+    linksIn(text(50_000));
+    assert.ok(performance.now() - started < 500, `${name}: ${Math.round(performance.now() - started)} ms`);
+  }
 });

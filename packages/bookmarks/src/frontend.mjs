@@ -6,6 +6,7 @@
 const PLUGIN_ID = "wyrd.bookmarks";
 const CONFIRMATION_MS = 2_000;
 const TITLE_MAX_LENGTH = 200;
+const URL_MAX_LENGTH = 4_000;
 
 // Lucide's icons, which are T3 Code's too: https://lucide.dev (ISC).
 const icon = (shape) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>`;
@@ -97,37 +98,94 @@ async function change(view, name, input) {
 
 // --- The links of an answer -----------------------------------------------------------------------------
 
-// What a link in Markdown can be mistaken for comes first: a block of code and an image. Code within a line
-// comes after links, because a link's text can hold some.
-const MARKDOWN = new RegExp(
-  [
-    /^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\k<fence>[`~]*[ \t]*$|(?![\s\S]))/,
-    /!\[[^\]]*\]\([^)]*\)/,
-    /\[(?<title>(?:\\.|!?\[[^[\]]*\]|[^[\]\\])*)\]\(\s*<?(?<target>https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/,
-    /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?[^`]\k<ticks>(?!`)/,
-    /(?<bare>https?:\/\/[^\s<>"`|\\]+)/,
-  ].map(({ source }) => source).join("|"),
-  "gimu",
-);
+// The text is read once from its start to its end, and none of these patterns can try a stretch of it in
+// many ways. An answer can hold anything, and it is read again each time it grows.
+
+/** What begins or ends something: a block of code, code in a line, a bracket, an escape or an address. */
+const TOKEN = /^ {0,3}(?:`{3,}|~{3,})|`+|!?\[|\]|\\[\s\S]|https?:\/\//gimu;
+/** What stands behind the brackets of a link: its address, and perhaps a short title in quotes. */
+const TARGET = /\(\s*<?(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+(?:"[^"]{0,300}"|'[^']{0,300}'|\([^()]{0,300}\)))?\s*\)/iuy;
+const ADDRESS = /[^\s<>"`|\\]+/uy;
+/** Within brackets an address ends with them, because it can be the text of a link. */
+const ADDRESS_IN_BRACKETS = /[^\s<>"`|\\\]]+/uy;
+
+function find(pattern, text, index) {
+  pattern.lastIndex = index;
+  return pattern.exec(text);
+}
+
+/** Where the code ends that `mark` begins at `index`, or `null` when it begins none. `unpaired` has the lengths of marks without a partner. */
+function endOfCode(text, index, mark, unpaired) {
+  const { length, 0: sign } = mark.trimStart();
+  const start = index + mark.length;
+  if (length >= 3 && (index === 0 || text[index - 1] === "\n")) {
+    const nextLine = text.indexOf("\n", start) + 1 || text.length + 1;
+    // With a backtick behind it, a fence of backticks is code in a line.
+    if (sign === "~" || !text.slice(start, nextLine).includes("`")) {
+      const closing = find(new RegExp(`^ {0,3}${sign}{${length},}[ \\t]*$`, "gmu"), text, nextLine);
+      return closing ? closing.index + closing[0].length : text.length;
+    }
+  }
+  if (unpaired.has(length)) return null;
+  const marks = /`+/gu;
+  for (let next = find(marks, text, start); next; next = marks.exec(text)) if (next[0].length === length) return marks.lastIndex;
+  unpaired.add(length);
+  return null;
+}
 
 /** A bare address without the punctuation of the sentence around it. */
 function trimmed(address) {
-  let url = address.replace(/[.,;:!?'*_~\]]+$/u, "");
-  while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1).replace(/[.,;:!?'*_~]+$/u, "");
-  return url;
+  let surplus = address.split(")").length - address.split("(").length;
+  let end = address.length;
+  while (end > 0 && (".,;:!?'*_~]".includes(address[end - 1]) || (address[end - 1] === ")" && surplus-- > 0))) end -= 1;
+  return address.slice(0, end);
 }
 
 const plain = (title) =>
-  title.replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1").replace(/[*`~]|(?<!\w)_|_(?!\w)/gu, "").replace(/\\(.)/gu, "$1").replace(/\s+/gu, " ").trim().slice(0, TITLE_MAX_LENGTH);
+  title.slice(0, 1_000).replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1").replace(/[*`~]|(?<!\w)_|_(?!\w)/gu, "").replace(/\\(.)/gu, "$1").replace(/\s+/gu, " ").trim().slice(0, TITLE_MAX_LENGTH);
+
+/** The links in a Markdown text, in their order, as `{ start, address, title? }`. */
+function readLinks(markdown) {
+  const found = [];
+  const brackets = [];
+  const unpaired = new Set();
+  let index = 0;
+  for (let token = find(TOKEN, markdown, 0); token; token = find(TOKEN, markdown, index)) {
+    const { 0: mark, index: start } = token;
+    index = start + mark.length;
+    if (mark[0] === "\\") continue;
+    if (mark.endsWith("[")) {
+      brackets.push({ start, end: index, isImage: mark[0] === "!" });
+    } else if (mark === "]") {
+      const opening = brackets.pop();
+      const target = opening && find(TARGET, markdown, index);
+      if (!target) continue;
+      index = TARGET.lastIndex;
+      // An address or an image within the text of a link is a part of that link.
+      while (found.at(-1)?.start > opening.start) found.pop();
+      if (opening.isImage) continue;
+      found.push({ start: opening.start, address: target[1], title: markdown.slice(opening.end, start) });
+      brackets.length = 0;
+    } else if (/^h/iu.test(mark)) {
+      const pattern = brackets.length > 0 ? ADDRESS_IN_BRACKETS : ADDRESS;
+      const rest = find(pattern, markdown, index);
+      if (!rest) continue;
+      index = pattern.lastIndex;
+      found.push({ start, address: trimmed(mark + rest[0]) });
+    } else {
+      index = endOfCode(markdown, start, mark, unpaired) ?? index;
+    }
+  }
+  return found;
+}
 
 /** The web links that a Markdown text shows, each once, with their text as the title when they have one. */
 export function linksIn(markdown) {
   const links = new Map();
-  for (const { groups } of markdown.matchAll(MARKDOWN)) {
-    const address = groups.target ?? (groups.bare && trimmed(groups.bare));
-    const url = address && URL.parse(address)?.href;
-    if (!url) continue;
-    const title = plain(groups.title ?? "");
+  for (const { address, title: text = "" } of readLinks(markdown)) {
+    const url = URL.parse(address)?.href;
+    if (!url || url.length > URL_MAX_LENGTH) continue;
+    const title = plain(text);
     if (!links.get(url)?.title) links.set(url, { url, ...(title && { title }) });
   }
   return [...links.values()];
