@@ -50,7 +50,7 @@ proposed-design:
 
     **When it ends.** The shim runs the same check with the grant before each command that needs an identity, for ten seconds at most, and once for all commands that one command starts. When Kynes says that the token expired or was revoked, the shim deletes the token file. A record without its token file, or past `until`, has ended: the thread is then for whoever opens it or sends the next message, and not for its parent. For every other answer the record stays and the command stops.
 
-    **What it does not do.** It replaces no record of version 2, which a person chose or a thread took over, and not another operator's token. A fork or a delegate takes nothing of it over, because the token counts for its holder alone. The shim tells the agent there to ask for a token from `kynes attenuate`.
+    **What it does not do.** It replaces no record of version 2, which a person chose or a thread took over, and not another operator's token. The one exception is a record of another program that lets an agent commit as its own bot: version 2, a name that ends in `[bot]` and no `sourceTarget`. Nobody chose that one in Kiroshi. The new record is renamed over it once the token has been checked, so the thread has one of the two at every moment and keeps the bot's when anything fails. Add-on commands go around the shim with a token as without one, so they get the server's configuration and nothing of the operator. A fork or a delegate takes nothing of it over, because the token counts for its holder alone. The shim tells the agent there to ask for a token from `kynes attenuate`.
 
     Without `kynes` on the `PATH`, neither the usage text nor any message speaks of it.
   host-thread-store-and-topology: >-

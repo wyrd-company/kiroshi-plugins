@@ -177,7 +177,7 @@ With `--token-file <path>`, it takes the token from a file. The command says as 
 
 - **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired or its operator has revoked it, Git stops and says so. Registering again with a new token of the same operator goes on.
 - **When Kynes does not answer** within ten seconds, Git stops too. Try again in a moment.
-- **A person's choice comes first.** A token does not replace an identity that somebody chose, or that the thread took over from the one it came from. **Use my identity** replaces one that came with a token at any time.
+- **A person's choice comes first.** A token does not replace an identity that somebody chose, or that the thread took over from the one it came from. **Use my identity** replaces one that came with a token at any time. Only the record of an agent's own bot, which another program wrote and whose name ends in `[bot]`, makes way for a token.
 - **A token is for one thread.** Threads that are forked or delegated from it get nothing of it. Their agent reads how to ask for a narrower token of its own.
 
 ![The thread details with the row of Git Identity. It says Ben Ortiz and Token, and is open to show the email, that an SSH key is set, and until when the Kynes token counts](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/token.png)

@@ -195,7 +195,10 @@ export function createThreadStore(env) {
       rmSync(tokenPath(threadId), { force: true });
     },
 
-    /** Gives a thread the identity of an operator for as long as `token` counts. The token is for this account alone. */
+    /**
+     * Gives a thread the identity of an operator for as long as `token` counts. The token is for this account alone.
+     * The new record takes the place of the one that was there in one step, so the thread always has one of them.
+     */
     writeToken(threadId, token, person, operator, until) {
       ensureDirectory(root);
       ensureDirectory(join(root, "tokens"), 0o700);
@@ -203,7 +206,13 @@ export function createThreadStore(env) {
         chmodSync(temporary, 0o600);
         renameSync(temporary, tokenPath(threadId));
       });
-      publish(threadId, { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() }, true);
+      try {
+        publish(threadId, { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() }, true);
+      } catch (error) {
+        // The record that was there stays, and only one from a token needs the file.
+        if (readJson(recordPath(threadId))?.version !== TOKEN_RECORD_VERSION) rmSync(tokenPath(threadId), { force: true });
+        throw error;
+      }
     },
 
     /** The people that a token can name on this server, by their operator's handle, or `null` before anybody told it. */

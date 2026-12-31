@@ -78,7 +78,9 @@ try {
   }
 
   const present = store.read(threadId);
-  if (present && present.operator !== operator) {
+  // Another program can let an agent commit as its own bot, which nobody chose in Kiroshi. The operator's token says more.
+  const isBots = present?.version === 2 && present.name.endsWith("[bot]") && present.sourceTarget === undefined;
+  if (present && !isBots && present.operator !== operator) {
     const isTheirs = present.name === person.name && present.defaultEmail === person.defaultEmail;
     if (present.operator || !isTheirs) stop(`this thread commits as ${present.name}, and a token does not replace that.`, `If it should be ${person.name}, ask the user to choose “Use my identity” in the thread details in T3 Code.`);
     console.log(`This thread already commits as ${present.name}, so it needs no token.`);

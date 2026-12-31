@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -208,6 +208,79 @@ test("a token does not replace what a person chose, or another operator", (t) =>
   other.register();
   other.answer({ ...VALID, operator: "ana", grants: [{ name: "operator", value: "ana" }] });
   assert.match(other.register().said, /commits as Ben Ito, and a token does not replace that/u);
+});
+
+test("a token replaces the record of an agent's own bot in one step, and nothing else that another program wrote", (t) => {
+  const here = setUp(t, { threadId: "agent" });
+  const file = join(here.state, "threads", "agent.json");
+  const bot = { version: 2, name: "helper[bot]", defaultEmail: "helper[bot]@users.example.com", boundAt: "2026-12-31T00:00:00Z" };
+  const write = (record) => {
+    mkdirSync(join(here.state, "threads"), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  };
+  const isUntouched = (record) => {
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), record);
+    assert.equal(existsSync(join(here.state, "tokens", "agent")), false);
+  };
+  write(bot);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "helper[bot] <helper[bot]@users.example.com>");
+
+  // While Kynes is asked, the thread has the bot's record, and it keeps that when the token does not count.
+  here.answer({ ...VALID, valid: false, reason: "revoked" });
+  assert.equal(here.register().status, 1);
+  isUntouched(bot);
+  here.answer(VALID, 3);
+  assert.equal(here.register().status, 1);
+  isUntouched(bot);
+  here.answer(VALID);
+  // Whatever goes wrong while it is written: first the token's folder, then the record.
+  writeFileSync(join(here.state, "tokens"), "");
+  assert.equal(here.register().status, 1);
+  isUntouched(bot);
+  rmSync(join(here.state, "tokens"));
+  assert.throws(() => here.store.writeToken("agent", SECRET, { ...PERSON, emailOverrides: 1n }, "ben", null), TypeError);
+  isUntouched(bot);
+
+  assert.equal(here.register().status, 0);
+  assert.equal(here.store.read("agent").operator, "ben");
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Ben Ito <ben@example.com>");
+
+  for (const record of [
+    { ...bot, name: "helper" },
+    // Somebody chose this one in Kiroshi.
+    { ...bot, sourceTarget: { kind: "agent", agentId: "a", environmentId: "e" } },
+  ]) {
+    write(record);
+    rmSync(join(here.state, "tokens", "agent"), { force: true });
+    const { status, said } = here.register();
+    assert.equal(status, 1);
+    assert.match(said, /a token does not replace that/u);
+    isUntouched(record);
+  }
+});
+
+test("an external command of Git gets nothing of the operator without Kynes, before the token ends and after", (t) => {
+  const here = setUp(t);
+  writeFileSync(join(here.commands, "git-look"), `#!/bin/sh
+git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT; git config --get core.sshCommand; env | grep '^GIT_SSH\\|^GIT_COMMITTER\\|^GIT_AUTHOR'
+git commit --allow-empty -qm external && git log -1 --format='by %an'
+`);
+  chmodSync(join(here.commands, "git-look"), 0o755);
+  writeFileSync(join(here.home, ".gitconfig"), '[user]\n\tname = The server\n\temail = server@example.com\n[alias]\n\tpeek = look\n\tthrough = "!git look"\n');
+  assert.equal(here.register().status, 0);
+  const look = () => {
+    const asked = here.asked().length;
+    for (const command of ["look", "peek", "through"]) {
+      const { said } = here.git(command);
+      assert.match(said, /^The server <server@example\.com> [\d +]+\nThe server <server@example\.com> [\d +]+\nby The server\n$/u, command);
+    }
+    assert.equal(here.asked().length, asked);
+  };
+  look();
+  rmSync(join(here.state, "tokens", readdirSync(join(here.state, "tokens"))[0]));
+  look();
 });
 
 test("a fork or a delegate gets nothing of a token, and its agent reads how to get a narrower one", (t) => {
