@@ -81,14 +81,14 @@
         "sshPublicKey": {
           "type": "string",
           "title": "SSH public key",
-          "description": "Your pushes use this key from your SSH agent. The private key stays there. Paste the line in the file whose name ends in .pub.",
+          "description": "Your pushes use this key from your SSH agent. Paste the line from the file whose name ends in .pub. The private key stays where it is.",
           "own": true,
           "format": "multiline"
         },
         "autoApplyMode": {
           "type": "string",
           "title": "Give threads an identity",
-          "description": "When a thread without an identity gets yours. On thread open, also when nothing is chosen, is when you open it or send its first message. On thread created does the same and is kept for those who chose it earlier.",
+          "description": "A thread without an identity gets yours when you open it or send its first message, unless you choose Manual.",
           "enum": [
             "on-thread-open",
             "on-thread-created",

@@ -78,8 +78,10 @@ test("the Agent uses no folder for records that another account owns", (t) => {
   bind(ANA);
   const own = process.getuid();
   t.mock.method(process, "getuid", () => own + 1);
-  for (const [operation, options] of [["bind-thread-identity", { settings: BEN, input: { replace: true } }], ["bind-thread-identity", { settings: BEN }], ["get-thread-identity", {}], ["left-to-do", {}]]) {
-    assert.throws(() => call(operation, { threadId: "t", ...options }), /Another account owns/u, operation);
+  for (const [operation, input] of [["bind-thread-identity", { replace: true }], ["bind-thread-identity", {}], ["get-thread-identity", {}], ["left-to-do", {}]]) {
+    let reply = invoke({ operation: `wyrd.git-identity/v1/${operation}`, input, target: AGENT, thread: { environmentId: "env-1", threadId: "t" } });
+    if (reply[0] === 1) reply = resume({ result: { settings: BEN } });
+    assert.deepEqual(reply, [2, { code: "wyrd.git-identity/folder_unavailable", message: "Git Identity cannot use its folder on this server." }], operation);
   }
   assert.equal(store.read("t").name, ANA.name);
 });

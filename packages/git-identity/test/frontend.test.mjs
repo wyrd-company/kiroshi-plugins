@@ -290,7 +290,7 @@ test("a failure says in a person's words what failed and why, and one press trie
     unavailable: [["incompatible"], /too old for Git Identity\. A service owner has to update it/u],
     timeout: [[], /did not answer\. Try again/u],
     denied: [["no_pairing"], /not connected to this server for you/u],
-    backend_failed: [[], /Tell whoever runs the server/u],
+    "wyrd.git-identity/folder_unavailable": [[], /cannot use its folder on this server\. Tell whoever runs the server/u],
     "wyrd.git-identity/settings_unavailable": [[], /Your name and email could not be read/u],
   };
   warnings.length = 0;

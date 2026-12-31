@@ -81,16 +81,26 @@ const OPERATIONS = {
 
 // Each worker process runs one invocation, so one generator holds its progress between steps.
 let running = null;
-const step = ({ done, value }) => [done ? 0 : 1, value];
+const failed = (code, message) => [2, { code: `${PLUGIN_ID}/${code}`, message }];
+
+function step(settings) {
+  try {
+    const { done, value } = running.next(settings);
+    return [done ? 0 : 1, value];
+  } catch (error) {
+    // Its message can name folders of the server.
+    return failed("folder_unavailable", `Git Identity cannot use its folder on this server${error.code ? ` (${error.code})` : ""}.`);
+  }
+}
 
 export function invoke(message) {
   running = OPERATIONS[message.operation.slice(`${PLUGIN_ID}/v1/`.length)](message);
-  return step(running.next());
+  return step();
 }
 
 export function resume(outcome) {
-  if (outcome.error) return [2, { code: `${PLUGIN_ID}/settings_unavailable`, message: "Your Kiroshi settings could not be read. Try again." }];
-  return step(running.next(outcome.result.settings));
+  if (outcome.error) return failed("settings_unavailable", "Your Kiroshi settings could not be read. Try again.");
+  return step(outcome.result.settings);
 }
 
 const PUBLIC_KEY = /^(ssh-(ed25519|rsa)|ecdsa-\S+|sk-\S+) \S+( .*)?$/u;

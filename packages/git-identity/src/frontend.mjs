@@ -75,7 +75,7 @@ function describe({ code, reason }) {
   if (reason === "incompatible") return "The Kiroshi Agent on this server is too old for Git Identity. A service owner has to update it.";
   if (reason === "no_pairing") return "Kiroshi is not connected to this server for you. The page of Git Identity in Settings → Plugins says why.";
   if (code === `${PLUGIN_ID}/settings_unavailable`) return "Your name and email could not be read. Try again.";
-  if (code === "backend_failed") return "The server could not read or save it. Tell whoever runs the server that Git Identity cannot use its folder there.";
+  if (code === `${PLUGIN_ID}/folder_unavailable`) return "Git Identity cannot use its folder on this server. Tell whoever runs the server.";
   if (["unavailable", "timeout", "interrupted"].includes(code)) return "The server did not answer. Try again. If that does not help, tell whoever runs it that its Kiroshi Agent is away.";
   return "Something went wrong in Kiroshi. Try again. If that does not help, tell a service owner.";
 }
