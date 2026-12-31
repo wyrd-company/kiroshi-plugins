@@ -62,6 +62,9 @@ tasks:
 # Each plugin package under packages/ includes its Taskfile.yml here with dir:
 # set to the package folder so its tasks run from the package directory.
 includes:
+  bookmarks:
+    taskfile: ./packages/bookmarks/Taskfile.yml
+    dir: ./packages/bookmarks
   git-identity:
     taskfile: ./packages/git-identity/Taskfile.yml
     dir: ./packages/git-identity

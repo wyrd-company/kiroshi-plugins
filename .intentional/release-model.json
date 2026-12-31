@@ -10,6 +10,39 @@
     "linked": []
   },
   "release_units": {
+    "bookmarks": {
+      "changelog": "packages/bookmarks/CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "npm"
+      ],
+      "path": "packages/bookmarks",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "@wyrd-company/kiroshi-plugin-bookmarks",
+          "workspace_file": "packages/bookmarks/package.json"
+        }
+      ],
+      "release_record": "required",
+      "sources": [
+        {
+          "detector": "npm-package",
+          "path": "packages/bookmarks/package.json"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    },
     "git-identity": {
       "changelog": "packages/git-identity/CHANGELOG.md",
       "depends_on": [],

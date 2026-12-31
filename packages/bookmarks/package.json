@@ -1,0 +1,325 @@
+{
+  "name": "@wyrd-company/kiroshi-plugin-bookmarks",
+  "version": "0.0.0",
+  "description": "Kiroshi plugin that keeps links with a T3 Code thread, for everyone who works in it and for its coding agents",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://github.com/wyrd-company/kiroshi-plugins/tree/main/packages/bookmarks#readme",
+  "bugs": "https://github.com/wyrd-company/kiroshi-plugins/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wyrd-company/kiroshi-plugins.git",
+    "directory": "packages/bookmarks"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "kiroshi-plugin"
+  ],
+  "files": [
+    "CHANGELOG.md",
+    "src"
+  ],
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  },
+  "kiroshi": {
+    "pluginId": "wyrd.bookmarks",
+    "hostApi": "^1.0.0",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><rect width=\"48\" height=\"48\" rx=\"11\" fill=\"#7c3aed\"/><g transform=\"translate(12 12)\" fill=\"none\" stroke=\"#fff\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z\"/></g></svg>",
+    "uses": [
+      "agent.tools",
+      "state.read",
+      "state.write"
+    ],
+    "configuration": {
+      "title": "Bookmarks",
+      "description": "Links that belong to a thread, for everyone who works in it.",
+      "settings": {}
+    },
+    "frontend": {
+      "module": "src/frontend.mjs"
+    },
+    "backend": {
+      "runtime": "javascript",
+      "module": "src/backend.mjs",
+      "backendContract": "1.6",
+      "operations": [
+        {
+          "name": "wyrd.bookmarks/v1/list",
+          "input": {
+            "type": "object",
+            "required": [],
+            "properties": {},
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "bookmarks",
+              "revision"
+            ],
+            "properties": {
+              "bookmarks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "title"
+                  ]
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "access": [
+            "state.read"
+          ],
+          "thread": "required"
+        },
+        {
+          "name": "wyrd.bookmarks/v1/add",
+          "input": {
+            "type": "object",
+            "required": [
+              "links"
+            ],
+            "properties": {
+              "links": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "bookmarks",
+              "revision"
+            ],
+            "properties": {
+              "bookmarks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "title"
+                  ]
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "access": [
+            "state.read",
+            "state.write"
+          ],
+          "thread": "required"
+        },
+        {
+          "name": "wyrd.bookmarks/v1/edit",
+          "input": {
+            "type": "object",
+            "required": [
+              "url",
+              "link"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "link": {
+                "type": "object",
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "title": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "bookmarks",
+              "revision"
+            ],
+            "properties": {
+              "bookmarks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "title"
+                  ]
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "access": [
+            "state.read",
+            "state.write"
+          ],
+          "thread": "required"
+        },
+        {
+          "name": "wyrd.bookmarks/v1/pin",
+          "input": {
+            "type": "object",
+            "required": [
+              "url",
+              "pinned"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "bookmarks",
+              "revision"
+            ],
+            "properties": {
+              "bookmarks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "title"
+                  ]
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "access": [
+            "state.read",
+            "state.write"
+          ],
+          "thread": "required"
+        },
+        {
+          "name": "wyrd.bookmarks/v1/remove",
+          "input": {
+            "type": "object",
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "additionalProperties": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "bookmarks",
+              "revision"
+            ],
+            "properties": {
+              "bookmarks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "title"
+                  ]
+                }
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "access": [
+            "state.read",
+            "state.write"
+          ],
+          "thread": "required"
+        }
+      ]
+    }
+  }
+}

@@ -5,6 +5,9 @@ settings:
 discovery:
   managed-paths:
   - detector: npm-package
+    path: packages/bookmarks/package.json
+    release-unit: bookmarks
+  - detector: npm-package
     path: packages/git-identity/package.json
     release-unit: git-identity
   - detector: npm-package
@@ -15,6 +18,16 @@ discovery:
     path: package.json
     evidence-digest: sha256:5ce38cb3d97126fff47108a40c74a4b71259f5390eded262aa9afa7df892ee09
 release-units:
+  bookmarks:
+    path: packages/bookmarks
+    projections:
+    - adapter: npm
+      file: package.json
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
   git-identity:
     path: packages/git-identity
     projections:

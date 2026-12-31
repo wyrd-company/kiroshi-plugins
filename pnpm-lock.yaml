@@ -192,6 +192,12 @@ importers:
         specifier: github:wyrd-company/kiroshi#8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68&path:/packages/service-contract
         version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/service-contract
 
+  packages/bookmarks:
+    devDependencies:
+      happy-dom:
+        specifier: 21.0.4
+        version: 21.0.4
+
   packages/git-identity:
     devDependencies:
       happy-dom:
