@@ -7,8 +7,28 @@ const PLUGIN_ID = "wyrd.git-identity";
 
 const summarize = (record) => record && { name: record.name, defaultEmail: record.defaultEmail, hasSshKey: Boolean(record.sshPublicKeyPath) };
 
+/** What the plugin answers when it cannot go on, in words of its own. */
+class Refusal extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** The settings of the person who began the call. Kiroshi has checked each one against the manifest. */
-const readSettings = () => ({ operation: "config.read", input: {} });
+function* readSettings() {
+  const { result, error } = yield { operation: "config.read", input: {} };
+  if (error) throw new Refusal("settings_unavailable", "Your Kiroshi settings could not be read. Try again.");
+  return result.settings;
+}
+
+/** The threads that this one came from, the nearest first: the one that it was forked or delegated from, and the first of all. */
+function* readParents(threadId) {
+  const { result } = yield { operation: "thread.read", input: { only: "thread" } };
+  // A new thread gets its identity before T3 Code has the thread, and a server can be too busy to say.
+  const { parentThreadId, rootThreadId } = result?.thread?.lineage ?? {};
+  return parentThreadId ? [...new Set([parentThreadId, rootThreadId])].filter((parent) => parent && parent !== threadId) : [];
+}
 
 /** The identity in a person's settings, or `null` while they have no name or email. */
 function identityOf({ name = "", defaultEmail, emailOverrides = {}, sshPublicKey }) {
@@ -28,17 +48,26 @@ function answer(store, threadId, mine) {
 }
 
 function* getThreadIdentity({ thread: { threadId } }) {
-  return answer(createThreadStore(process.env), threadId, identityOf(yield readSettings()));
+  const mine = identityOf(yield* readSettings());
+  return answer(createThreadStore(process.env), threadId, mine);
 }
 
 function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread: { threadId } }) {
   const store = createThreadStore(process.env);
-  const mine = identityOf(yield readSettings());
+  const mine = identityOf(yield* readSettings());
   const replace = input.replace === true;
+  if (!replace && !store.read(threadId)) store.takeOver(threadId, yield* readParents(threadId));
   if (mine && (replace || !store.read(threadId))) {
     store.write(threadId, mine, { replace, sourceTarget: { kind: "agent", agentId, environmentId } });
   }
   return answer(store, threadId, mine);
+}
+
+/** Runs for each new thread, without a person. A thread that nobody opens gets an identity from the one that it came from. */
+function* onThreadCreated({ thread: { threadId } }) {
+  const store = createThreadStore(process.env);
+  if (!store.read(threadId)) store.takeOver(threadId, yield* readParents(threadId));
+  return { isBound: store.read(threadId) !== null };
 }
 
 function* listThreadIdentities({ input }) {
@@ -75,6 +104,7 @@ function* leftToDo({ target }) {
 const OPERATIONS = {
   "bind-thread-identity": bindThreadIdentity,
   "get-thread-identity": getThreadIdentity,
+  "on-thread-created": onThreadCreated,
   "list-thread-identities": listThreadIdentities,
   "left-to-do": leftToDo,
 };
@@ -83,11 +113,12 @@ const OPERATIONS = {
 let running = null;
 const failed = (code, message) => [2, { code: `${PLUGIN_ID}/${code}`, message }];
 
-function step(settings) {
+function step(outcome) {
   try {
-    const { done, value } = running.next(settings);
+    const { done, value } = running.next(outcome);
     return [done ? 0 : 1, value];
   } catch (error) {
+    if (error instanceof Refusal) return failed(error.code, error.message);
     // Its message can name folders of the server.
     return failed("folder_unavailable", `Git Identity cannot use its folder on this server${error.code ? ` (${error.code})` : ""}.`);
   }
@@ -98,10 +129,7 @@ export function invoke(message) {
   return step();
 }
 
-export function resume(outcome) {
-  if (outcome.error) return failed("settings_unavailable", "Your Kiroshi settings could not be read. Try again.");
-  return step(outcome.result.settings);
-}
+export const resume = (outcome) => step(outcome);
 
 const PUBLIC_KEY = /^(ssh-(ed25519|rsa)|ecdsa-\S+|sk-\S+) \S+( .*)?$/u;
 // The header of a private key's file, PuTTY's too, or the text beneath it when only that was copied.

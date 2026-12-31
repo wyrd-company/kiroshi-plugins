@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
@@ -14,9 +14,11 @@ beforeEach(() => {
   for (const name of Object.keys(process.env)) if (name.startsWith("KIROSHI_")) delete process.env[name];
 });
 
-/** Runs one operation to its last step, answering `config.read` as Kiroshi would. */
-function call(operation, { input = {}, threadId, settings = {}, onRead } = {}) {
-  let reads = 0;
+/** T3 Code's record of a thread that came from the ones before it, the first of all last. */
+const from = (...parents) => ({ lineage: { parentThreadId: parents[0], relationshipToParent: "fork", rootThreadId: parents.at(-1) } });
+
+/** Runs one operation to its last step, answering as Kiroshi would. `thread` is what T3 Code has of the thread, if anything. */
+function call(operation, { input = {}, threadId, settings = {}, thread, onRead } = {}) {
   let reply = invoke({
     operation: `wyrd.git-identity/v1/${operation}`,
     input,
@@ -24,13 +26,17 @@ function call(operation, { input = {}, threadId, settings = {}, onRead } = {}) {
     ...(threadId ? { thread: { environmentId: "env-1", threadId } } : {}),
   });
   while (reply[0] === 1) {
+    if (reply[1].operation === "thread.read") {
+      assert.deepEqual(reply[1].input, { only: "thread" });
+      onRead?.();
+      reply = resume(thread ? { result: { thread } } : { error: { code: "backend_failed", message: "x" } });
+      continue;
+    }
     assert.deepEqual(reply[1], { operation: "config.read", input: {} });
-    reads += 1;
-    onRead?.();
     reply = resume({ result: { baseRevision: 1, personalRevision: 1, settings, owner: {} } });
   }
   assert.equal(reply[0], 0);
-  return { result: reply[1], reads };
+  return { result: reply[1] };
 }
 
 const bind = (settings, options) => call("bind-thread-identity", { threadId: "t", settings, ...options });
@@ -80,7 +86,7 @@ test("the Agent uses no folder for records that another account owns", (t) => {
   t.mock.method(process, "getuid", () => own + 1);
   for (const [operation, input] of [["bind-thread-identity", { replace: true }], ["bind-thread-identity", {}], ["get-thread-identity", {}], ["left-to-do", {}]]) {
     let reply = invoke({ operation: `wyrd.git-identity/v1/${operation}`, input, target: AGENT, thread: { environmentId: "env-1", threadId: "t" } });
-    if (reply[0] === 1) reply = resume({ result: { settings: BEN } });
+    while (reply[0] === 1) reply = resume({ result: { settings: BEN } });
     assert.deepEqual(reply, [2, { code: "wyrd.git-identity/folder_unavailable", message: "Git Identity cannot use its folder on this server." }], operation);
   }
   assert.equal(store.read("t").name, ANA.name);
@@ -108,7 +114,7 @@ test("a thread gets no identity before its user has a name and an email", (t) =>
 
 test("settings that cannot be read are an error the user can act on", (t) => {
   useStore(t);
-  assert.equal(invoke({ operation: "wyrd.git-identity/v1/bind-thread-identity", input: {}, target: AGENT, thread: { threadId: "t" } })[0], 1);
+  assert.equal(invoke({ operation: "wyrd.git-identity/v1/bind-thread-identity", input: {}, target: AGENT, thread: { threadId: "t" } })[1].operation, "config.read");
   const [tag, { code, message }] = resume({ error: { code: "unavailable", message: "x" } });
   assert.deepEqual([tag, code], [2, "wyrd.git-identity/settings_unavailable"]);
   assert.match(message, /Try again/u);
@@ -143,6 +149,65 @@ test("a first bind never overwrites one that another person finished at the same
     },
   });
   assert.deepEqual([result.identity.name, result.isMine], [BEN.name, false]);
+});
+
+const created = (threadId, thread) => call("on-thread-created", { threadId, thread, input: { event: "thread.created" } }).result;
+
+test("a new thread takes over the identity of the one it came from, before anybody opens it", (t) => {
+  const store = useStore(t);
+  bind(ANA, { threadId: THREADS.ordinary });
+  for (const kind of ["delegated", "forked", "subagent", "delegated with a long name"]) {
+    assert.deepEqual(created(THREADS[kind], from(THREADS.ordinary)), { isBound: true }, kind);
+    // Whoever opens it later sees whose it is.
+    const { identity, isMine } = bind(BEN, { threadId: THREADS[kind], thread: from(THREADS.ordinary) }).result;
+    assert.deepEqual([identity.name, isMine], [ANA.name, false], kind);
+  }
+  assert.equal(readdirSync(join(store.root, "threads")).length, 5);
+});
+
+test("a chain of threads has one identity, and a thread in between that has none does not break it", (t) => {
+  const store = useStore(t);
+  bind(ANA, { threadId: "first" });
+  created("second", from("first"));
+  created("third", from("second", "first"));
+  assert.equal(store.read("third").name, ANA.name);
+  // Nobody told the server of the thread in between.
+  created("fourth", from("unknown", "first"));
+  assert.equal(store.read("fourth").name, ANA.name);
+});
+
+test("a thread keeps what it took, whatever becomes of its parent, and what a person chose is never touched", (t) => {
+  const store = useStore(t);
+  bind(ANA, { threadId: "parent" });
+  created("child", from("parent"));
+  const taken = store.read("child");
+  bind(BEN, { threadId: "parent", input: { replace: true } });
+  created("child", from("parent"));
+  assert.deepEqual(store.read("child"), taken);
+  rmSync(join(store.root, "threads", "parent.json"));
+  assert.equal(call("get-thread-identity", { threadId: "child" }).result.identity.name, ANA.name);
+
+  bind(BEN, { threadId: "chosen" });
+  created("chosen", from("child"));
+  assert.equal(store.read("chosen").name, BEN.name);
+});
+
+test("a thread from nowhere, from another server or from one without an identity waits for a person", (t) => {
+  useStore(t);
+  const alone = { lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t" } };
+  for (const thread of [alone, from("on another server"), undefined, {}]) {
+    assert.deepEqual(created("t", thread), { isBound: false });
+  }
+  assert.equal(bind(BEN, { thread: from("on another server") }).result.identity.name, BEN.name);
+});
+
+test("who opens a fork first does not take it from its parent, and can by saying so", (t) => {
+  useStore(t);
+  bind(ANA, { threadId: "parent" });
+  assert.equal(bind(BEN, { threadId: "fork", thread: from("parent") }).result.identity.name, ANA.name);
+  assert.equal(bind(BEN, { threadId: "fork", thread: from("parent"), input: { replace: true } }).result.identity.name, BEN.name);
+  // Also without details of their own.
+  assert.equal(bind({}, { threadId: "fork-2", thread: from("parent") }).result.identity.name, ANA.name);
 });
 
 test("a damaged record reads as unbound and the next bind repairs it", (t) => {
@@ -230,5 +295,6 @@ test("whoever 0.3.0 found ready with a key is ready, and their settings still co
 test("Kiroshi accepts the manifest, and runs the plugin on servers alone", () => {
   const checked = serviceContract.validatePluginManifest(manifest);
   assert.deepEqual(checked.issues ?? [], []);
+  assert.deepEqual(checked.manifest.backend.triggers.map(({ event, target }) => [event, target]), [["thread.created", "thread-server"]]);
   assert.deepEqual(serviceContract.placeKinds(checked.manifest), ["server"]);
 });

@@ -357,6 +357,13 @@ if ! is_write; then
   esac
 fi
 
+# Kiroshi gives a thread the identity of the one that it came from, but the first command of an agent can be faster.
+parent=''
+if [ "$record" = none ] && parent=$(parent_with_record "$T3CODE_THREAD_ID" "$state_dir/threads"); then
+  thread_file=$state_dir/threads/$(thread_file_name "$parent").json
+  if [ -r "$thread_file" ]; then record=readable; else record=unreadable; fi
+fi
+
 if [ "$record" != readable ]; then
   {
     if [ "$record" = unreadable ]; then
@@ -433,6 +440,8 @@ read_record() {
 if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ]; then
   die "the Git identity saved for this thread cannot be read. Ask the user to choose \"Use my identity\" on the row of Git Identity in the thread details."
 fi
+# The thread keeps it, where it may write records.
+if [ -n "$parent" ]; then "$self_dir/kiroshi-git-identity" copy --from "$parent" >/dev/null 2>&1; fi
 
 # --- Which address does this repository get? ---------------------------------------------------------
 

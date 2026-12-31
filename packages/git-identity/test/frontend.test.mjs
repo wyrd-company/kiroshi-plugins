@@ -42,7 +42,8 @@ function createServer(t) {
   };
   function run(name, { threadId, settings, input = {} }) {
     let reply = invoke({ operation: `wyrd.git-identity/v1/${name}`, input, target: SERVER, ...(threadId === undefined ? {} : { thread: refTo(threadId) }) });
-    while (reply[0] === 1) reply = resume({ result: { settings, owner: {} } });
+    // T3 Code has no parent for these threads.
+    while (reply[0] === 1) reply = resume({ result: reply[1].operation === "thread.read" ? { thread: {} } : { settings, owner: {} } });
     assert.equal(reply[0], 0);
     return structuredClone(reply[1]);
   }

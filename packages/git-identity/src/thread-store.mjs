@@ -74,9 +74,49 @@ export function createThreadStore(env) {
 
   function cachePublicKey(sshPublicKey) {
     const path = keyPath(sshPublicKey);
+    ensureDirectory(root);
     ensureDirectory(keys);
     publishFile(path, keyContent(sshPublicKey), (temporary) => renameSync(temporary, path));
     return path;
+  }
+
+  /** The thread's record, or `null` when it has none that this version can read. */
+  function read(threadId) {
+    let text;
+    try {
+      ownMode(root);
+      ownMode(threads);
+      text = readFileSync(recordPath(threadId), "utf8");
+    } catch (error) {
+      if (isMissing(error)) return null;
+      throw error;
+    }
+    try {
+      const record = JSON.parse(text);
+      return record?.version === RECORD_VERSION ? record : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Writes a record. Without `replace`, an existing readable one wins, even when another writer published it a moment ago. */
+  function publish(threadId, record, replace) {
+    const path = recordPath(threadId);
+    ensureDirectory(root);
+    ensureDirectory(threads);
+    publishFile(path, `${JSON.stringify(record, null, 2)}\n`, (temporary) => {
+      if (!replace) {
+        try {
+          linkSync(temporary, path);
+          return;
+        } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+          // A damaged record binds nothing, so it must not block the first bind forever.
+          if (read(threadId)) return;
+        }
+      }
+      renameSync(temporary, path);
+    });
   }
 
   return {
@@ -99,33 +139,10 @@ export function createThreadStore(env) {
       return isDeepStrictEqual(held, { ...publicFields, ...(sshPublicKey ? { sshPublicKeyPath: keyPath(sshPublicKey) } : {}) });
     },
 
-    /** The thread's record, or `null` when it has none that this version can read. */
-    read(threadId) {
-      let text;
-      try {
-        ownMode(root);
-        ownMode(threads);
-        text = readFileSync(recordPath(threadId), "utf8");
-      } catch (error) {
-        if (isMissing(error)) return null;
-        throw error;
-      }
-      try {
-        const record = JSON.parse(text);
-        return record?.version === RECORD_VERSION ? record : null;
-      } catch {
-        return null;
-      }
-    },
+    read,
 
-    /**
-     * Binds an identity to a thread. Without `replace`, an existing readable record wins and the
-     * result is `false`, even when another writer published it a moment ago.
-     */
+    /** Binds an identity to a thread. Without `replace`, a record that is there stays. */
     write(threadId, identity, { replace, sourceTarget }) {
-      const path = recordPath(threadId);
-      ensureDirectory(root);
-      ensureDirectory(threads);
       const { sshPublicKey, ...publicFields } = identity;
       const record = {
         version: RECORD_VERSION,
@@ -134,20 +151,13 @@ export function createThreadStore(env) {
         boundAt: new Date().toISOString(),
         sourceTarget,
       };
-      return publishFile(path, `${JSON.stringify(record, null, 2)}\n`, (temporary) => {
-        if (!replace) {
-          try {
-            linkSync(temporary, path);
-            return true;
-          } catch (error) {
-            if (error.code !== "EEXIST") throw error;
-            // A damaged record binds nothing, so it must not block the first bind forever.
-            if (this.read(threadId)) return false;
-          }
-        }
-        renameSync(temporary, path);
-        return true;
-      });
+      publish(threadId, record, replace);
+    },
+
+    /** Gives a thread without a record that of the first of `parents` that has one, whole. */
+    takeOver(threadId, parents) {
+      const record = parents.map(read).find(Boolean);
+      if (record) publish(threadId, record, false);
     },
   };
 }
