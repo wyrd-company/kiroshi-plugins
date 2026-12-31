@@ -2,14 +2,27 @@
 
 Kiroshi plugin that gives T3 Code threads their user's Git author, email, and SSH key
 
-Enter your name, email and SSH public key once, in **Settings → Plugins** in T3 Code Desktop. Threads you open on a connected T3 Code server then commit with that name and email, and push with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server. Two agents, OpenCode and Grok Build, are [not covered yet](#which-agents-are-covered).
+Enter your name, email and SSH public key once. Threads that you open on a connected T3 Code server then commit with that name and email, and push with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server. Two agents, OpenCode and Grok Build, are [not covered yet](#which-agents-are-covered).
 
-![The form that sets up Git Identity, with a name, a default email, an SSH public key and an email for one owner](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/form.png)
+![The thread details with the row of Git Identity below T3 Code's own rows. It says that the thread commits as Ana Lee and has a button to use your own identity](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/row.png)
+
+## Use it
+
+Each thread has one identity, and everyone who works in the thread sees the same one. It gets yours when you open it or send its first message, unless it has one already. In a new thread, that is done before the agent gets your message.
+
+The row in the thread details says as whom the thread commits. Press it for the email and whether an SSH key is set.
+
+- **The thread has somebody else's identity:** choose the button with the person and the check mark, **Use my identity**. The thread's next commits and pushes are then yours. The button also shows on your own name after you changed your details, because a thread keeps what it has until you say otherwise.
+- **The row says that the identity was not saved:** choose **Try again**. The row's tooltip says what is wrong and who can help.
+
+In the sidebar, a right click on a thread that has somebody else's identity offers **Use my Git identity** too, once you have opened the thread in this window. The menu for filtering and grouping threads can do both by Git identity.
+
+To see the name below the message box as well, or to hide the row, open **Settings → Plugins → Git Identity** and use the switches under **Where it shows**.
 
 ## How it works
 
 - Each person has one identity: a name, a default email, emails for particular repository owners or hosts, and an SSH public key. The Kiroshi Controller keeps it with their settings, so it is there on every computer they sign in from. None of it is secret.
-- When you open a thread, or when it is created if the server allows that, the Kiroshi Agent beside the T3 Code server saves your identity for that thread in a file.
+- When you open a thread or send its first message, the Kiroshi Agent beside the T3 Code server saves your identity for that thread in a file. It does nothing when the thread has one already.
 - A small helper on the server, a program named `git` in front of the real one, reads that file. In a T3 Code thread, commands that write commits or publish them use the thread's identity, and stop with instructions if it has none. Other commands, and Git outside a thread, run unchanged.
 
 Private SSH keys never leave your SSH agent.
@@ -17,7 +30,7 @@ Private SSH keys never leave your SSH agent.
 ### What still uses the server's own Git configuration
 
 - **Pushes and pulls over HTTPS.** They log in with the credentials that Git on the server finds, such as its credential helper. Only the author and committer are the thread's. Use SSH remotes if the login must be the user's too.
-- **SSH, when the identity has no SSH public key.** Pushes and pulls then use the server's own keys. The thread details card says whether its identity has a key.
+- **SSH, when the identity has no SSH public key.** Pushes and pulls then use the server's own keys. The row in the thread details opens to say whether its identity has a key.
 - **The rest of the server's SSH configuration.** Git asks SSH for the identity's key, but SSH still reads the server's configuration. If that names a key or certificate for the host (`IdentityFile`, `CertificateFile`), SSH can log in with it instead, even when the identity's key is available. If the thread's key file is missing, SSH can try the server's default keys. The push then goes out as the server's account. If the configuration shares connections (`ControlMaster`), a push can reuse an open one and goes out as whoever opened it, which can be another thread's user. Leave these settings out for hosts that threads push to.
 - **`git fetch` and annotated tags.** The thread's identity is for commits, pushes and pulls. `git fetch` connects with the server's own SSH configuration, and `git tag -a` names the server's account as the tagger.
 - **Commit signing.** The identity's SSH key is for pushing and pulling only. If the server's configuration signs commits (`commit.gpgSign`), Git signs them with the key set there (`user.signingKey`), even when it belongs to another account. The commit then has the thread's name and someone else's signature. Turn signing off for threads if that is not what you want.
@@ -36,18 +49,20 @@ To check an agent, ask it to run `echo "$T3CODE_THREAD_ID"` in a thread. If that
 
 ## Prerequisites
 
-- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.5.0 or later, on the Controller and as the Kiroshi Agent of each T3 Code server. An earlier version cannot run this plugin.
+- [Kiroshi](https://github.com/wyrd-company/kiroshi) 0.7.0 or later, on the Controller and as the Kiroshi Agent of each T3 Code server. An Agent of 0.6 cannot run this version. [Updating from 0.3.0](#update-from-030) says in which order to go.
 - T3 Code 0.1.17 or later on each server, with Bash, Git and `ps`, and Node.js 26.14 or later with npm to install the helper.
-- An SSH agent that the server's threads can reach, such as a forwarded one, if people enter an SSH key.
+- An SSH agent that the server's threads can reach, such as a forwarded one, for people who push over SSH.
 
 ## Install the plugin
 
 As the service owner, open `/controller` on your Kiroshi service:
 
-1. Choose **Add plugin**, then **View** beside `@wyrd-company/kiroshi-plugin-git-identity`.
+1. Choose **Add plugin**, then **Git Identity**, and read what it uses: the settings of each person, and which thread and model a message goes to. The plugin uses the second to give a thread its identity before its first message leaves. It never holds a message back, and Kiroshi does not show it the message.
 2. Keep **Everywhere it can run**, which is each T3 Code server.
-3. To have everyone set it up, choose **Required**. Kiroshi then asks each person for their name, default email and SSH public key. You can change which of them are required, and [put the setup before everything else](https://github.com/wyrd-company/kiroshi/blob/main/docs/user/manage-plugins-and-policies.md#require-a-plugin-and-check-who-has-finished), on the plugin's **People** view.
+3. To have everyone set it up, choose **Required**. Each person then enters their name, email and SSH public key before they can use T3 Code with Kiroshi.
 4. Choose **Add**. The plugin's page then says **One step left** beside each server that needs [the helper](#install-the-helper-on-each-server).
+
+Does your team push over HTTPS? Then turn on **Let people go on without an SSH key** in the plugin's settings on its page. Only owners see this setting.
 
 ## Install the helper on each server
 
@@ -97,7 +112,11 @@ In this folder, the Agent makes one that the group can write, `helper`. The help
 
 ## Enter your identity
 
-When your team requires the plugin, T3 Code asks you for these details and for one permission, reading its own settings. Otherwise turn the plugin on in **Settings → Plugins**, allow it there and fill them in. Nobody else can fill them in for you.
+When your team requires the plugin, Kiroshi asks for your details before T3 Code opens. Otherwise turn the plugin on in **Settings → Plugins** and fill them in there. Nobody else can fill them in for you.
+
+![The setup of Git Identity. At the field for the SSH public key it says: This is your private key. Keep it, and paste the line from the file whose name ends in .pub](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/setup.png)
+
+The plugin looks at what you enter before anything is saved. A private key is refused and stored nowhere. Give the public one: the line in the file whose name ends in `.pub`.
 
 | Setting | Meaning |
 | --- | --- |
@@ -106,44 +125,45 @@ When your team requires the plugin, T3 Code asks you for these details and for o
 | Email for specific owners or hosts | Optional. An email for a repository owner, such as `acme`, or for a host, such as `gitlab.com`. An owner wins over a host. |
 | SSH public key | One OpenSSH public key: the line in the file whose name ends in `.pub`. Git asks SSH to push and pull with the matching key in the SSH agent. [The server's SSH configuration](#what-still-uses-the-servers-own-git-configuration) can make it use another. |
 
-A thread gets your identity once you have a name and an email. Without an SSH public key, pushes use the server's own SSH configuration.
+A thread gets your identity once you have a name and an email. If your team lets you go on without an SSH public key, your pushes over SSH use the server's own SSH configuration.
 
 The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
 
 The owner is the first part of the repository's path, such as `acme` in `github.com/acme/app`. On a host that puts something else first, enter an email for the host. In Azure DevOps the owner is the organization, also in its older `https://acme.visualstudio.com/...` addresses.
 
-### If your team kept identities in OpenBao or in an `identities` setting
+## Decide which threads get your identity
 
-Versions before 0.3.0 read a list of identities from OpenBao, Vault or the `identities` setting. This version reads none of them, and takes nothing over:
+**Give threads an identity** in **Settings → Plugins → Git Identity** has a choice for people who want to decide for each thread. An owner can set it for everyone.
 
-1. Ask each person to enter their identity as above. Requiring the plugin asks them for you.
-2. Remove `KIROSHI_GIT_IDENTITY_BAO_PATH` and `KIROSHI_GIT_IDENTITY_BAO_MOUNT` from the Controller, and `KIROSHI_GIT_IDENTITY_CREATE_TRIGGER_IDENTITY` from the Agents. Remove `BAO_ADDR` and `BAO_TOKEN` too if only this plugin used them, and revoke the token.
-3. Delete the secrets from OpenBao when nothing else reads them.
-4. On each server, install the helper of this version, and choose **Use my identity** in threads that you go on with.
-
-What is left of the old settings in Kiroshi has no effect.
-
-## Choose when threads get an identity
-
-**Automatic thread binding** in **Settings → Plugins** has three choices:
-
-| Choice | A thread gets your identity |
+| Choice | A thread without an identity gets yours |
 | --- | --- |
-| `on-thread-open`, also when not set | When you open it in Desktop. |
-| `on-thread-created` | As soon as it is created, on servers that allow it. On others, when you open it. |
-| `manual` | When you choose **Use my identity** in the thread details card. |
-
-A server cannot tell whose new thread it is. Allow `on-thread-created` only on a server that one person uses, by setting `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER=1` for its Agent. Remove that setting before anyone else connects to the server, or a new thread can get the wrong person's identity.
-
-A thread keeps the identity it has, also when you change your settings. **Use my identity** in its details card gives it yours, as your settings have it now.
+| On thread open, also when nothing is chosen | When you open it or send its first message |
+| On thread created | The same. The choice is there for people who made it in an earlier version |
+| Manual | When you choose **Use my identity** in the thread details |
 
 ### Threads that agents start
 
-A thread that another thread started may never be opened in Desktop. It can take its parent's identity, when the Agent and the threads share one account:
+A thread that an agent started has no identity until somebody opens it, and Git refuses to commit there until then. Open the thread once, or let it take the identity of its parent. That works when the Agent and the threads share one account:
 
 ```sh
 kiroshi-git-identity copy --from <parent-thread-id>
 ```
+
+## Update from 0.3.0
+
+Your details, your team's settings and what you hid stay as they are. A thread that has an identity keeps it.
+
+As the service owner, go in this order:
+
+1. Update the Kiroshi Controller, then the Kiroshi Agent on every server, to 0.7.0. The page of the plugin's update names each server that has to follow first, and 0.3.0 keeps running until then.
+2. Update the plugin.
+3. **Teams that push over HTTPS:** right after the update, turn on **Let people go on without an SSH key** on the plugin's page. Until you do, a person without a key is asked for one before T3 Code opens, if you require the plugin. The choice of required fields that you made for 0.3.0 no longer counts.
+4. Remove `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` from the Agents. It has no effect any more, because Kiroshi 0.7.0 does not tell a server whose new thread it is. A thread gets its identity when it is opened, whatever the server allows.
+5. Run the [helper's command](#install-the-helper-on-each-server) again on each server when you can. The helper of 0.3.0 keeps working. The new one also finds the identity of threads with very long IDs, which some agents give to the threads that they start.
+
+The text about Git Identity below the sidebar's icons is gone, and so are the heading, the badge and the text buttons in the thread details. The value on each row of the thread list is gone too. You can still filter and group by it.
+
+Versions before 0.3.0 read identities from OpenBao, Vault or an `identities` setting. Nothing of that is taken over, so each person enters their details once.
 
 ## Environment variables
 
@@ -151,14 +171,14 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | --- | --- | --- |
 | `KIROSHI_GIT_IDENTITY_STATE_DIR` | Agent and threads | State folder. Default `$XDG_STATE_HOME/kiroshi-git-identity`, or `~/.local/state/kiroshi-git-identity`. |
 | `KIROSHI_GIT_IDENTITY_GROUP_READABLE` | Agent | `1` lets the folder's group read it, and write into its folder `helper`. |
-| `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` | Agent | `1` allows binding threads as they are created. |
 | `KIROSHI_REAL_GIT` | Threads | Full path of the real `git`. Default: the next one on `PATH`. |
 
 ## Troubleshooting
 
 | What you see | What to do |
 | --- | --- |
-| `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Enter your name and email in **Settings → Plugins** if you have not. Choose **Use my identity** in the thread details card, then run the command again. An agent's first command can run before the thread is bound. |
+| `'commit' needs a Git identity, and this T3 Code thread … has none yet` | Open the thread in T3 Code, then run the command again. If it still has no identity, the row in the thread details says why. If there is no row, enter your details in **Settings → Plugins → Git Identity**. |
+| `Git identity not saved` in the thread details | Point at the row. It says whether the server did not answer, its Kiroshi Agent is too old, or the plugin cannot use its folder there. In the last case, the Agent's account has to own the state folder and the folders `threads` and `keys` in it. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
 | The plugin's page still asks for the command after you ran it | Read what the command said. It has to run with the state folder that the page names. |
 | The plugin's page still asks for a restart after you restarted T3 Code | T3 Code does not find the helper. Open T3 Code with this server once. If the step stays, run the command that its text names as the account that runs T3 Code, not as another one, and check that T3 Code itself has `KIROSHI_GIT_IDENTITY_STATE_DIR` when the Agent has it. |
@@ -167,5 +187,8 @@ kiroshi-git-identity copy --from <parent-thread-id>
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. An `IdentityAgent` in the server's SSH configuration replaces the agent in the thread's `SSH_AUTH_SOCK`. |
-| A push or pull uses another account's SSH key | The server's SSH configuration [names a key or shares a connection](#what-still-uses-the-servers-own-git-configuration) for the host, or the thread's key file is missing from the state folder. Choose **Use my identity** in the thread details card to write the file again. |
-| `Server offline` in the thread details card | The server's Kiroshi Agent is not connected. Threads that already have an identity keep working. |
+| A push or pull uses another account's SSH key | The server's SSH configuration [names a key or shares a connection](#what-still-uses-the-servers-own-git-configuration) for the host, or the thread's key file is missing from the state folder. Choose **Use my identity** in the thread details to write the file again. |
+
+## Develop
+
+`task git-identity:test` runs the tests. `test/kiroshi.mjs` runs the package in a real Kiroshi Controller and Agent, and updates it from 0.3.0. Its first lines say how. The [technical design](https://github.com/wyrd-company/kiroshi-plugins/blob/main/docs/technical-designs/git-identity.yml) explains how the plugin works.
