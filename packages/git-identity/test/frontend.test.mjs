@@ -231,6 +231,17 @@ test("a thread that is opened gets its identity also while the thread details ar
   assert.equal((await ben.open("two", { details: false })).composer.element.textContent, "");
 });
 
+test("a place that closes does not take the question of another one down with it", async (t) => {
+  const server = createServer(t);
+  const ben = openWindow(server, BEN);
+  const composer = ben.mount("message-check", "one");
+  const row = ben.mount("thread-details-widget", "one");
+  server.before = async () => composer.close();
+  await wait();
+  assert.equal(row.text, "Ben Ito");
+  assert.equal(server.ownerOf("one"), "Ben Ito");
+});
+
 test("the row opens to the email and the key, and stays open while the thread's answer changes", async (t) => {
   const server = createServer(t);
   server.bind("one", BEN);
@@ -458,6 +469,8 @@ test("the thread list is asked in parts that fit, about each thread once, and he
   server.bind(ids[1], BEN);
   const carol = openWindow(server, CAROL);
   const { hosted, values } = carol.field(ids);
+  // The list changes while the first answer is under way.
+  hosted.update(ids.map(refTo));
   await wait();
   const lists = server.calls.filter(({ name }) => name === "list-thread-identities");
   assert.ok(lists.length > 1);

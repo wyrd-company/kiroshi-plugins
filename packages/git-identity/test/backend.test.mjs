@@ -5,7 +5,7 @@ import { beforeEach, test } from "node:test";
 
 import { serviceContract } from "../../../scripts/kiroshi-contracts.mjs";
 import { checkSetup, invoke, resume } from "../src/backend.mjs";
-import { encodeThreadId } from "../src/thread-store.mjs";
+import { createThreadStore, encodeThreadId } from "../src/thread-store.mjs";
 import { ANA, BEN, manifest, scratchDirectory, THREADS } from "./support.mjs";
 
 const AGENT = { kind: "agent", agentId: "agent-1", environmentId: "env-1", label: "Devbox" };
@@ -186,6 +186,10 @@ test("a thread keeps what it took, whatever becomes of its parent, and what a pe
   assert.deepEqual(store.read("child"), taken);
   rmSync(join(store.root, "threads", "parent.json"));
   assert.equal(call("get-thread-identity", { threadId: "child" }).result.identity.name, ANA.name);
+
+  // Somebody chooses while the server looks for the parent.
+  const chosen = call("on-thread-created", { threadId: "contested", thread: from("child"), onRead: () => createThreadStore(process.env).write("contested", BEN, { replace: false, sourceTarget: {} }) });
+  assert.deepEqual([chosen.result.isBound, store.read("contested").name], [true, BEN.name]);
 
   bind(BEN, { threadId: "chosen" });
   created("chosen", from("child"));
