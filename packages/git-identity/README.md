@@ -4,7 +4,7 @@ Kiroshi plugin that gives T3 Code threads their user's Git author, email, and SS
 
 Enter your name, email and SSH public key once. Threads that you open on a connected T3 Code server then commit with that name and email, and push with that SSH key. Coding agents run plain `git`, and nothing is set up for each person on each server. Two agents, OpenCode and Grok Build, are [not covered yet](#which-agents-are-covered).
 
-![The thread details with the row of Git Identity below T3 Code's own rows. It says that the thread commits as Ana Lee and has a button to use your own identity](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/row.png)
+![The thread details with the row of Git Identity below T3 Code's own rows. It says that the thread commits as Ana Lee, is open to show the email and that an SSH key is set, and has a button to use your own identity](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/row.png)
 
 ## Use it
 
