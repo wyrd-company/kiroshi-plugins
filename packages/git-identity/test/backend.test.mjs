@@ -125,6 +125,16 @@ test("a thread gets no identity before its person has entered what is required, 
   assert.equal(existsSync(join(store.root, "waiting", "t.json")), false);
 });
 
+test("what somebody has entered meanwhile is not named as missing any more", (t) => {
+  const store = useStore(t);
+  const waiting = () => JSON.parse(readFileSync(join(store.root, "waiting", "t.json"), "utf8")).missing;
+  call("get-thread-identity", { threadId: "t", settings: BEN, owner: {} });
+  assert.deepEqual(waiting(), ["sshPublicKey"]);
+  // Who chooses by hand reads the thread, and gives it nothing yet.
+  assert.equal(call("get-thread-identity", { threadId: "t", settings: { ...BEN, sshPublicKey: KEY }, owner: {} }).result.identity, null);
+  assert.deepEqual(waiting(), []);
+});
+
 test("a key is saved without what surrounds it, and none is saved from white space", (t) => {
   const store = useStore(t);
   bind({ ...BEN, sshPublicKey: `  ${KEY}\n\n` }, { owner: {} });

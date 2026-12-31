@@ -41,7 +41,8 @@ const keyOf = ({ environmentId, threadId }) => JSON.stringify([environmentId, th
 /** What a window knows in the sign-in of `signInSignal`, or `null` in one that has ended or that nobody has told of. */
 function windowOf({ signInSignal = present }) {
   if (!signInSignal || (signInSignal === present && present.aborted)) return null;
-  present = signInSignal;
+  // The answer to somebody who has signed out can come late.
+  if (!signInSignal.aborted) present = signInSignal;
   if (!signIns.has(signInSignal)) signIns.set(signInSignal, { threads: new Map(), fields: new Set(), missing: null });
   return signIns.get(signInSignal);
 }

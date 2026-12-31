@@ -59,8 +59,8 @@ function* readMine() {
 /** What a thread has, whether that is what the caller's settings say now, and what the caller has to enter to give it theirs. */
 function answer(store, threadId, { mine, missing }) {
   const record = store.read(threadId);
-  // The helper says it to the agent whose commit it stops.
-  if (!record && missing.length > 0) store.wait(threadId, { missing });
+  // The helper says it to the agent whose commit it stops, and not any more once it is entered.
+  if (!record) store.wait(threadId, { missing });
   return { identity: summarize(record), isMine: record !== null && mine !== null && store.holds(record, mine), missing };
 }
 

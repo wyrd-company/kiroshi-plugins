@@ -515,6 +515,23 @@ test("the next person to sign in to a window starts with nothing", async (t) => 
   assert.deepEqual(Object.keys(window.menu("one")), ["Use my Git identity"]);
 });
 
+test("an answer that comes after its person has signed out changes nothing for the next one", async (t) => {
+  const server = createServer(t);
+  server.bind("one", ANA);
+  const window = openWindow(server, BEN);
+  let answer;
+  server.after = () => new Promise((resolve) => { answer = resolve; });
+  await window.open("one");
+  server.after = async () => {};
+  window.signIn();
+  window.settings = CAROL;
+  await window.open("one");
+  assert.deepEqual(Object.keys(window.menu("one")), ["Use my Git identity"]);
+  answer();
+  await wait();
+  assert.deepEqual(Object.keys(window.menu("one")), ["Use my Git identity"]);
+});
+
 test("below the message box stands the name of the thread's identity, and it leads to the settings", async (t) => {
   const server = createServer(t);
   server.bind("one", BEN);
