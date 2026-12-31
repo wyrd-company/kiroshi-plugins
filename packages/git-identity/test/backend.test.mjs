@@ -196,6 +196,17 @@ test("a thread keeps what it took, whatever becomes of its parent, and what a pe
   assert.equal(store.read("chosen").name, BEN.name);
 });
 
+test("a record that another program wrote is for its thread alone, and ends the search", (t) => {
+  const store = useStore(t);
+  bind(ANA, { threadId: "first" });
+  // As a tool writes it for an agent that commits as itself.
+  writeFileSync(join(store.root, "threads", "bot.json"), JSON.stringify({ version: 2, name: "agent[bot]", defaultEmail: "agent@example.com", boundAt: "2026-12-31T10:00:00Z" }));
+  assert.deepEqual(created("child", from("bot", "first")), { isBound: false });
+  assert.equal(call("get-thread-identity", { threadId: "bot" }).result.identity.name, "agent[bot]");
+  // Who opens the child gives it theirs.
+  assert.equal(bind(BEN, { threadId: "child", thread: from("bot", "first") }).result.identity.name, BEN.name);
+});
+
 test("a thread from nowhere, from another server or from one without an identity waits for a person", (t) => {
   useStore(t);
   const alone = { lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t" } };

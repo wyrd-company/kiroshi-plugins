@@ -696,7 +696,12 @@ test("a thread that may not write records uses that of its parent, and stops at 
   assert.equal(existsSync(join(threads, "child.json")), false);
 
   createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write("grandparent", BEN, { replace: false, sourceTarget: { kind: "agent" } });
-  writeFileSync(join(threads, "parent.json"), "{}\n");
-  assert.match(commit().stderr, /cannot be read/u);
-  assert.equal(existsSync(join(threads, "child.json")), false);
+  // A damaged one, and one that another program wrote for its thread alone.
+  for (const record of ["{}\n", '{\n  "version": 2,\n  "name": "agent[bot]",\n  "defaultEmail": "agent@example.com"\n}\n']) {
+    writeFileSync(join(threads, "parent.json"), record);
+    assert.match(commit().stderr, /none yet/u);
+    assert.equal(existsSync(join(threads, "child.json")), false);
+  }
+  assert.equal(run(["commit", "--allow-empty", "-qm", "x"], { T3CODE_THREAD_ID: "parent" }).status, 0);
+  assert.match(who(), /^agent\[bot\] /u);
 });

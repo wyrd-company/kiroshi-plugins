@@ -154,10 +154,14 @@ export function createThreadStore(env) {
       publish(threadId, record, replace);
     },
 
-    /** Gives a thread without a record that of the first of `parents` that has one, whole. */
+    /**
+     * Gives a thread without a record that of the first of `parents` that has one, whole. Another program can write
+     * a record for one thread alone, such as for an agent that commits as itself, and that one names no
+     * `sourceTarget`. It is not taken over, and neither is one from further back.
+     */
     takeOver(threadId, parents) {
       const record = parents.map(read).find(Boolean);
-      if (record) publish(threadId, record, false);
+      if (record?.sourceTarget) publish(threadId, record, false);
     },
   };
 }

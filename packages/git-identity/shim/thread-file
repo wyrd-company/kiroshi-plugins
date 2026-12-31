@@ -13,17 +13,22 @@ thread_file_name() {
 }
 
 # Prints the nearest thread that thread $1 was forked or delegated from and that has a record in folder $2. T3 Code's
-# own command knows where a thread came from. Without it on PATH, this finds nothing. A record that nobody can use
-# ends the search too: its thread had an identity, so the ones before it have no say.
+# own command knows where a thread came from. Without it on PATH, this finds nothing. A record that
+# Git Identity did not write, which names no source, is for its thread alone. It ends the search, because the threads
+# before it have no say.
 parent_with_record() {
-  local id=$1
+  local id=$1 file
   command -v t3 >/dev/null || return
   for _ in 1 2 3 4 5; do
     # A quote within a title or a message has a backslash before it.
     id=$(t3 thread show "$id" --json --messages 1 2>/dev/null </dev/null | LC_ALL=C grep -oE '"parentThreadId": ?"[^"\\]+"' | head -n 1)
     id=${id#*:*\"} id=${id%\"}
     [ -n "$id" ] || return
-    if [ -e "$2/$(thread_file_name "$id").json" ]; then printf '%s\n' "$id" && return; fi
+    file=$2/$(thread_file_name "$id").json
+    [ -e "$file" ] || continue
+    if [ -r "$file" ]; then grep -q '^  "sourceTarget": {$' "$file" || return; fi
+    printf '%s\n' "$id"
+    return
   done
   return 1
 }

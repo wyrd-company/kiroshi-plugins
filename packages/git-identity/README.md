@@ -11,7 +11,7 @@ Enter your name, email and SSH public key once. Threads that you open on a conne
 Each thread has one identity, and everyone who works in the thread sees the same one.
 
 - **A thread that you start** gets yours, before the agent gets your first message.
-- **A thread that was forked, or that an agent delegated,** takes over the identity of the thread it came from. Nobody has to open it. It keeps what it took when the other thread changes later.
+- **A thread that was forked, or that an agent delegated,** takes over the identity of the thread it came from. Nobody has to open it. It keeps what it took when the other thread changes later. A record that another program wrote for one thread is not taken over.
 - **Any other thread** without an identity gets that of the person who opens it first.
 
 The row in the thread details says as whom the thread commits. Press it for the email and whether an SSH key is set.
