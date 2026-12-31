@@ -25,7 +25,7 @@ This repository is a public pnpm monorepo for first-party [Kiroshi](https://gith
 ```tree
 .
 ├── packages/   # Plugin packages (@wyrd-company/kiroshi-plugin-*), one directory per plugin
-└── scripts/    # Repository-wide commit-message and offline license policy checks with unit tests
+└── scripts/    # Repository-wide commit-message and offline license policy checks with unit tests, and Kiroshi's contract packages for the plugins' tests
 ```
 
 - Checks: `task check`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.

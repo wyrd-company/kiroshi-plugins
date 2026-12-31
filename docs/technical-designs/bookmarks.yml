@@ -1,0 +1,40 @@
+$schema: https://refinery.systems/ontology/technical-design
+objective: >-
+  Provide a first-party Kiroshi plugin (`@wyrd-company/kiroshi-plugin-bookmarks`, plugin ID `wyrd.bookmarks`) that keeps links with a T3 Code thread, for everyone who works in it and for its coding agents, so that nobody has to find them in the conversation again.
+background:
+  current-design: >-
+    Kiroshi `0.7.0` gives a plugin what this needs. Backend contract `1.6` keeps data that belongs to a thread, with a revision for each write, and gives coding agents the tools that a backend exports. Frontend contract `1.4` lists a plugin's surface in the side panel with an icon and a letter, takes buttons under a message, tells a view that a thread's data changed, and has parts that look like T3 Code's rows, buttons, fields and menus. T3 Code itself links issues and pull requests to a thread and has no place for other links.
+proposed-design:
+  high-level-overview: >-
+    The package holds a self-contained browser module and a JavaScript backend. The browser module contributes three places that show one list: a surface with all bookmarks, a widget in the thread details with the pinned ones, and a button under an answer whose links are not bookmarked yet. The backend has operations for the browser module and tools for coding agents. Kiroshi runs the operations on the Controller and the tools on the Agent beside the thread's T3 Code server, and both reach the same data.
+  bookmark: >-
+    A bookmark is `{ url, title, kind?, pinned? }`. Its address identifies it, in the form that `URL` gives it, so one page has one bookmark however it was added. Only `http:` and `https:` addresses are accepted. There is no other rule about addresses, so an issue or a pull request can be a bookmark beside T3 Code's own link to it. `kind` is `board`, `document` or `site` and only chooses an icon. An agent can give it. A link that a person adds has the general icon, because the form asks for nothing that a person would not act on.
+  storage: >-
+    All bookmarks of a thread are one value under the key `bookmarks` with the owner `thread`. A value holds 64 KB. One value for all of them makes a read one host operation and keeps their order, and thread data has no operation that lists keys.
+  operations: |
+    Every operation needs a thread and answers `{ bookmarks, revision }`, so that a change needs no second read.
+
+    | Operation | Input |
+    | --- | --- |
+    | `wyrd.bookmarks/v1/list` | `{}` |
+    | `wyrd.bookmarks/v1/add` | `{ links: [{ url, title? }] }` |
+    | `wyrd.bookmarks/v1/edit` | `{ url, link: { url, title? } }` |
+    | `wyrd.bookmarks/v1/pin` | `{ url, pinned }` |
+    | `wyrd.bookmarks/v1/remove` | `{ url }` |
+
+    `list` answers everyone in the thread the same, so the manifest names it in `sharedReads`. The windows that hear of a change and read at the same moment are then answered from one run.
+  tools: >-
+    `add`, `list`, `pin` and `remove` do for an agent what the operations do for a person. Kiroshi names them `bookmarks_add` and so on. `add` requires a title, because an agent knows what a link is and a bare address says little to a person. A tool that cannot do what it was asked fails with the reason, such as an address without a bookmark. The descriptions say what each tool does and nothing about T3 Code's own tools.
+  changes-at-the-same-time: >-
+    People and agents write to one thread at once. Each change is a function from the bookmarks to the bookmarks. The backend applies it to what it read and writes with the revision of that read. When somebody else wrote in between, it applies the same change to theirs. The operations and the tools share this as generators that yield host operations, because Kiroshi steps an operation through `invoke` and `resume` and gives a tool an asynchronous function.
+  freshness: >-
+    The browser module keeps one copy of the bookmarks per thread, which its three places share. It reads when the first place appears and whenever Kiroshi says that the thread's data changed. Reads that are asked for together are one read, and a change during a read causes one more. An answer with an older revision than the one that is shown is dropped. Copies are kept per sign-in, by Kiroshi's sign-in signal, so the next person to sign in to the same window starts with nothing.
+  places: >-
+    The surface asks for the letter K, shows pinned links apart from the others and ends with **Add a link**. Pinning, copying, editing and removing show on the row in use, as on T3 Code's linked items. The form stands in the place of the row it edits and keeps its cursor while others change the list. The widget draws one row for each pinned link with Kiroshi's part, and nothing when there is none. The button reads the links of an answer from its Markdown, without those in code and images, and shows only while one of them is missing from the list. After a press it shows a check mark for two seconds, as T3 Code's copy button does, and then has nothing left to do.
+  ui-states: >-
+    A list without bookmarks shows **Add a link** alone. When the first read fails, the surface shows Kiroshi's notice with **Retry**, and the other places stay empty. A later read that fails leaves what is shown. A change that fails says so in a notification, and an open form keeps what was typed. When somebody removes a bookmark that another person is editing, the form stays, and saving adds the bookmark again.
+design-challenges:
+  contracts-that-are-not-on-npm: >-
+    The tests hold the package to Kiroshi's own contract packages: they validate the manifest and the tools, register the browser module and mount its views in Kiroshi's view host. These packages are not published, so the root `package.json` takes them from Kiroshi's repository at a fixed reference, with an integrity hash in the lockfile. The published plugin does not depend on them. To test against another version of Kiroshi, change the reference after `#`.
+  links-in-an-answer: >-
+    Kiroshi gives a button under a message its Markdown and not what T3 Code drew from it, so the module finds links by itself. It knows inline links, addresses in the text, code and images. A link that Markdown defines elsewhere in the text is found by its address, without its title.

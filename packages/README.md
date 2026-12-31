@@ -4,6 +4,7 @@ Each Kiroshi plugin lives in its own directory under `packages/` and publishes i
 
 | Package | Plugin |
 | --- | --- |
+| [bookmarks](bookmarks/README.md) | Keeps links with a T3 Code thread, for everyone who works in it and for its coding agents |
 | [git-identity](git-identity/README.md) | Gives supported T3 Code threads their user's Git author, email, and SSH key |
 | [quick-prompts](quick-prompts/README.md) | Saves prompts, shares them with your team, and inserts them in the T3 Code message box |
 
