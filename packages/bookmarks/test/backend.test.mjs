@@ -74,12 +74,12 @@ test("an agent adds, updates, pins, lists and removes what people see", async ()
 
 test("an agent and a person are told what is wrong, without details that are not theirs", async () => {
   const thread = createThread();
-  assert.equal(await thread.tool("add", { url: "example.com", title: "Brief" }), "An address starts with https:// or http://.");
-  assert.equal(await thread.tool("pin", { url: BRIEF, pinned: true }), "No bookmark in this thread has that address.");
-  assert.equal(await thread.tool("remove", { url: BRIEF }), "No bookmark in this thread has that address.");
+  await assert.rejects(thread.tool("add", { url: "example.com", title: "Brief" }), { message: "An address starts with https:// or http://." });
+  await assert.rejects(thread.tool("pin", { url: BRIEF, pinned: true }), { message: "No bookmark in this thread has that address." });
+  await assert.rejects(thread.tool("remove", { url: BRIEF }), { message: "No bookmark in this thread has that address." });
   const full = Array.from({ length: 20 }, (_, index) => ({ url: `https://example.com/${index}/${"x".repeat(3_900)}` }));
   assert.throws(() => thread.add(...full), { message: "This thread has no room for more bookmarks." });
   thread.offline = true;
   assert.throws(() => thread.call("list"), { code: "wyrd.bookmarks/not-reached", message: "The bookmarks could not be reached. Try again." });
-  assert.equal(await thread.tool("list"), "The bookmarks could not be reached. Try again.");
+  await assert.rejects(thread.tool("list"), { message: "The bookmarks could not be reached. Try again." });
 });

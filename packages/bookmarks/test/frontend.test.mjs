@@ -60,6 +60,11 @@ function openWindow(thread) {
     const host = {
       notify: (note) => void person.notes.push(note),
       reportError() {},
+      onDataChange({ owner, thread: watched }, listener) {
+        assert.deepEqual([owner, watched], ["thread", REF]);
+        thread.listeners.add(listener);
+        return () => void thread.listeners.delete(listener);
+      },
       async callOperation(operation, { target, thread: called, input }) {
         person.calls += 1;
         assert.deepEqual([target, called], [{ kind: "controller" }, REF]);
@@ -129,7 +134,7 @@ test("a person adds, renames, pins, copies and removes a link in the side panel"
   await panel.press("Pin Design brief to the thread details");
   assert.equal(ana.focused(), "More for Design brief");
   thread.add(BOARD);
-  await wait(5_000);
+  await wait();
   assert.deepEqual(panel.lines(), ["Pinned", "Design brief", "Others", "Release board"]);
   assert.equal(panel.find("Release board").getAttribute("href"), BOARD.url);
 
@@ -154,7 +159,7 @@ test("everybody in the thread sees a change without a reload, and it does not di
   const bens = ben.mount("right-panel-tab");
   await wait();
   await bens.press("Pin Design brief to the thread details");
-  await wait(5_000);
+  await wait();
   assert.equal(details.element.textContent, "Design brief");
   assert.deepEqual(panel.lines(), ["Pinned", "Design brief", "form"]);
   assert.equal(ana.focused(), "Address");
@@ -169,7 +174,7 @@ test("the thread details hold the pinned links and nothing else, and a press ope
   await wait();
   assert.equal(details.element.textContent, "");
   await thread.tool("pin", { url: BOARD.url, pinned: true });
-  await wait(5_000);
+  await wait();
   await details.press("Release board");
   assert.deepEqual(ana.opened, [BOARD.url]);
 });
@@ -187,7 +192,7 @@ test("the button under an answer adds the links that are not there yet, says so 
   assert.deepEqual(thread.call("list").bookmarks.map(({ title }) => title), ["Design brief", "the board", "example.com/test"]);
   // The link is removed again, so the button has something to do again.
   thread.call("remove", { url: BOARD.url });
-  await wait(5_000);
+  await wait();
   assert.ok(button.find("Bookmark the board"));
 });
 
@@ -196,7 +201,7 @@ test("no button stands under a person's message or an answer without links, and 
   const ana = openWindow(thread);
   const mine = ana.mount("message-action", answer(BRIEF.url, "user"));
   const growing = ana.mount("message-action", answer("Here is "));
-  await wait(5_000);
+  await wait();
   assert.equal(ana.calls, 0);
   growing.view.update({ thread: REF, ...answer(`Here is [the brief](${BRIEF.url})`) });
   await wait();
@@ -204,23 +209,28 @@ test("no button stands under a person's message or an answer without links, and 
   assert.equal(mine.element.querySelectorAll("button").length, 0);
 });
 
-test("all places of a window read the thread once, and none does when nobody looks or everything is closed", async () => {
-  const ana = openWindow(createThread());
+test("the places of a window share one read of the thread, and read it again only when it changes", async () => {
+  const thread = createThread();
+  const ana = openWindow(thread);
   const views = [ana.mount("right-panel-tab"), ana.mount("thread-details-widget"), ana.mount("message-action", answer(BRIEF.url))];
   await wait();
   assert.equal(ana.calls, 1);
-  await wait(5_000);
+  await wait(60_000);
+  assert.equal(ana.calls, 1);
+  thread.add(BOARD);
+  await wait();
   assert.equal(ana.calls, 2);
-  let visibility = "hidden";
-  Object.defineProperty(ana.window.document, "visibilityState", { get: () => visibility });
-  await wait(5_000);
-  assert.equal(ana.calls, 2);
-  visibility = "visible";
-  await wait(5_000);
-  assert.equal(ana.calls, 3);
+  // What changes while it reads is read once more, and not once each.
+  thread.add({ url: "https://example.com/1" });
+  await Promise.resolve();
+  for (const url of ["https://example.com/2", "https://example.com/3"]) thread.add({ url });
+  await wait();
+  assert.equal(ana.calls, 4);
+  assert.deepEqual(views[0].lines(), ["Release board", "example.com/1", "example.com/2", "example.com/3"]);
   for (const { view } of views) view.dispose();
-  await wait(20_000);
-  assert.equal(ana.calls, 3);
+  thread.add(BRIEF);
+  await wait();
+  assert.equal(ana.calls, 4);
 });
 
 test("the next person to sign in to the same window sees nothing from before", async () => {
@@ -250,7 +260,7 @@ test("a change that fails says so, and the form keeps what was typed", async () 
   assert.deepEqual(ana.notes, [{ type: "error", title: "The bookmarks were not changed.", description: "The bookmarks could not be reached. Try again." }]);
   assert.equal(panel.find("Address").value, BOARD.url);
   // A read that fails leaves the list as it is.
-  await wait(5_000);
+  await wait();
   assert.deepEqual(panel.lines(), ["Design brief", "form"]);
   assert.equal(ana.notes.length, 1);
 
@@ -269,7 +279,7 @@ test("a bookmark that somebody removes while it is edited can still be saved", a
   ana.menu.Edit();
   await panel.type("Name", "Brief, second version");
   thread.call("remove", { url: BRIEF.url });
-  await wait(5_000);
+  await wait();
   assert.equal(panel.find("Name").value, "Brief, second version");
   await panel.press("Save");
   assert.deepEqual(panel.lines(), ["Brief, second version"]);

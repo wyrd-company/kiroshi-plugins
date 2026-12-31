@@ -103,27 +103,30 @@ export function resume({ result, error }) {
 const URL_INPUT = { type: "string", description: "The link's web address." };
 const PINNED_INPUT = { type: "boolean", description: "Whether the link also stands in the thread details, which are always in view." };
 
-/** A tool that answers what `run` returns. What went wrong is an answer too, because an agent sees nothing of an error that is thrown. */
+/** A tool that answers what `run` returns, or fails with words that the agent can act on. */
 const tool = (name, description, properties, required, run) => ({
   name,
   description,
   inputSchema: { type: "object", properties, required },
-  async run(input, { kiroshi }) {
+  async run(input, { kiroshi, fail }) {
     /** Goes through the steps of `read` or `change`. */
     const follow = async (steps) => {
       let step = steps.next();
       while (!step.done) step = steps.next(await kiroshi(...step.value));
       return step.value;
     };
+    let answer;
     try {
-      return await run(input.url === undefined ? input : linkOf(input), follow);
+      answer = await run(input.url === undefined ? input : linkOf(input), follow);
     } catch (error) {
-      return error.message === NOT_A_LINK ? NOT_A_LINK : failureOf(error);
+      fail(error.message === NOT_A_LINK ? NOT_A_LINK : failureOf(error));
     }
+    return answer ?? fail(NOT_FOUND);
   },
 });
 
-const found = ({ bookmarks }, url) => bookmarks[indexOf(bookmarks, url)] ?? NOT_FOUND;
+/** The bookmark of `url`, or nothing when there is none. */
+const found = ({ bookmarks }, url) => bookmarks[indexOf(bookmarks, url)];
 
 export const tools = [
   tool(
@@ -143,6 +146,6 @@ export const tools = [
     found(await follow(change((bookmarks) => pin(bookmarks, url, pinned))), url),
   ),
   tool("remove", "Remove a bookmark from this thread, for everyone in it.", { url: URL_INPUT }, ["url"], async ({ url }, follow) =>
-    indexOf((await follow(change((bookmarks) => remove(bookmarks, url)))).before, url) < 0 ? NOT_FOUND : "Removed.",
+    indexOf((await follow(change((bookmarks) => remove(bookmarks, url)))).before, url) < 0 ? undefined : "Removed.",
   ),
 ];

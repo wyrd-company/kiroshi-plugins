@@ -319,6 +319,9 @@
           ],
           "thread": "required"
         }
+      ],
+      "sharedReads": [
+        "wyrd.bookmarks/v1/list"
       ]
     }
   }

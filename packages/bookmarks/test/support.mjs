@@ -10,7 +10,7 @@ export const manifest = JSON.parse(readFileSync(new URL("../package.json", impor
  */
 export function createThread() {
   let stored = { key: "bookmarks", exists: false, revision: null, value: null };
-  const thread = { meanwhile: null, offline: false, add, tool, call, host };
+  const thread = { meanwhile: null, offline: false, listeners: new Set(), add, tool, call, host };
 
   function host(operation, input) {
     if (thread.offline) throw Object.assign(new Error("private detail"), { code: "unavailable" });
@@ -23,6 +23,7 @@ export function createThread() {
     if (input.expectedRevision !== stored.revision) return { written: false, current: structuredClone(stored) };
     if (JSON.stringify(input.value).length > 64 * 1024) throw Object.assign(new Error("private detail"), { code: "invalid_input" });
     stored = { key: input.key, exists: true, revision: (stored.revision ?? 0) + 1, value: structuredClone(input.value) };
+    for (const listener of thread.listeners) listener();
     return { key: input.key, written: true, revision: stored.revision };
   }
 
@@ -43,7 +44,10 @@ export function createThread() {
     return call("add", { links }).bookmarks;
   }
   function tool(name, input = {}) {
-    return tools.find((each) => each.name === name).run(input, { kiroshi: async (operation, value) => host(operation, value) });
+    const fail = (message) => {
+      throw new Error(message);
+    };
+    return tools.find((each) => each.name === name).run(input, { fail, kiroshi: async (operation, value) => host(operation, value) });
   }
   return thread;
 }

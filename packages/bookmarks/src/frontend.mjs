@@ -4,8 +4,6 @@
 // details have the pinned ones, and the button under an answer has the links that are not there yet.
 
 const PLUGIN_ID = "wyrd.bookmarks";
-/** Kiroshi does not say when a thread's data changes, so what others do shows after this long. */
-const REFRESH_MS = 5_000;
 const CONFIRMATION_MS = 2_000;
 const TITLE_MAX_LENGTH = 200;
 
@@ -37,7 +35,7 @@ function knownOf({ signInSignal }, thread) {
   if (!signIns.has(signInSignal)) signIns.set(signInSignal, new Map());
   const threads = signIns.get(signInSignal);
   const key = JSON.stringify([thread.environmentId, thread.threadId]);
-  if (!threads.has(key)) threads.set(key, { bookmarks: null, revision: -1, views: new Set(), following: false, wake: () => {} });
+  if (!threads.has(key)) threads.set(key, { bookmarks: null, revision: -1, views: new Set(), isReading: false, isStale: false });
   return threads.get(key);
 }
 
@@ -52,40 +50,37 @@ function take(known, { bookmarks, revision }) {
   for (const view of [...known.views]) view.draw();
 }
 
-/** Reads the bookmarks again and again for as long as a view shows them in a window that can be seen. */
-async function follow(known) {
-  if (known.following) return;
-  known.following = true;
-  while (known.views.size > 0) {
-    const view = [...known.views].find(({ element }) => element.ownerDocument.visibilityState !== "hidden");
+/** Reads the bookmarks once, however many views ask meanwhile, and once more when they change during that. */
+async function read(known) {
+  known.isStale = true;
+  if (known.isReading) return;
+  known.isReading = true;
+  while (known.isStale && known.views.size > 0) {
+    // All views hear of the same change, one after the other.
+    await null;
+    known.isStale = false;
+    const [view] = known.views;
+    if (!view) break;
     try {
-      if (view) take(known, await call(view, "list"));
+      take(known, await call(view, "list"));
     } catch (error) {
-      // The view that asked went away, and another one can ask at once.
-      if (view.signal.aborted) continue;
-      if (known.bookmarks === null) for (const each of [...known.views]) each.fail?.(error);
+      // The view that asked is gone, so another one asks.
+      if (view.signal.aborted) known.isStale = true;
+      else if (known.bookmarks === null) for (const each of [...known.views]) each.fail?.(error);
     }
-    if (known.views.size === 0) break;
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, REFRESH_MS);
-      known.wake = () => (clearTimeout(timer), resolve());
-    });
   }
-  known.following = false;
+  known.isReading = false;
 }
 
-/** Calls `draw` on every change of the thread's bookmarks until the view ends. */
-function watch({ element, scope: { thread }, signal, host }, { draw, fail }) {
+/** Calls `draw` on every change of the thread's bookmarks, whoever makes it, until the view ends. */
+function watch({ scope: { thread }, signal, host }, { draw, fail }) {
   const known = knownOf(host, thread);
-  const view = { element, thread, signal, host, known, draw, fail };
-  const isFirst = known.views.size === 0;
+  const view = { thread, signal, host, known, draw, fail };
   known.views.add(view);
-  signal.addEventListener("abort", () => {
-    known.views.delete(view);
-    if (known.views.size === 0) known.wake();
-  }, { once: true });
-  if (isFirst) known.wake();
-  void follow(known);
+  signal.addEventListener("abort", () => known.views.delete(view), { once: true });
+  host.onDataChange({ owner: "thread", thread }, () => void read(known));
+  // While another view shows the thread, what is known is up to date.
+  if (known.views.size === 1 || (known.bookmarks === null && !known.isReading)) void read(known);
   return view;
 }
 

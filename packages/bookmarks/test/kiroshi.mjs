@@ -106,10 +106,10 @@ test("two people and the agents of a thread share its bookmarks, and another thr
 
   assert.equal(await agent.use("bookmarks_remove", { url: pull }), "Removed.");
   assert.equal((await press(guest, "list")).some(({ url }) => url === pull), false);
-  assert.equal(await agent.use("bookmarks_pin", { url: pull, pinned: true }), "No bookmark in this thread has that address.");
-  t.diagnostic(`an agent that leaves out the title is told: ${await agent.use("bookmarks_add", { url: board }).catch(({ message }) => message)}`);
+  await assert.rejects(agent.use("bookmarks_pin", { url: pull, pinned: true }), /No bookmark in this thread has that address\./u);
+  await assert.rejects(agent.use("bookmarks_add", { url: board }), /`title` is missing/u);
 
-  const started = performance.now();
-  for (let read = 0; read < 10; read += 1) await press(owner, "list");
-  t.diagnostic(`one read of the list takes ${Math.round((performance.now() - started) / 10)} ms`);
+  // Many windows hear of a change and read at once. None of them is refused.
+  const reads = await Promise.all(Array.from({ length: 60 }, (_, index) => press(index % 2 ? owner : guest, "list")));
+  assert.ok(reads.every((bookmarks) => bookmarks.length === 7));
 });
