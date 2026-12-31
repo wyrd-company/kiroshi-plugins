@@ -22,6 +22,26 @@ export const THREADS = {
   "delegated with another long name": `${DELEGATED}-${"find%20out%20why%20".repeat(12)}2`,
 };
 
+/**
+ * Who a new thread "d" gets its identity from, when it came from "c", which came from "b", which came from "a". The
+ * trigger, opening the thread and the helper in front of git keep to the same rule. `records` is what the threads
+ * have when "d" begins, and nobody else has one.
+ */
+const own = (name) => ({ version: 2, name, defaultEmail: `${name}@example.com`, boundAt: "2026-12-31T10:00:00.000Z", sourceTarget: { kind: "agent" } });
+const { sourceTarget: _none, ...another } = own("bot");
+export const CHAINS = {
+  "the direct parent counts": { records: { c: own("carol"), b: own("ben"), a: own("ana") }, from: "carol" },
+  "a parent without a record passes on its own parent's": { records: { b: own("ben"), a: own("ana") }, from: "ben" },
+  "so do two of them": { records: { a: own("ana") }, from: "ana" },
+  "nobody has one": { records: {}, from: null },
+  "another program's record is for its thread alone": { records: { c: another, a: own("ana") }, from: null },
+  "and ends the search further back too": { records: { b: another, a: own("ana") }, from: null },
+  "a damaged record ends the search": { records: { c: "{", b: own("ben"), a: own("ana") }, from: null },
+  "and so does one that lacks a name": { records: { b: { version: 2 }, a: own("ana") }, from: null },
+  "a thread that somebody switched passes on what it has now": { records: { c: own("carol"), a: own("ana") }, from: "carol" },
+};
+export const toText = (record) => (typeof record === "string" ? record : `${JSON.stringify(record, null, 2)}\n`);
+
 /** The settings of two people. */
 export const ANA = {
   name: 'Ana "Ace" O\'Neil \\ Lee',
@@ -30,6 +50,7 @@ export const ANA = {
   sshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly ana@laptop",
 };
 export const BEN = { name: "Ben Ito", defaultEmail: "ben@example.com" };
+export const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyOfBen ben@laptop";
 
 export function scratchDirectory(t) {
   const path = mkdtempSync(join(tmpdir(), "git-identity-"));

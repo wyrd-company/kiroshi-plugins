@@ -19,54 +19,71 @@ class Refusal extends Error {
 function* readSettings() {
   const { result, error } = yield { operation: "config.read", input: {} };
   if (error) throw new Refusal("settings_unavailable", "Your Kiroshi settings could not be read. Try again.");
-  return result.settings;
+  return { settings: result.settings, owner: result.owner ?? {} };
 }
 
-/** The threads that this one came from, the nearest first: the one that it was forked or delegated from, and the first of all. */
-function* readParents(threadId) {
-  const { result } = yield { operation: "thread.read", input: { only: "thread" } };
-  // A new thread gets its identity before T3 Code has the thread, and a server can be too busy to say.
-  const { parentThreadId, rootThreadId } = result?.thread?.lineage ?? {};
-  return parentThreadId ? [...new Set([parentThreadId, rootThreadId])].filter((parent) => parent && parent !== threadId) : [];
+/**
+ * The thread that this one was forked or delegated from, or `null`. T3 Code names the first of all threads too, which
+ * is no help: a thread between them can belong to somebody else, and only the store knows of those.
+ */
+function* readParent() {
+  const { result, error } = yield { operation: "thread.read", input: { only: "thread" } };
+  // Whether it came from another one is not known then, and a guess would stay.
+  if (["unavailable", "timeout", "interrupted"].includes(error?.code)) throw new Refusal("server_unavailable", "T3 Code on this server did not say where the thread came from. Try again.");
+  // A new thread gets its identity before T3 Code has the thread, which is another error.
+  return result?.thread?.lineage?.parentThreadId ?? null;
 }
 
-/** The identity in a person's settings, or `null` while they have no name or email. */
-function identityOf({ name = "", defaultEmail, emailOverrides = {}, sshPublicKey }) {
+/** Which settings a person still has to enter before a thread can have their identity. */
+const missingOf = ({ settings, owner }) =>
+  ["name", "defaultEmail", ...(owner.sshKeyOptional === true ? [] : ["sshPublicKey"])].filter((key) => !settings[key]?.trim());
+
+/** The identity in a person's settings, which has to be complete. */
+function identityOf({ name, defaultEmail, emailOverrides = {}, sshPublicKey: entered = "" }) {
+  const sshPublicKey = entered.trim();
   // A line break or a tab would need a JSON escape that the shim does not read.
   const identity = { name: name.replace(/\s+/gu, " ").trim(), defaultEmail, ...(sshPublicKey && { sshPublicKey }) };
-  if (!identity.name || !defaultEmail) return null;
   // The shim looks for a remote's owner and host in lowercase, and reads no empty object.
   const overrides = Object.entries(emailOverrides).map(([key, email]) => [key.trim().toLowerCase(), email]);
   if (overrides.length > 0) identity.emailOverrides = Object.fromEntries(overrides);
   return identity;
 }
 
-/** What a thread has, and whether that is what the caller's settings say now. */
-function answer(store, threadId, mine) {
+/** The caller's own identity, or `null` with what is missing. */
+function* readMine() {
+  const read = yield* readSettings();
+  const missing = missingOf(read);
+  return { mine: missing.length === 0 ? identityOf(read.settings) : null, missing };
+}
+
+/** What a thread has, whether that is what the caller's settings say now, and what the caller has to enter to give it theirs. */
+function answer(store, threadId, { mine, missing }) {
   const record = store.read(threadId);
-  return { identity: summarize(record), isMine: record !== null && mine !== null && store.holds(record, mine) };
+  // The helper says it to the agent whose commit it stops.
+  if (!record && missing.length > 0) store.wait(threadId, { missing });
+  return { identity: summarize(record), isMine: record !== null && mine !== null && store.holds(record, mine), missing };
 }
 
 function* getThreadIdentity({ thread: { threadId } }) {
-  const mine = identityOf(yield* readSettings());
-  return answer(createThreadStore(process.env), threadId, mine);
+  return answer(createThreadStore(process.env), threadId, yield* readMine());
 }
 
 function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread: { threadId } }) {
   const store = createThreadStore(process.env);
-  const mine = identityOf(yield* readSettings());
+  const own = yield* readMine();
+  const { mine } = own;
   const replace = input.replace === true;
-  if (!replace && !store.read(threadId)) store.takeOver(threadId, yield* readParents(threadId));
+  if (!replace && !store.read(threadId)) store.takeOver(threadId, yield* readParent());
   if (mine && (replace || !store.read(threadId))) {
     store.write(threadId, mine, { replace, sourceTarget: { kind: "agent", agentId, environmentId } });
   }
-  return answer(store, threadId, mine);
+  return answer(store, threadId, own);
 }
 
 /** Runs for each new thread, without a person. A thread that nobody opens gets an identity from the one that it came from. */
 function* onThreadCreated({ thread: { threadId } }) {
   const store = createThreadStore(process.env);
-  if (!store.read(threadId)) store.takeOver(threadId, yield* readParents(threadId));
+  if (!store.read(threadId)) store.takeOver(threadId, yield* readParent());
   return { isBound: store.read(threadId) !== null };
 }
 

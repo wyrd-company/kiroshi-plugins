@@ -335,6 +335,7 @@ run_git() {
 # shellcheck source=shim/thread-file
 . "$self_dir/thread-file" || exit
 thread_file=$state_dir/threads/$(thread_file_name "$T3CODE_THREAD_ID").json
+waiting_file=$state_dir/waiting/${thread_file##*/}
 
 record=none
 if [ -r "$thread_file" ]; then
@@ -373,7 +374,17 @@ if [ "$record" != readable ]; then
       echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
       echo '     Ask the user to open this thread in T3 Code, which gives it their identity, then run the command again.'
       echo '     If it still has none, the row of Git Identity in the thread details says why and what to do.'
-      echo '     If they have not entered their name, email and SSH key, they do that first in Settings → Plugins → Git Identity.'
+      missing=''
+      if [ -r "$waiting_file" ]; then
+        if grep -q '^    "name"' "$waiting_file"; then missing+=', their name'; fi
+        if grep -q '^    "defaultEmail"' "$waiting_file"; then missing+=', their email'; fi
+        if grep -q '^    "sshPublicKey"' "$waiting_file"; then missing+=', their SSH public key'; fi
+      fi
+      if [ -n "$missing" ]; then
+        echo "     Whoever opened it last has to enter ${missing#, } first, in Settings → Plugins → Git Identity."
+      else
+        echo '     If they have not entered their name, email and SSH key, they do that first in Settings → Plugins → Git Identity.'
+      fi
       if [ -w "$state_dir/threads" ]; then
         echo '     A thread that another thread started can take its identity: kiroshi-git-identity copy --from <parent-thread-id>'
       fi

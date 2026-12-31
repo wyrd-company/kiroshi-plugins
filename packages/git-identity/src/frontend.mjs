@@ -19,21 +19,30 @@ const USE_MINE = icon('<path d="m16 11 2 2 4-4"/><path d="M16 21v-2a4 4 0 0 0-4-
 const AGAIN = icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>');
 
 const settingsOf = (host) => host.getSettings()?.effective ?? {};
-/** What the person has entered, as the server summarizes it, or `null` while a commit would lack something. */
+/**
+ * What the person has entered, as the server summarizes it, or `null` while a commit would lack something. Only the
+ * server knows whether the owner lets people go on without a key.
+ */
 function mineOf(host) {
   const { name, defaultEmail, sshPublicKey } = settingsOf(host);
-  return name && defaultEmail ? { name, defaultEmail, hasSshKey: Boolean(sshPublicKey) } : null;
+  const hasSshKey = Boolean(sshPublicKey?.trim());
+  return name && defaultEmail && (hasSshKey || windowOf(host)?.missing?.length === 0) ? { name, defaultEmail, hasSshKey } : null;
 }
-const bindsByItself = (host) => mineOf(host) !== null && settingsOf(host).autoApplyMode !== "manual";
+const bindsByItself = (host) => host.getSettings() !== null && settingsOf(host).autoApplyMode !== "manual";
 
 // --- What this window knows of each thread --------------------------------------------------------------
 
 /** Another sign-in has another signal, and so starts with nothing. */
 const signIns = new WeakMap();
+/** The sign-in of now, for a thread's menu, to which Kiroshi gives no signal. */
+let present = null;
 const keyOf = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 
-function windowOf({ signInSignal }) {
-  if (!signIns.has(signInSignal)) signIns.set(signInSignal, { threads: new Map(), fields: new Set() });
+/** What a window knows in the sign-in of `signInSignal`, or `null` in one that has ended or that nobody has told of. */
+function windowOf({ signInSignal = present }) {
+  if (!signInSignal || (signInSignal === present && present.aborted)) return null;
+  present = signInSignal;
+  if (!signIns.has(signInSignal)) signIns.set(signInSignal, { threads: new Map(), fields: new Set(), missing: null });
   return signIns.get(signInSignal);
 }
 
@@ -58,8 +67,10 @@ function draw(known) {
   for (const view of [...known.views]) view.draw?.();
 }
 
-function take(known, answer) {
+function take(known, host, answer) {
   Object.assign(known, { answer, failure: null });
+  const here = windowOf(host);
+  if (here) here.missing = answer.missing;
   draw(known);
   for (const field of [...known.fields]) field(known.thread, answer.identity);
 }
@@ -74,6 +85,7 @@ function fail(known, title, error, retry) {
 function describe({ code, reason }) {
   if (reason === "incompatible") return "The Kiroshi Agent on this server is too old for Git Identity. A service owner has to update it.";
   if (reason === "no_pairing") return "Kiroshi is not connected to this server for you. The page of Git Identity in Settings → Plugins says why.";
+  if (code === `${PLUGIN_ID}/server_unavailable`) return "T3 Code on this server is busy or away. Try again in a moment.";
   if (code === `${PLUGIN_ID}/settings_unavailable`) return "Your name and email could not be read. Try again.";
   if (code === `${PLUGIN_ID}/folder_unavailable`) return "Git Identity cannot use its folder on this server. Tell whoever runs the server.";
   if (["unavailable", "timeout", "interrupted"].includes(code)) return "The server did not answer. Try again. If that does not help, tell whoever runs it that its Kiroshi Agent is away.";
@@ -89,7 +101,7 @@ function refresh(known) {
       if (!view.isStarted || view.signal.aborted) continue;
       const binds = bindsByItself(view.host);
       try {
-        return take(known, await call(view, known, binds ? "bind-thread-identity" : "get-thread-identity"));
+        return take(known, view.host, await call(view, known, binds ? "bind-thread-identity" : "get-thread-identity"));
       } catch (error) {
         // The view that asked is gone, so another one asks.
         if (view.signal.aborted) continue;
@@ -119,13 +131,13 @@ async function press(known, work) {
 const switchToMine = (known, { host, signal }) =>
   press(known, async () => {
     try {
-      take(known, await enqueue(known, () => call({ host, signal }, known, "bind-thread-identity", { replace: true })));
+      take(known, host, await enqueue(known, () => call({ host, signal }, known, "bind-thread-identity", { replace: true })));
     } catch (error) {
-      if (!signal.aborted) fail(known, "Git identity not saved", error, () => switchToMine(known, { host, signal }));
+      if (!signal.aborted) fail(known, "Git identity not saved", error, (view) => switchToMine(known, view));
     }
   });
 
-const canSwitch = (known, host) => Boolean(known.answer) && !known.answer.isMine && mineOf(host) !== null;
+const canSwitch = ({ answer }) => answer?.missing.length === 0 && !answer.isMine;
 
 /** Follows the thread of a place until the place ends, and calls `drawn` whenever there is something new to show. */
 function follow({ scope, host, signal }, drawn) {
@@ -154,6 +166,14 @@ function follow({ scope, host, signal }, drawn) {
 const shownIdentity = ({ known, isStarted }, host) => known.answer?.identity ?? (!isStarted && bindsByItself(host) ? mineOf(host) : null);
 
 // --- The places -----------------------------------------------------------------------------------------
+
+/** What a person still has to enter, on the row and in its tooltip. */
+function lacking(missing) {
+  const NAMES = { name: "your name", defaultEmail: "your email", sshPublicKey: "your SSH public key" };
+  const LABELS = { name: "Git name missing", defaultEmail: "Git email missing", sshPublicKey: "SSH key missing" };
+  const words = new Intl.ListFormat("en").format(missing.map((key) => NAMES[key]));
+  return { label: missing.length === 1 ? LABELS[missing[0]] : "Git identity not entered", words };
+}
 
 function mountRow(context) {
   const { element, host, signal } = context;
@@ -185,14 +205,18 @@ function mountRow(context) {
     return button;
   }
 
-  function rowFor({ known, identity, isOpen }) {
+  function rowFor({ known, identity, missing, isOpen }) {
     if (known.failure) {
       const { title, reason, retry } = known.failure;
-      return parts.row({ icon: COMMIT, tone: "warning", label: title, title: reason, action: actionFor(known, "Try again", AGAIN, () => void retry()) });
+      return parts.row({ icon: COMMIT, tone: "warning", label: title, title: reason, action: actionFor(known, "Try again", AGAIN, () => void retry({ host, signal })) });
     }
-    const action = canSwitch(known, host) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : {};
+    const action = canSwitch(known) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : {};
     if (identity) {
       return parts.row({ icon: COMMIT, label: identity.name, title: `Commits as ${identity.name}`, details: details(identity), expanded: isOpen, ...action });
+    }
+    if (missing.length > 0) {
+      const { label, words } = lacking(missing);
+      return parts.row({ icon: COMMIT, tone: "warning", label, title: `Commits in this thread are refused until you enter ${words}. Press to do that in Settings.`, activate: () => host.openSettings() });
     }
     // The person decides by hand which threads get their identity.
     return parts.row({ icon: COMMIT, label: "No Git identity", ...action });
@@ -202,15 +226,17 @@ function mountRow(context) {
     if (!view) return;
     const { known } = view;
     const identity = shownIdentity(view, host);
-    const isEmpty = !identity && !known.failure && !canSwitch(known, host);
-    const now = isEmpty ? "" : JSON.stringify([keyOf(known.thread), identity, known.failure, canSwitch(known, host), known.isBusy]);
+    // A new thread waits for the same as the others. Until a server has answered, there is nothing to say.
+    const missing = known.answer?.missing ?? (view.isStarted ? null : windowOf(host)?.missing) ?? [];
+    const isEmpty = !identity && !known.failure && missing.length === 0 && !canSwitch(known);
+    const now = isEmpty ? "" : JSON.stringify([keyOf(known.thread), identity, known.failure, canSwitch(known), missing, known.isBusy]);
     if (now === shown) return;
     const isSameThread = shown !== "" && now !== "" && JSON.parse(shown)[0] === JSON.parse(now)[0];
     const isOpen = isSameThread && element.querySelector("[aria-expanded]")?.ariaExpanded === "true";
     const focused = element.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
     const hadFocus = element.contains(document.activeElement);
     shown = now;
-    element.replaceChildren(...(isEmpty ? [] : [rowFor({ known, identity, isOpen })]));
+    element.replaceChildren(...(isEmpty ? [] : [rowFor({ known, identity, missing, isOpen })]));
     if (!hadFocus) return;
     const buttons = [...element.querySelectorAll("button")];
     (buttons.find(({ ariaLabel }) => ariaLabel && ariaLabel === focused) ?? buttons[0])?.focus();
@@ -243,8 +269,8 @@ function mountBelow(context) {
 }
 
 function menuItems({ scope: { thread }, host, signal }) {
-  const known = knownOf(host, thread);
-  if (!known.answer?.identity || !canSwitch(known, host)) return [];
+  const known = windowOf(host)?.threads.get(keyOf(thread));
+  if (!known?.answer?.identity || !canSwitch(known)) return [];
   return [{
     title: "Use my Git identity",
     icon: COMMIT,
@@ -322,11 +348,9 @@ function observeThreads(context) {
     outcomes.forEach(({ reason }, index) => {
       if (!reason) return;
       console.warn("Git Identity: the thread list could not be read.", reason.code, reason.reason ?? "", reason.message);
-      // They are asked about again once the list or the servers change.
+      // They are asked about again once the list or the servers change. A field that says it failed would stop.
       for (const thread of byServer[index][1]) asked.delete(keyOf(thread));
     });
-    const failed = outcomes.filter(({ status }) => status === "rejected");
-    if (failed.length > 0 && failed.length === outcomes.length && values.size === 0) sink.fail(describe(failed[0].reason));
   }
 
   const { fields } = windowOf(context);

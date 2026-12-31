@@ -129,6 +129,7 @@ from=$threads/$(thread_file_name "$3").json
 to=$threads/$(thread_file_name "$T3CODE_THREAD_ID").json
 
 [ -r "$from" ] || fail "thread $3 has no Git identity on this server that this account can read."
+grep -q '^  "sourceTarget": {$' "$from" || fail "another program gave thread $3 its Git identity, for that thread alone. Open this thread in T3 Code instead."
 [ -w "$threads" ] || fail "this account cannot write to $threads. Use \"Use my identity\" in the thread details instead."
 
 # Publish the complete copy with a hard link, which fails instead of replacing an identity.

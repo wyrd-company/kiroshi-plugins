@@ -9,10 +9,11 @@ import { Window } from "happy-dom";
 import { frontendExtensions } from "../../../scripts/kiroshi-contracts.mjs";
 import { invoke, resume } from "../src/backend.mjs";
 import plugin from "../src/frontend.mjs";
-import { ANA, BEN, manifest, scratchDirectory, THREADS } from "./support.mjs";
+import { ANA, BEN as BENS_NAMES, KEY, manifest, scratchDirectory, THREADS } from "./support.mjs";
 
 const { createRegistry, hostView, hostThreadField, fieldDisplayText } = frontendExtensions;
 const SERVER = { kind: "agent", agentId: "agent-1", environmentId: "env-a" };
+const BEN = { ...BENS_NAMES, sshPublicKey: KEY };
 const CAROL = { name: "Carol Diaz", defaultEmail: "carol@example.com", sshPublicKey: "ssh-ed25519 AAAACarol" };
 const refTo = (threadId) => ({ environmentId: SERVER.environmentId, threadId });
 const failure = (code, reason) => Object.assign(new Error("The request does not match the declared API version's schema."), { code, reason });
@@ -33,8 +34,12 @@ function createServer(t) {
   process.env.KIROSHI_GIT_IDENTITY_STATE_DIR = state;
   const server = {
     calls: [],
+    /** What the owner set, as Kiroshi gives it to the backend. No window sees it. */
+    owner: {},
     /** Called with each call before it is answered. It can throw what Kiroshi answers, or wait. */
     before: async () => {},
+    /** Called with each answer before it arrives. */
+    after: async () => {},
     names: () => server.calls.map(({ name }) => name),
     bind: (threadId, settings) => run("bind-thread-identity", { threadId, settings, input: { replace: true } }),
     ownerOf: (threadId) => run("get-thread-identity", { threadId, settings: {} }).identity?.name ?? null,
@@ -43,7 +48,7 @@ function createServer(t) {
   function run(name, { threadId, settings, input = {} }) {
     let reply = invoke({ operation: `wyrd.git-identity/v1/${name}`, input, target: SERVER, ...(threadId === undefined ? {} : { thread: refTo(threadId) }) });
     // T3 Code has no parent for these threads.
-    while (reply[0] === 1) reply = resume({ result: reply[1].operation === "thread.read" ? { thread: {} } : { settings, owner: {} } });
+    while (reply[0] === 1) reply = resume({ result: reply[1].operation === "thread.read" ? { thread: {} } : { settings, owner: server.owner } });
     assert.equal(reply[0], 0);
     return structuredClone(reply[1]);
   }
@@ -82,6 +87,7 @@ function openWindow(server, settings) {
     onSettingsChange: subscribe("settings"),
     activeTargets: () => [SERVER],
     onActiveTargetsChange: subscribe("targets"),
+    // Kiroshi's host for a view and a check has the signal of the sign-in, and its host for a menu does not.
     async callOperation(operation, { target, thread, input, signal }) {
       const name = operation.split("/").at(-1);
       // As Kiroshi's API takes it.
@@ -94,7 +100,9 @@ function openWindow(server, settings) {
       await settle();
       await server.before(call);
       if (signal?.aborted) throw failure("cancelled");
-      return { callId: "c", result: server.run(name, { ...call, settings: person.settings ?? {} }) };
+      const result = server.run(name, { ...call, settings: person.settings ?? {} });
+      await server.after(call);
+      return { callId: "c", result };
     },
   };
 
@@ -106,10 +114,11 @@ function openWindow(server, settings) {
   };
   const createParts = () => ({
     iconButton: (title, _icon, press) => button(title, press),
-    row({ label, title, tone, details, expanded, action }) {
+    row({ label, title, tone, details, expanded, action, activate }) {
       const row = document.createElement("div");
       row.dataset.row = "";
-      const main = document.createElement(details ? "button" : "span");
+      const main = document.createElement(details || activate ? "button" : "span");
+      if (activate) main.addEventListener("click", activate);
       main.textContent = label;
       main.title = title ?? label;
       row.append(main);
@@ -173,9 +182,17 @@ function openWindow(server, settings) {
   }
 
   function menu(threadId) {
+    const opened = new AbortController();
     const [{ contribution }] = person.registry.contributions("thread-menu");
-    const items = contribution.items({ scope: { thread: refTo(threadId), project: null, isServerThread: true }, host: { ...host, signInSignal: person.signOut.signal }, signal: new AbortController().signal });
-    return Object.fromEntries(items.map(({ title, run }) => [title, run]));
+    const items = contribution.items({ scope: { thread: refTo(threadId), project: null, isServerThread: true }, host, signal: opened.signal });
+    // Kiroshi ends the signal of a menu once the chosen entry has run.
+    return Object.fromEntries(items.map(({ title, run }) => [title, async () => {
+      try {
+        await run();
+      } finally {
+        opened.abort();
+      }
+    }]));
   }
 
   async function send(threadId, signal = new AbortController().signal) {
@@ -248,7 +265,7 @@ test("the row opens to the email and the key, and stays open while the thread's 
   const carol = openWindow(server, CAROL);
   const { row } = await carol.open("one");
   await row.press("Ben Ito");
-  assert.equal(row.text, "Ben Ito [Use my identity] Email ben@example.com SSH key Not set");
+  assert.equal(row.text, "Ben Ito [Use my identity] Email ben@example.com SSH key Set");
   await row.press("Use my identity");
   assert.equal(row.text, "Carol Diaz Email carol@example.com SSH key Set");
   assert.equal(carol.focused(), "Carol Diaz");
@@ -303,6 +320,7 @@ test("a failure says in a person's words what failed and why, and one press trie
     timeout: [[], /did not answer\. Try again/u],
     denied: [["no_pairing"], /not connected to this server for you/u],
     "wyrd.git-identity/folder_unavailable": [[], /cannot use its folder on this server\. Tell whoever runs the server/u],
+    "wyrd.git-identity/server_unavailable": [[], /busy or away\. Try again in a moment/u],
     "wyrd.git-identity/settings_unavailable": [[], /Your name and email could not be read/u],
   };
   warnings.length = 0;
@@ -358,21 +376,53 @@ test("a switch that fails says so, and trying again finishes it", async (t) => {
   assert.equal(server.ownerOf("one"), "Carol Diaz");
 });
 
-test("one press switches once, and an older answer never brings the previous name back", async (t) => {
+test("trying again works after the place or the menu that failed is gone", async (t) => {
+  const server = createServer(t);
+  server.bind("one", BEN);
+  const carol = openWindow(server, CAROL);
+  const first = await carol.open("one");
+  server.before = async () => { throw failure("timeout"); };
+  await carol.menu("one")["Use my Git identity"]();
+  assert.equal(first.row.text, "! Git identity not saved [Try again]");
+  assert.equal(carol.notes.length, 0);
+  server.before = async () => {};
+  await first.row.press("Try again");
+  assert.equal(first.row.text, "Carol Diaz");
+
+  server.bind("two", BEN);
+  const second = await carol.open("two");
+  server.before = async () => { throw failure("timeout"); };
+  await second.row.press("Use my identity");
+  second.row.close();
+  // The thread details close and open again.
+  const again = carol.mount("thread-details-widget", "two");
+  await wait();
+  assert.equal(again.text, "! Git identity not saved [Try again]");
+  await again.press("Try again");
+  assert.equal(again.text, "! Git identity not saved [Try again]");
+  server.before = async () => {};
+  await again.press("Try again");
+  assert.equal(again.text, "Carol Diaz");
+});
+
+test("one press switches once, and an answer from before it never brings the previous name back", async (t) => {
   const server = createServer(t);
   server.bind("one", BEN);
   const carol = openWindow(server, CAROL);
   const { row } = await carol.open("one");
   const gates = [];
-  server.before = () => new Promise((answer) => gates.push(answer));
+  // The server has its answer at once, and it is under way for a while.
+  server.after = () => new Promise((arrive) => gates.push(arrive));
   server.calls.length = 0;
   carol.changeServers();
+  await wait();
   row.button("Use my identity").click();
   row.button("Use my identity").click();
   carol.changeServers();
   for (let turn = 0; turn < 4; turn += 1) {
     await wait();
-    gates.shift()?.();
+    // The last call that was made arrives first.
+    gates.pop()?.();
   }
   await wait();
   assert.equal(row.text, "Carol Diaz");
@@ -400,6 +450,36 @@ test("who chose binding at creation in an earlier version gets it when a thread 
   assert.equal((await ben.open("one")).row.text, "Ben Ito");
 });
 
+test("the row says what a person still has to enter, and leads there", async (t) => {
+  const server = createServer(t);
+  server.bind("carols", CAROL);
+  // Whoever 0.3.0 let go on without a key.
+  const ben = openWindow(server, { ...BEN, sshPublicKey: "  " });
+  const { row } = await ben.open("one");
+  assert.equal(row.text, "! SSH key missing");
+  assert.equal(row.tooltip, "Commits in this thread are refused until you enter your SSH public key. Press to do that in Settings.");
+  assert.equal(server.ownerOf("one"), null);
+  await row.press("SSH key missing");
+  assert.equal(ben.opened, 1);
+  // A new thread will want the same, and somebody else's thread is no business of theirs.
+  assert.equal((await ben.open("draft", { isServerThread: false })).row.text, "! SSH key missing");
+  assert.equal((await ben.open("carols")).row.text, "Carol Diaz");
+  assert.deepEqual(Object.keys(ben.menu("carols")), []);
+
+  // An owner lets people go on without one, or the person enters it.
+  server.owner = { sshKeyOptional: true };
+  ben.changeServers();
+  await wait();
+  assert.equal(row.text, "Ben Ito");
+  assert.equal((await ben.open("draft-2", { isServerThread: false })).row.text, "Ben Ito");
+  server.owner = {};
+  const later = await ben.open("two");
+  assert.equal(later.row.text, "! SSH key missing");
+  ben.saveSettings(BEN);
+  await wait();
+  assert.equal(later.row.text, "Ben Ito");
+});
+
 test("without a person's details the row shows only what a thread has, and entering them is enough", async (t) => {
   const server = createServer(t);
   server.bind("bound", BEN);
@@ -407,10 +487,9 @@ test("without a person's details the row shows only what a thread has, and enter
   const carol = openWindow(server, null);
   assert.equal((await carol.open("bound")).row.text, "Ben Ito");
   const { row } = await carol.open("one");
-  assert.equal(row.text, "");
   carol.saveSettings({ name: "Carol Diaz" });
   await wait();
-  assert.equal(row.text, "");
+  assert.equal(row.text, "! Git identity not entered");
   carol.saveSettings(CAROL);
   await wait();
   assert.equal(row.text, "Carol Diaz");
@@ -422,12 +501,18 @@ test("without a person's details the row shows only what a thread has, and enter
 
 test("the next person to sign in to a window starts with nothing", async (t) => {
   const server = createServer(t);
+  server.bind("one", ANA);
   const window = openWindow(server, BEN);
   (await window.open("one")).close();
+  assert.deepEqual(Object.keys(window.menu("one")), ["Use my Git identity"]);
   window.signIn();
   window.settings = CAROL;
+  // Before Carol has opened anything, and after.
   assert.deepEqual(Object.keys(window.menu("one")), []);
-  assert.equal((await window.open("one")).row.text, "Ben Ito [Use my identity]");
+  (await window.open("two")).close();
+  assert.deepEqual(Object.keys(window.menu("one")), []);
+  assert.equal((await window.open("one")).row.text, `${ANA.name} [Use my identity]`);
+  assert.deepEqual(Object.keys(window.menu("one")), ["Use my Git identity"]);
 });
 
 test("below the message box stands the name of the thread's identity, and it leads to the settings", async (t) => {
@@ -484,17 +569,16 @@ test("the thread list is asked in parts that fit, about each thread once, and he
   assert.deepEqual(values().filter(Boolean), ["Ben Ito <ben@example.com>", "Carol Diaz <carol@example.com>"]);
 });
 
-test("the thread list asks again when its server is back, and says in words why it is empty", async (t) => {
+test("the thread list fills by itself once its server is back", async (t) => {
   const server = createServer(t);
   server.bind("one", BEN);
   const carol = openWindow(server, CAROL);
   server.before = async () => { throw failure("unavailable"); };
-  const broken = carol.field(["one"]);
+  const { hosted, values } = carol.field(["one", "two"]);
   await wait();
-  assert.match(broken.hosted.state.message, /The server did not answer\. Try again/u);
-
+  assert.deepEqual([hosted.state.status, values()], ["mounted", []]);
   server.before = async () => {};
-  const works = carol.field(["one"]);
+  carol.changeServers();
   await wait();
-  assert.deepEqual(works.values(), ["Ben Ito <ben@example.com>"]);
+  assert.deepEqual(values(), ["Ben Ito <ben@example.com>", null]);
 });

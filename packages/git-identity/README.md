@@ -11,12 +11,13 @@ Enter your name, email and SSH public key once. Threads that you open on a conne
 Each thread has one identity, and everyone who works in the thread sees the same one.
 
 - **A thread that you start** gets yours, before the agent gets your first message.
-- **A thread that was forked, or that an agent delegated,** takes over the identity of the thread it came from. Nobody has to open it. It keeps what it took when the other thread changes later. A record that another program wrote for one thread is not taken over.
+- **A thread that was forked, or that an agent delegated,** takes over the identity of the thread it came from. Nobody has to open it. When that thread has none, the one before it counts, and so on. It keeps what it took when the other thread changes later. A record that another program wrote for one thread is not taken over, and nothing from before it.
 - **Any other thread** without an identity gets that of the person who opens it first.
 
 The row in the thread details says as whom the thread commits. Press it for the email and whether an SSH key is set.
 
 - **The thread has somebody else's identity:** choose the button with the person and the check mark, **Use my identity**. The thread's next commits and pushes are then yours. The button also shows on your own name after you changed your details, because a thread keeps what it has until you say otherwise.
+- **The row says what is missing,** such as **SSH key missing**: you have not entered everything that a commit needs. Press the row to enter it in Settings. Until then, Git refuses to commit in this thread.
 - **The row says that the identity was not saved:** choose **Try again**. The row's tooltip says what is wrong and who can help.
 
 In the sidebar, a right click on a thread that has somebody else's identity offers **Use my Git identity** too, once you have opened the thread in this window. The menu for filtering and grouping threads can do both by Git identity.
@@ -132,7 +133,7 @@ The plugin looks at what you enter before anything is saved. A private key is re
 | Email for specific owners or hosts | Optional. An email for a repository owner, such as `acme`, or for a host, such as `gitlab.com`. An owner wins over a host. |
 | SSH public key | One OpenSSH public key: the line in the file whose name ends in `.pub`. Git asks SSH to push and pull with the matching key in the SSH agent. [The server's SSH configuration](#what-still-uses-the-servers-own-git-configuration) can make it use another. |
 
-A thread gets your identity once you have a name and an email. If your team lets you go on without an SSH public key, your pushes over SSH use the server's own SSH configuration.
+A thread gets your identity once you have a name, an email and an SSH public key. If your team lets you go on without a key, your pushes over SSH use the server's own SSH configuration.
 
 The email follows the remote that a push would go to, not always `origin`. A branch that tracks another local branch has no remote of its own, so the usual ones count: `remote.pushDefault`, then `origin`, then the only remote.
 
@@ -166,7 +167,7 @@ As the service owner, go in this order:
 
 1. Update the Kiroshi Controller, then the Kiroshi Agent on every server, to 0.7.0. The page of the plugin's update names each server that has to follow first, and 0.3.0 keeps running until then.
 2. Update the plugin.
-3. **Teams that push over HTTPS:** right after the update, turn on **Let people go on without an SSH key** on the plugin's page. Until you do, a person without a key is asked for one before T3 Code opens, if you require the plugin. The choice of required fields that you made for 0.3.0 no longer counts.
+3. **Teams that push over HTTPS:** right after the update, turn on **Let people go on without an SSH key** on the plugin's page. Until you do, nobody without a key can go on as before. If you require the plugin, they are asked for one before T3 Code opens. If you do not, the row in a thread without an identity says **SSH key missing**, and Git refuses to commit there. Threads that have an identity keep it, also one without a key. The choice of required fields that you made for 0.3.0 no longer counts.
 4. Remove `KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER` from the Agents. It has no effect any more. A thread gets its identity from the thread that it came from or from the person who opens it, whatever the server allows.
 5. Run the [helper's command](#install-the-helper-on-each-server) again on each server when you can. The helper of 0.3.0 keeps working. The new one also helps an agent whose first command is faster than Kiroshi, and finds the identity of threads with very long IDs, which some agents give to the threads that they start.
 
@@ -187,6 +188,7 @@ Versions before 0.3.0 read identities from OpenBao, Vault or an `identities` set
 | What you see | What to do |
 | --- | --- |
 | `'commit' needs a Git identity, and this T3 Code thread … has none yet` | The thread came from no other one that has an identity. Open it in T3 Code, then run the command again. If it still has no identity, the row in the thread details says why. If there is no row, enter your details in **Settings → Plugins → Git Identity**. |
+| `SSH key missing`, `Git name missing`, `Git email missing` or `Git identity not entered` in the thread details | Press the row and enter what is missing. A service owner can let people go on without an SSH key. |
 | `Git identity not saved` in the thread details | Point at the row. It says whether the server did not answer, its Kiroshi Agent is too old, or the plugin cannot use its folder there. In the last case, the Agent's account has to own the state folder and the folders `threads` and `keys` in it. |
 | `this account cannot read …` | Share the state folder, as [above](#when-the-agent-runs-under-another-account). |
 | The plugin's page still asks for the command after you ran it | Read what the command said. It has to run with the state folder that the page names. |

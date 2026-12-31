@@ -128,7 +128,8 @@
             "type": "object",
             "required": [
               "identity",
-              "isMine"
+              "isMine",
+              "missing"
             ],
             "properties": {
               "identity": {
@@ -139,6 +140,12 @@
               },
               "isMine": {
                 "type": "boolean"
+              },
+              "missing": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -158,7 +165,8 @@
             "type": "object",
             "required": [
               "identity",
-              "isMine"
+              "isMine",
+              "missing"
             ],
             "properties": {
               "identity": {
@@ -169,6 +177,12 @@
               },
               "isMine": {
                 "type": "boolean"
+              },
+              "missing": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           },

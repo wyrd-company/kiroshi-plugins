@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { createThreadStore } from "../src/thread-store.mjs";
-import { ANA, BEN, REAL_GIT_DIR, SHIM_DIR, scratchDirectory, THREADS } from "./support.mjs";
+import { ANA, BEN, CHAINS, REAL_GIT_DIR, SHIM_DIR, scratchDirectory, THREADS, toText } from "./support.mjs";
 
 const THREAD = "thread:1/a%b";
 
@@ -611,7 +611,7 @@ test("a child thread copies its parent's identity once", (t) => {
   assert.equal(run(["commit", "--allow-empty", "-m", "x"], { T3CODE_THREAD_ID: "child:2" }).status, 0);
   assert.match(who(), /ana@example\.com/u);
 
-  createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write("other", BEN, { replace: false, sourceTarget: {} });
+  createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write("other", BEN, { replace: false, sourceTarget: { kind: "agent" } });
   const refused = copy("other");
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /already has a Git identity/u);
@@ -640,68 +640,97 @@ test("a thread of any ID commits as itself and hands its identity on", (t) => {
   }
 });
 
-test("a command that is faster than Kiroshi asks T3 Code where its thread came from", (t) => {
-  const { env, home, run, state, who } = setUp(t, { threadId: "first" });
+/** A stand-in for T3 Code's command, which answers as `t3 thread show --json` of 0.1.18 does and writes down how it was called. */
+function addT3(home, parents, { waitMs = 0 } = {}) {
   const commands = join(home, "commands");
   mkdirSync(commands);
-  // As `t3 thread show --json` answers. The title and a message name another parent.
-  const parents = { "second:1": "first", third: "second:1", lost: null, stranger: "nobody" };
-  writeFileSync(join(commands, "parents.json"), JSON.stringify(parents));
   writeFileSync(join(commands, "t3"), `#!${process.execPath}
-const [, , , , threadId] = process.argv;
-const parentThreadId = require("${commands}/parents.json")[threadId];
-require("node:fs").appendFileSync("${commands}/asked", threadId + "\\n");
-if (parentThreadId === undefined) process.exit(1);
-console.log(JSON.stringify({ thread: { threadId, title: '"parentThreadId":"other"', parentThreadId }, messages: [{ text: '"parentThreadId":"other"' }], error: null }));
+const { appendFileSync } = require("node:fs");
+const words = process.argv.slice(2);
+appendFileSync(${JSON.stringify(join(commands, "asked"))}, JSON.stringify(words) + "\\n");
+const parentThreadId = (${JSON.stringify(parents)})[words[2]];
+setTimeout(() => {
+  if (parentThreadId === undefined) process.exit(1);
+  // A title and a message can hold the same words.
+  const said = '"parentThreadId":"other"';
+  console.log(JSON.stringify({ thread: { threadId: words[2], title: said, parentThreadId }, messages: words.includes("0") ? [] : [{ text: said }], error: null }));
+}, ${waitMs});
 `);
   chmodSync(join(commands, "t3"), 0o755);
+  const asked = () => (existsSync(join(commands, "asked")) ? readFileSync(join(commands, "asked"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+  return { commands, asked };
+}
+
+for (const [name, { records, from }] of Object.entries(CHAINS)) {
+  test(`where a thread came from, its first command: ${name}`, (t) => {
+    const { env, home, run, state, who } = setUp(t, { threadId: "elsewhere" });
+    const { commands } = addT3(home, { d: "c", c: "b", b: "a", a: null });
+    for (const [threadId, record] of Object.entries(records)) writeFileSync(join(state, "threads", `${threadId}.json`), toText(record));
+    const { status, stderr } = run(["commit", "--allow-empty", "-qm", "x"], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: "d" });
+    assert.equal(status, from ? 0 : 1, stderr);
+    if (from) assert.match(who(), new RegExp(`^${from} `, "u"));
+    else assert.match(stderr, /none yet/u);
+    assert.equal(existsSync(join(state, "threads", "d.json")), from !== null);
+  });
+}
+
+test("a thread keeps what its first command found, and is not looked up again", (t) => {
+  const { env, home, run, state, who } = setUp(t, { threadId: "first:1" });
+  const { commands, asked } = addT3(home, { "second:1": "first:1", lost: null });
   const store = createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state });
-  store.write("other", BEN, { replace: false, sourceTarget: { kind: "agent" } });
-  const asked = () => (existsSync(join(commands, "asked")) ? readFileSync(join(commands, "asked"), "utf8").trim().split("\n") : []);
-  const commit = (threadId, extra = {}) => run(["commit", "--allow-empty", "-qm", threadId], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: threadId, ...extra });
-
-  // Its parent has none either, and the one before does.
-  const third = commit("third");
-  assert.equal(third.status, 0, third.stderr);
+  const git = (args, threadId, PATH = `${env.PATH}:${commands}`) => run(args, { PATH, T3CODE_THREAD_ID: threadId });
+  const commit = ["commit", "--allow-empty", "-qm", "x"];
+  assert.equal(git(commit, "second:1").status, 0);
+  assert.deepEqual(asked(), [["thread", "show", "second:1", "--json", "--messages", "0"]]);
+  store.write("first:1", BEN, { replace: true, sourceTarget: { kind: "agent" } });
+  assert.equal(git(commit, "second:1").status, 0);
   assert.match(who(), /ana@example\.com/u);
-  assert.equal(store.read("third").name, ANA.name);
-  assert.deepEqual(asked(), ["third", "second:1"]);
-  // It keeps that, and is not looked up again.
-  store.write("first", BEN, { replace: true, sourceTarget: { kind: "agent" } });
-  assert.equal(commit("third").status, 0);
-  assert.match(who(), /ana@example\.com/u);
-  assert.equal(asked().length, 2);
-
-  // Commands that need no identity do not ask.
-  assert.equal(run(["status"], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: "lost" }).status, 0);
-  assert.equal(asked().length, 2);
-  for (const threadId of ["lost", "stranger", "unknown"]) assert.match(commit(threadId).stderr, /none yet/u, threadId);
-  // Without T3 Code's command it says so as before.
-  assert.match(run(["commit"], { T3CODE_THREAD_ID: "second:1" }).stderr, /none yet/u);
+  // Commands that need no identity do not ask, and without T3 Code's command Git says so as before.
+  assert.equal(git(["status"], "lost").status, 0);
+  assert.equal(asked().length, 1);
+  assert.match(git(commit, "lost", env.PATH).stderr, /none yet/u);
+  assert.equal(asked().length, 1);
 });
 
-test("a thread that may not write records uses that of its parent, and stops at one that cannot be used", { skip: process.getuid() === 0 && "root can write everything" }, (t) => {
+test("a commit waits two seconds for T3 Code and not longer, however many threads there are to ask about", (t) => {
+  const { env, home, run } = setUp(t, { threadId: "elsewhere" });
+  const { commands, asked } = addT3(home, { d: "c", c: "b", b: "a", a: null }, { waitMs: 900 });
+  const started = Date.now();
+  assert.match(run(["commit"], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: "d" }).stderr, /none yet/u);
+  const seconds = (Date.now() - started) / 1000;
+  assert.ok(seconds > 1.9 && seconds < 3, `${seconds} s`);
+  assert.ok(asked().length >= 2);
+});
+
+test("Git says what the person who opened the thread has to enter", (t) => {
+  const { run, state } = setUp(t);
+  const store = createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state });
+  const commit = () => run(["commit"], { T3CODE_THREAD_ID: "new" }).stderr;
+  store.wait("new", { missing: ["sshPublicKey"] });
+  assert.match(commit(), /has to enter their SSH public key first, in Settings → Plugins → Git Identity/u);
+  store.wait("new", { parent: "nobody" });
+  store.wait("new", { missing: ["name", "defaultEmail", "sshPublicKey"] });
+  assert.match(commit(), /has to enter their name, their email, their SSH public key first/u);
+});
+
+test("a copy takes only a record that Git Identity wrote", (t) => {
+  const { env, repo, state } = setUp(t, { threadId: "child" });
+  writeFileSync(join(state, "threads", "bot.json"), toText({ version: 2, name: "agent[bot]", defaultEmail: "agent@example.com" }));
+  rmSync(join(state, "threads", "child.json"));
+  const { status, stderr } = spawnSync("kiroshi-git-identity", ["copy", "--from", "bot"], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(status, 1);
+  assert.match(stderr, /another program gave thread bot its Git identity, for that thread alone/u);
+  assert.equal(existsSync(join(state, "threads", "child.json")), false);
+});
+
+test("a thread that may not write records uses that of its parent", { skip: process.getuid() === 0 && "root can write everything" }, (t) => {
   const { env, home, run, state, who } = setUp(t, { threadId: "parent" });
-  const commands = join(home, "commands");
-  mkdirSync(commands);
-  writeFileSync(join(commands, "t3"), '#!/bin/sh\n[ "$3" = child ] && echo \'{"thread":{"parentThreadId":"parent"}}\' || echo \'{"thread":{"parentThreadId":"grandparent"}}\'\n');
-  chmodSync(join(commands, "t3"), 0o755);
+  const { commands } = addT3(home, { child: "parent" });
   const threads = join(state, "threads");
-  const commit = () => run(["commit", "--allow-empty", "-qm", "x"], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: "child" });
   chmodSync(threads, 0o500);
-  const { status, stderr } = commit();
+  const { status, stderr } = run(["commit", "--allow-empty", "-qm", "x"], { PATH: `${env.PATH}:${commands}`, T3CODE_THREAD_ID: "child" });
   chmodSync(threads, 0o700);
   assert.equal(status, 0, stderr);
   assert.match(who(), /ana@example\.com/u);
   assert.equal(existsSync(join(threads, "child.json")), false);
-
-  createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state }).write("grandparent", BEN, { replace: false, sourceTarget: { kind: "agent" } });
-  // A damaged one, and one that another program wrote for its thread alone.
-  for (const record of ["{}\n", '{\n  "version": 2,\n  "name": "agent[bot]",\n  "defaultEmail": "agent@example.com"\n}\n']) {
-    writeFileSync(join(threads, "parent.json"), record);
-    assert.match(commit().stderr, /none yet/u);
-    assert.equal(existsSync(join(threads, "child.json")), false);
-  }
-  assert.equal(run(["commit", "--allow-empty", "-qm", "x"], { T3CODE_THREAD_ID: "parent" }).status, 0);
-  assert.match(who(), /^agent\[bot\] /u);
 });

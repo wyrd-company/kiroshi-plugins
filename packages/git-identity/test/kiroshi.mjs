@@ -29,7 +29,10 @@ const NEXT_VERSION = "0.4.0";
 const SERVER = { url: "http://127.0.0.1:46101", environmentId: "env-a" };
 const PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nmade-up-for-this-test\n-----END OPENSSH PRIVATE KEY-----";
 // Ben has what 0.3.0 asked for, and Ana never entered a key.
-const BENS = { ...BEN, sshPublicKey: ANA.sshPublicKey, autoApplyMode: "on-thread-created" };
+const BENS = { ...BEN, sshPublicKey: ANA.sshPublicKey, emailOverrides: { acme: "ben@acme.example" }, autoApplyMode: "on-thread-created" };
+// Carol decides by hand, and Dan goes by what the team chose.
+const CAROLS = { name: "Carol Diaz", defaultEmail: "carol@example.com", sshPublicKey: ANA.sshPublicKey, autoApplyMode: "manual" };
+const DANS = { name: "Dan Kim", defaultEmail: "dan@example.com", sshPublicKey: ANA.sshPublicKey };
 const ANAS = { name: "Ana Lee", defaultEmail: ANA.defaultEmail };
 
 /** A team with one server, whose Controller and Agent can stop and start again as another release. */
@@ -175,9 +178,9 @@ test("a private key is refused in words and stored nowhere, and each thread has 
 
   for (const [kind, threadId] of Object.entries(THREADS)) {
     const first = await here.call(ben, "bind-thread-identity", threadId);
-    assert.deepEqual(first, { identity: { name: BEN.name, defaultEmail: BEN.defaultEmail, hasSshKey: true }, isMine: true }, kind);
+    assert.deepEqual(first, { identity: { name: BEN.name, defaultEmail: BEN.defaultEmail, hasSshKey: true }, isMine: true, missing: [] }, kind);
     // Ana opens the same thread, before and after she entered her own details.
-    assert.deepEqual(await here.call(ana, "bind-thread-identity", threadId), { ...first, isMine: false }, kind);
+    assert.deepEqual(await here.call(ana, "bind-thread-identity", threadId), { ...first, isMine: false, missing: ["name", "defaultEmail", "sshPublicKey"] }, kind);
     t.diagnostic(`${kind} (${threadId.length} characters): commits as ${first.identity.name}`);
   }
   assert.equal((await here.save(ana, ANA)).status, 200);
@@ -203,13 +206,16 @@ test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings an
   t.after(() => delete process.env.KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER);
 
   await here.start(before, "1.5");
-  const [ana, ben] = [await here.session("owner-1", "Ana"), await here.session("person-2", "Ben")];
+  const [ana, ben, carol, dan] = [await here.session("owner-1", "Ana"), await here.session("person-2", "Ben"), await here.session("person-3", "Carol"), await here.session("person-4", "Dan")];
   await here.startAgent(before, ana);
-  await pair(here, [ana, ben]);
+  await pair(here, [ana, ben, carol, dan]);
   here.npm.publish(released("kiroshi-plugin-git-identity"));
   const earlier = await here.stage(ana, "0.3.0");
   await here.ok("plugins/add", { method: "POST", session: ana, body: { requestId: "add", places: "everywhere", use: "required", ...revisions(earlier) } });
-  for (const [session, settings] of [[ben, BENS], [ana, ANAS]]) {
+  // What the team chose for everybody: threads by hand.
+  const team061 = (await here.ok("configuration", { session: ana })).base.latest;
+  await here.ok("configuration/base", { method: "POST", session: ana, body: { expectedRevision: team061.revision, layer: { ...team061.layer, plugins: { ...team061.layer.plugins, [PLUGIN]: { enabled: true, settings: { autoApplyMode: "manual" } } } } } });
+  for (const [session, settings] of [[ben, BENS], [ana, ANAS], [carol, CAROLS], [dan, DANS]]) {
     assert.equal((await here.save(session, settings)).status, 200);
     await here.ok(`plugins/${PLUGIN}/grants`, { method: "POST", session, body: { access: ["config.read"] } });
   }
@@ -218,7 +224,15 @@ test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings an
   for (const [kind, session] of Object.entries(bound)) assert.equal((await here.call(session, "bind-thread-identity", THREADS[kind])).status, "bound", kind);
   const records = join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "threads");
   const files = () => Object.fromEntries(readdirSync(records).sort().map((name) => [name, readFileSync(join(records, name), "utf8")]));
-  const [filesBefore, settingsBefore] = [files(), (await here.ok("configuration", { session: ben })).personal.layers];
+  /** Everything that somebody set, and what applies to them. */
+  const settingsOf = async (session) => {
+    const { personal, effective, base } = await here.ok("configuration", { session });
+    return { personal: personal.layers, effective: effective.plugins[PLUGIN], team: base.latest.layer.plugins[PLUGIN] };
+  };
+  const everybody = { ana, ben, carol, dan };
+  const settingsNow = async () => Object.fromEntries(await Promise.all(Object.entries(everybody).map(async ([name, session]) => [name, await settingsOf(session)])));
+  const [filesBefore, settingsBefore] = [files(), await settingsNow()];
+  assert.deepEqual(Object.values(settingsBefore).map(({ effective }) => effective.settings.autoApplyMode), ["manual", "on-thread-created", "manual", "manual"]);
 
   // The Controller first. The plugin's update waits for the Agent, and what runs goes on.
   await here.start(now, "1.6");
@@ -238,8 +252,8 @@ test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings an
   await isActive(here, ana);
 
   // Bound threads stay bound, with the same files, and Ben is ready without being asked anything.
-  assert.deepEqual((await here.ok("configuration", { session: ben })).personal.layers, settingsBefore);
-  assert.deepEqual(await here.setupOf(ben), { ready: true });
+  assert.deepEqual(await settingsNow(), settingsBefore);
+  for (const session of [ben, carol, dan]) assert.deepEqual(await here.setupOf(session), { ready: true });
   for (const [kind, session] of Object.entries(bound)) {
     const answer = await here.call(ben, "bind-thread-identity", THREADS[kind]);
     assert.deepEqual([answer.identity.name, answer.isMine], session === ben ? [BEN.name, true] : [ANAS.name, false], kind);
@@ -249,9 +263,12 @@ test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings an
   // Opening a new thread binds it, also for who chose binding at creation, and whatever the server allows.
   assert.deepEqual((await here.call(ben, "bind-thread-identity", THREADS.subagent)).isMine, true);
 
-  // Ana has no key. She enters one, or an owner lets people go on without it.
+  // Ana has no key. What she had stays, a new thread waits for the key, and it says so. An owner lets people go on without.
+  assert.deepEqual(await here.call(ana, "bind-thread-identity", "anas"), { identity: null, isMine: false, missing: ["sshPublicKey"] });
+  assert.equal((await here.call(ana, "bind-thread-identity", THREADS.forked)).identity.name, ANAS.name);
   assert.deepEqual(Object.keys((await here.setupOf(ana)).problem), ["sshPublicKey"]);
   const { base } = await here.ok("configuration", { session: ana });
   await here.ok("configuration/base", { method: "POST", session: ana, body: { expectedRevision: base.latest.revision, layer: base.latest.layer, owner: { [PLUGIN]: { sshKeyOptional: true } } } });
   await waitFor(async () => (await here.setupOf(ana)).ready, { label: "Ana is ready without a key" });
+  assert.deepEqual(await here.call(ana, "bind-thread-identity", "anas"), { identity: { ...ANAS, hasSshKey: false }, isMine: true, missing: [] });
 });

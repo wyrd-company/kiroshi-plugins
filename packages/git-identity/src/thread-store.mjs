@@ -1,12 +1,14 @@
 // Thread records on the server host. The `git` shim reads them on every commit and push, so each write
 // appears whole or not at all, and the JSON keeps one member per line for the shim's parser.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const RECORD_VERSION = 2;
+/** As in `shim/thread-file`. */
+const MAX_PARENTS = 5;
 /** A file name holds 255 bytes with its `.json`. The ID of a thread that an agent delegated can be longer. */
 const NAME_MAX_BYTES = 250;
 
@@ -17,7 +19,8 @@ export function encodeThreadId(threadId) {
   }
   const name = threadId.replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll(":", "%3A");
   if (Buffer.byteLength(name) <= NAME_MAX_BYTES) return name;
-  return `sha256-${createHash("sha256").update(threadId).digest("hex")}`;
+  // No other name has a percent sign before an "s", so this one is for no other thread.
+  return `%sha256-${createHash("sha256").update(threadId).digest("hex")}`;
 }
 
 export function stateDirectory(env) {
@@ -38,6 +41,7 @@ export function createThreadStore(env) {
   const fileMode = groupReadable ? 0o640 : 0o600;
 
   const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
+  const waitingPath = (threadId) => join(root, "waiting", `${encodeThreadId(threadId)}.json`);
 
   /** The mode of a folder that this account owns. Whoever owns a folder can put another record in it. */
   function ownMode(path) {
@@ -80,23 +84,50 @@ export function createThreadStore(env) {
     return path;
   }
 
-  /** The thread's record, or `null` when it has none that this version can read. */
-  function read(threadId) {
+  const isText = (value) => typeof value === "string" && value !== "";
+
+  /** Whether the shim can use a record. One that it refuses gives a thread no identity. */
+  const isWhole = (record) =>
+    record?.version === RECORD_VERSION &&
+    isText(record.name) &&
+    isText(record.defaultEmail) &&
+    (record.sshPublicKeyPath === undefined || isText(record.sshPublicKeyPath)) &&
+    (record.emailOverrides === undefined || (record.emailOverrides !== null && typeof record.emailOverrides === "object" && Object.values(record.emailOverrides).every(isText)));
+
+  /** What a file in the store holds, or `null` when there is none or it is damaged. */
+  function readJson(path) {
     let text;
     try {
       ownMode(root);
-      ownMode(threads);
-      text = readFileSync(recordPath(threadId), "utf8");
+      ownMode(dirname(path));
+      text = readFileSync(path, "utf8");
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
     }
     try {
-      const record = JSON.parse(text);
-      return record?.version === RECORD_VERSION ? record : null;
+      return JSON.parse(text);
     } catch {
       return null;
     }
+  }
+
+  /** The thread's record, or `null` when it has none that this version can read. */
+  function read(threadId) {
+    const record = readJson(recordPath(threadId));
+    return isWhole(record) ? record : null;
+  }
+
+  /** Whether a thread has a record, readable or not. */
+  const hasRecord = (threadId) => existsSync(recordPath(threadId));
+
+  /** Keeps what is known of a thread that has no identity yet: its parent, and what the person who opened it has to enter. */
+  function wait(threadId, news) {
+    const path = waitingPath(threadId);
+    const known = readJson(path) ?? {};
+    ensureDirectory(root);
+    ensureDirectory(dirname(path));
+    publishFile(path, `${JSON.stringify({ ...known, ...news }, null, 2)}\n`, (temporary) => renameSync(temporary, path));
   }
 
   /** Writes a record. Without `replace`, an existing readable one wins, even when another writer published it a moment ago. */
@@ -117,6 +148,7 @@ export function createThreadStore(env) {
       }
       renameSync(temporary, path);
     });
+    rmSync(waitingPath(threadId), { force: true });
   }
 
   return {
@@ -133,9 +165,10 @@ export function createThreadStore(env) {
       return existsSync(join(helper, "running")) ? "running" : "installed";
     },
 
-    /** Whether a record says what a new one for `identity` would. */
+    /** Whether a record says what a new one for `identity` would, and its key is still there. */
     holds(record, { sshPublicKey, ...publicFields }) {
       const { version, boundAt, sourceTarget, ...held } = record;
+      if (held.sshPublicKeyPath && !existsSync(held.sshPublicKeyPath)) return false;
       return isDeepStrictEqual(held, { ...publicFields, ...(sshPublicKey ? { sshPublicKeyPath: keyPath(sshPublicKey) } : {}) });
     },
 
@@ -155,13 +188,23 @@ export function createThreadStore(env) {
     },
 
     /**
-     * Gives a thread without a record that of the first of `parents` that has one, whole. Another program can write
-     * a record for one thread alone, such as for an agent that commits as itself, and that one names no
-     * `sourceTarget`. It is not taken over, and neither is one from further back.
+     * Gives a thread without a record the one of its parent, whole, and of the parent's parent only when that one has
+     * no record at all. Any record ends the search: one that is damaged, and one of another program, which names no
+     * `sourceTarget`. That program wrote it for one thread alone, such as for an agent that commits as itself.
+     * `shim/thread-file` keeps to the same rule.
      */
-    takeOver(threadId, parents) {
-      const record = parents.map(read).find(Boolean);
-      if (record?.sourceTarget) publish(threadId, record, false);
+    takeOver(threadId, parentId) {
+      if (parentId) wait(threadId, { parent: parentId });
+      for (let id = parentId, step = 0; id && step < MAX_PARENTS; step += 1) {
+        if (hasRecord(id)) {
+          const record = read(id);
+          if (record?.sourceTarget) publish(threadId, record, false);
+          return;
+        }
+        id = readJson(waitingPath(id))?.parent;
+      }
     },
+
+    wait,
   };
 }

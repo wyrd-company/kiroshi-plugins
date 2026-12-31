@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
 import { serviceContract } from "../../../scripts/kiroshi-contracts.mjs";
 import { checkSetup, invoke, resume } from "../src/backend.mjs";
 import { createThreadStore, encodeThreadId } from "../src/thread-store.mjs";
-import { ANA, BEN, manifest, scratchDirectory, THREADS } from "./support.mjs";
+import { ANA, BEN, CHAINS, KEY, manifest, scratchDirectory, THREADS, toText } from "./support.mjs";
 
 const AGENT = { kind: "agent", agentId: "agent-1", environmentId: "env-1", label: "Devbox" };
 
@@ -18,7 +18,7 @@ beforeEach(() => {
 const from = (...parents) => ({ lineage: { parentThreadId: parents[0], relationshipToParent: "fork", rootThreadId: parents.at(-1) } });
 
 /** Runs one operation to its last step, answering as Kiroshi would. `thread` is what T3 Code has of the thread, if anything. */
-function call(operation, { input = {}, threadId, settings = {}, thread, onRead } = {}) {
+function call(operation, { input = {}, threadId, settings = {}, thread, onRead, readError, owner = { sshKeyOptional: true } } = {}) {
   let reply = invoke({
     operation: `wyrd.git-identity/v1/${operation}`,
     input,
@@ -29,11 +29,11 @@ function call(operation, { input = {}, threadId, settings = {}, thread, onRead }
     if (reply[1].operation === "thread.read") {
       assert.deepEqual(reply[1].input, { only: "thread" });
       onRead?.();
-      reply = resume(thread ? { result: { thread } } : { error: { code: "backend_failed", message: "x" } });
+      reply = resume(thread ? { result: { thread } } : { error: { code: readError ?? "backend_failed", message: "x" } });
       continue;
     }
     assert.deepEqual(reply[1], { operation: "config.read", input: {} });
-    reply = resume({ result: { baseRevision: 1, personalRevision: 1, settings, owner: {} } });
+    reply = resume({ result: { baseRevision: 1, personalRevision: 1, settings, owner } });
   }
   assert.equal(reply[0], 0);
   return { result: reply[1] };
@@ -53,7 +53,7 @@ test("binding writes a record and key only this account can read", (t) => {
   const store = useStore(t);
   const { result } = bind(ANA, { threadId: "thread:1/a%b" });
   const { sshPublicKey, ...publicFields } = ANA;
-  assert.deepEqual(result, { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: true }, isMine: true });
+  assert.deepEqual(result, { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: true }, isMine: true, missing: [] });
 
   const { sshPublicKeyPath, boundAt, ...record } = store.read("thread%3A1%2Fa%25b");
   assert.deepEqual(record, { version: 2, ...publicFields, sourceTarget: { kind: "agent", agentId: "agent-1", environmentId: "env-1" } });
@@ -101,15 +101,37 @@ test("what people type is saved as the shim compares and reads it", (t) => {
   assert.equal("emailOverrides" in store.read("t"), false);
 });
 
-test("a thread gets no identity before its user has a name and an email", (t) => {
+test("a thread gets no identity before its person has entered what is required, and each says what is missing", (t) => {
   const store = useStore(t);
-  // Settings of earlier versions can still be there.
+  // Settings of versions before 0.3.0 can still be there.
   const earlier = { identity: "ana", identities: [{ id: "ana", ...ANA }] };
-  for (const settings of [earlier, { name: "Ana" }, { defaultEmail: "ana@example.com" }, { ...ANA, name: " " }]) {
-    assert.deepEqual(bind(settings).result, { identity: null, isMine: false });
+  const everything = ["name", "defaultEmail", "sshPublicKey"];
+  for (const [settings, owner, missing] of [
+    [earlier, {}, everything],
+    [{ name: "Ana", sshPublicKey: KEY }, {}, ["defaultEmail"]],
+    [{ ...ANA, name: " " }, {}, ["name"]],
+    // Whoever 0.3.0 let go on without a key, and an owner who took that back.
+    [BEN, {}, ["sshPublicKey"]],
+    [BEN, { sshKeyOptional: false }, ["sshPublicKey"]],
+    [{ ...BEN, sshPublicKey: " \n " }, {}, ["sshPublicKey"]],
+    [{ name: "Ben" }, { sshKeyOptional: true }, ["defaultEmail"]],
+  ]) {
+    assert.deepEqual(bind(settings, { owner }).result, { identity: null, isMine: false, missing }, JSON.stringify(settings));
+    assert.deepEqual(JSON.parse(readFileSync(join(store.root, "waiting", "t.json"), "utf8")), { missing });
+    assert.deepEqual(call("get-thread-identity", { threadId: "u", settings, owner }).result.missing, missing);
   }
-  assert.throws(() => statSync(store.root), { code: "ENOENT" });
+  assert.equal(existsSync(join(store.root, "threads")), false);
   assert.equal(bind({ ...earlier, ...BEN }).result.identity.name, BEN.name);
+  assert.equal(existsSync(join(store.root, "waiting", "t.json")), false);
+});
+
+test("a key is saved without what surrounds it, and none is saved from white space", (t) => {
+  const store = useStore(t);
+  bind({ ...BEN, sshPublicKey: `  ${KEY}\n\n` }, { owner: {} });
+  assert.equal(readFileSync(store.read("t").sshPublicKeyPath, "utf8"), `${KEY}\n`);
+  const { result } = bind({ ...BEN, sshPublicKey: "   \n  " }, { threadId: "u" });
+  assert.equal(result.identity.hasSshKey, false);
+  assert.equal("sshPublicKeyPath" in store.read("u"), false);
 });
 
 test("settings that cannot be read are an error the user can act on", (t) => {
@@ -138,6 +160,12 @@ test("an identity is somebody's own only while it says all that their settings s
   for (const change of [{ sshPublicKey: "ssh-ed25519 AAAAOther" }, { sshPublicKey: undefined }, { emailOverrides: {} }, { defaultEmail: "ana@new.example" }, { name: "" }]) {
     assert.equal(isMine({ ...ANA, ...change }), false, JSON.stringify(change));
   }
+  // Somebody deleted the key's file, and choosing the identity again writes it.
+  const { sshPublicKeyPath } = createThreadStore(process.env).read("t");
+  rmSync(sshPublicKeyPath);
+  assert.equal(isMine(ANA), false);
+  bind(ANA, { input: { replace: true } });
+  assert.equal(isMine(ANA), true);
 });
 
 test("a first bind never overwrites one that another person finished at the same time", (t) => {
@@ -165,15 +193,47 @@ test("a new thread takes over the identity of the one it came from, before anybo
   assert.equal(readdirSync(join(store.root, "threads")).length, 5);
 });
 
-test("a chain of threads has one identity, and a thread in between that has none does not break it", (t) => {
-  const store = useStore(t);
+for (const [name, { records, from: origin }] of Object.entries(CHAINS)) {
+  for (const way of ["a new thread", "opening it"]) {
+    test(`where a thread came from, ${way}: ${name}`, (t) => {
+      const store = useStore(t);
+      // Kiroshi told the server of each one, when none of them had an identity.
+      for (const [threadId, parent] of [["a", null], ["b", "a"], ["c", "b"]]) created(threadId, { lineage: { parentThreadId: parent, rootThreadId: "a" } });
+      mkdirSync(join(store.root, "threads"), { recursive: true });
+      for (const [threadId, record] of Object.entries(records)) writeFileSync(join(store.root, "threads", `${threadId}.json`), toText(record));
+      const thread = { lineage: { parentThreadId: "c", rootThreadId: "a" } };
+      if (way === "opening it") assert.equal(bind({}, { threadId: "d", thread }).result.identity?.name ?? null, origin);
+      else assert.equal(created("d", thread).isBound, origin !== null);
+      assert.equal(call("get-thread-identity", { threadId: "d" }).result.identity?.name ?? null, origin);
+    });
+  }
+}
+
+test("a thread whose parent nobody told of does not guess, and one that T3 Code does not have yet has none", (t) => {
+  useStore(t);
   bind(ANA, { threadId: "first" });
-  created("second", from("first"));
-  created("third", from("second", "first"));
-  assert.equal(store.read("third").name, ANA.name);
-  // Nobody told the server of the thread in between.
-  created("fourth", from("unknown", "first"));
-  assert.equal(store.read("fourth").name, ANA.name);
+  assert.deepEqual(created("t", { lineage: { parentThreadId: "unknown", rootThreadId: "first" } }), { isBound: false });
+  // While the server cannot say it, the thread waits instead of keeping a wrong one.
+  for (const readError of ["unavailable", "timeout", "interrupted"]) {
+    let reply = invoke({ operation: "wyrd.git-identity/v1/bind-thread-identity", input: {}, target: AGENT, thread: { threadId: "u" } });
+    reply = resume({ result: { settings: ANA, owner: {} } });
+    assert.equal(reply[1].operation, "thread.read");
+    const [tag, { code, message }] = resume({ error: { code: readError, message: "x" } });
+    assert.deepEqual([tag, code], [2, "wyrd.git-identity/server_unavailable"]);
+    assert.match(message, /Try again/u);
+  }
+  assert.equal(bind(BEN, { threadId: "u" }).result.identity.name, BEN.name);
+});
+
+test("two threads never share a record, also when the ID of one is the name that another one gets", (t) => {
+  const store = useStore(t);
+  const long = THREADS["delegated with a long name"];
+  const name = encodeThreadId(long);
+  const twins = [long, name, name.replace(/^%/u, "")];
+  twins.forEach((threadId, index) => bind({ ...BEN, name: `Ben ${index}` }, { threadId }));
+  const { entries } = call("list-thread-identities", { input: { threadIds: twins } }).result;
+  assert.deepEqual(Object.values(entries).map((each) => each.name), ["Ben 0", "Ben 1", "Ben 2"]);
+  assert.equal(readdirSync(join(store.root, "threads")).length, 3);
 });
 
 test("a thread keeps what it took, whatever becomes of its parent, and what a person chose is never touched", (t) => {
@@ -228,18 +288,21 @@ test("who opens a fork first does not take it from its parent, and can by saying
 test("a damaged record reads as unbound and the next bind repairs it", (t) => {
   const store = useStore(t);
   mkdirSync(join(store.root, "threads"), { recursive: true });
-  writeFileSync(join(store.root, "threads", "t.json"), "{");
-  assert.equal(call("get-thread-identity", { threadId: "t" }).result.identity, null);
-  assert.equal(bind(BEN).result.isMine, true);
-  assert.equal(store.read("t").name, BEN.name);
+  const { sourceTarget, ...whole } = { version: 2, ...ANA, sourceTarget: {} };
+  for (const damaged of ["{", "null", { version: 2 }, { ...whole, defaultEmail: "" }, { ...whole, name: 7 }, { ...whole, sshPublicKeyPath: "" }, { ...whole, emailOverrides: { acme: "" } }, { ...whole, emailOverrides: null }, { ...whole, version: 1 }]) {
+    writeFileSync(join(store.root, "threads", "t.json"), toText(damaged));
+    assert.equal(call("get-thread-identity", { threadId: "t" }).result.identity, null, toText(damaged));
+    assert.equal(bind(BEN).result.isMine, true, toText(damaged));
+    assert.equal(store.read("t").name, BEN.name);
+  }
 });
 
 test("reads report bound and unbound threads", (t) => {
   useStore(t);
-  assert.deepEqual(call("get-thread-identity", { threadId: "t", settings: BEN }).result, { identity: null, isMine: false });
+  assert.deepEqual(call("get-thread-identity", { threadId: "t", settings: BEN }).result, { identity: null, isMine: false, missing: [] });
   bind(BEN);
   const identity = { ...BEN, hasSshKey: false };
-  assert.deepEqual(call("get-thread-identity", { threadId: "t" }).result, { identity, isMine: false });
+  assert.deepEqual(call("get-thread-identity", { threadId: "t" }).result, { identity, isMine: false, missing: ["name", "defaultEmail"] });
   assert.deepEqual(call("list-thread-identities", { input: { threadIds: ["t", "u"] } }).result, { entries: { t: identity, u: null } });
 });
 

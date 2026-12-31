@@ -7,21 +7,39 @@ thread_file_name() {
   if [ ${#name} -gt 250 ]; then
     # macOS has shasum, and Linux has sha256sum.
     name=$(printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; })
-    name=sha256-${name%% *}
+    # No other name has a percent sign before an "s", so this one is for no other thread.
+    name=%sha256-${name%% *}
   fi
   printf '%s\n' "$name"
 }
 
-# Prints the nearest thread that thread $1 was forked or delegated from and that has a record in folder $2. T3 Code's
+while_runs() { # runs the words after $1, and stops them when process $1 ends
+  local pid clock=$1
+  shift
+  "$@" &
+  pid=$!
+  (
+    while kill -0 "$clock" && kill -0 "$pid"; do sleep 0.1; done
+    kill "$pid"
+  ) >/dev/null 2>&1 &
+  wait "$pid" 2>/dev/null
+}
+
+# Prints the thread that thread $1 was forked or delegated from, when it has a record in folder $2, and the parent of that
+# one only when it has none at all. src/thread-store.mjs keeps to the same rule. T3 Code's
 # own command knows where a thread came from. Without it on PATH, this finds nothing. A record that
 # Git Identity did not write, which names no source, is for its thread alone. It ends the search, because the threads
 # before it have no say.
 parent_with_record() {
-  local id=$1 file
+  local id=$1 file clock
   command -v t3 >/dev/null || return
+  # A commit waits two seconds for all of it.
+  sleep 2 >/dev/null 2>&1 &
+  clock=$!
+  trap 'kill "$clock" 2>/dev/null' RETURN
   for _ in 1 2 3 4 5; do
     # A quote within a title or a message has a backslash before it.
-    id=$(t3 thread show "$id" --json --messages 1 2>/dev/null </dev/null | LC_ALL=C grep -oE '"parentThreadId": ?"[^"\\]+"' | head -n 1)
+    id=$(while_runs "$clock" t3 thread show "$id" --json --messages 0 2>/dev/null </dev/null | LC_ALL=C grep -oE '"parentThreadId": ?"[^"\\]+"' | head -n 1)
     id=${id#*:*\"} id=${id%\"}
     [ -n "$id" ] || return
     file=$2/$(thread_file_name "$id").json
