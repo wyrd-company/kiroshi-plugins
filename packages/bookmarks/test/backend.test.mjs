@@ -44,6 +44,30 @@ test("issues and pull requests are links like any other, and only web addresses 
   }
 });
 
+test("nothing is written, and nobody is told, when nothing changes", async () => {
+  const thread = createThread();
+  let signals = 0;
+  thread.listeners.add(() => (signals += 1));
+  await assert.rejects(thread.tool("pin", { url: BRIEF, pinned: true }));
+  await assert.rejects(thread.tool("remove", { url: BRIEF }));
+  assert.deepEqual([thread.writes, signals, thread.call("list").revision], [0, 0, null]);
+
+  await thread.tool("add", { url: BRIEF, title: "Design brief", kind: "document" });
+  assert.equal(signals, 1);
+  await thread.tool("pin", { url: BRIEF, pinned: false });
+  await thread.tool("add", { url: BRIEF, title: "Design brief", pinned: false });
+  thread.call("edit", { url: BRIEF, link: { url: BRIEF, title: "Design brief" } });
+  assert.deepEqual(thread.call("remove", { url: BOARD }), { bookmarks: [{ url: BRIEF, title: "Design brief", kind: "document" }], revision: 1 });
+  await thread.tool("pin", { url: BRIEF, pinned: true });
+  await thread.tool("pin", { url: BRIEF, pinned: true });
+  assert.deepEqual([thread.writes, signals], [2, 2]);
+});
+
+test("an agent cannot save an address that a person could not change any more", async () => {
+  const thread = createThread();
+  await assert.rejects(thread.tool("add", { url: `https://example.com/${"ü".repeat(1_000)}`, title: "Long" }), { message: "An address has up to 4,000 characters." });
+});
+
 test("a change that somebody else makes at the same time is kept", async () => {
   const thread = createThread();
   thread.add({ url: BRIEF, title: "Design brief" });
