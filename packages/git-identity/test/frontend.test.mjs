@@ -105,11 +105,12 @@ function openWindow(server, settings) {
   };
   const createParts = () => ({
     iconButton: (title, _icon, press) => button(title, press),
-    row({ label, tone, details, expanded, action }) {
+    row({ label, title, tone, details, expanded, action }) {
       const row = document.createElement("div");
       row.dataset.row = "";
       const main = document.createElement(details ? "button" : "span");
       main.textContent = label;
+      main.title = title ?? label;
       row.append(main);
       if (tone) row.dataset.tone = tone;
       if (action) row.append(action);

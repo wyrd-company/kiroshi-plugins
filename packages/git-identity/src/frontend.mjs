@@ -188,15 +188,11 @@ function mountRow(context) {
   function rowFor({ known, identity, isOpen }) {
     if (known.failure) {
       const { title, reason, retry } = known.failure;
-      const row = parts.row({ icon: COMMIT, tone: "warning", label: title, action: actionFor(known, "Try again", AGAIN, () => void retry()) });
-      row.title = reason;
-      return row;
+      return parts.row({ icon: COMMIT, tone: "warning", label: title, title: reason, action: actionFor(known, "Try again", AGAIN, () => void retry()) });
     }
     const action = canSwitch(known, host) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : {};
     if (identity) {
-      const row = parts.row({ icon: COMMIT, label: identity.name, details: details(identity), expanded: isOpen, ...action });
-      row.title = `Commits as ${identity.name}`;
-      return row;
+      return parts.row({ icon: COMMIT, label: identity.name, title: `Commits as ${identity.name}`, details: details(identity), expanded: isOpen, ...action });
     }
     // The person decides by hand which threads get their identity.
     return parts.row({ icon: COMMIT, label: "No Git identity", ...action });
