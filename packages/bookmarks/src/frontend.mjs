@@ -190,10 +190,7 @@ function mountPinned(context) {
     if (JSON.stringify(pinned) === shown) return;
     shown = JSON.stringify(pinned);
     element.replaceChildren(
-      ...pinned.map((bookmark) => {
-        const open = () => void element.ownerDocument.defaultView.open(bookmark.url, "_blank", "noopener,noreferrer");
-        return host.parts.row({ icon: iconOf(bookmark), label: bookmark.title, activate: open });
-      }),
+      ...pinned.map((bookmark) => host.parts.row({ icon: iconOf(bookmark), label: bookmark.title, href: bookmark.url })),
     );
   }
   draw();
@@ -215,18 +212,8 @@ const STYLES = `
   .quiet { color: var(--muted-foreground); }
   /* As on T3 Code's linked items, what a row can do shows on the row in use. A finger cannot point, so it always shows there. */
   @media (hover: hover) { .line:not(:hover, :focus-within, :has([aria-expanded="true"])) > button:not(.open) { opacity: 0; } }
-  form { display: grid; gap: 6px; padding: 6px 8px; }
-  input { width: 100%; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--input); border-radius: var(--radius-lg); background: var(--background); outline: none; }
-  input::placeholder { color: var(--placeholder); }
-  input:focus-visible { border-color: var(--ring); }
-  input[aria-invalid="true"] { border-color: var(--destructive); }
-  .wrong { font-size: 0.75rem; line-height: 1rem; color: var(--destructive-foreground); }
+  form { display: grid; gap: 10px; padding: 6px 8px 8px; }
   .end { display: flex; justify-content: flex-end; gap: 6px; }
-  .end button { height: 24px; padding: 0 8px; border-radius: var(--control-radius); font-size: 0.75rem; font-weight: 500; cursor: pointer; }
-  .end button:hover { background: var(--accent); }
-  .end button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-  .end [type="submit"] { background: var(--primary); color: var(--primary-foreground); }
-  .end [type="submit"]:hover { background: color-mix(in srgb, var(--primary) 90%, transparent); }
 }`;
 
 function createElements(document) {
@@ -287,7 +274,13 @@ function mountPanel(context) {
 
   function createRow(bookmark) {
     const { url, title, pinned = false } = bookmark;
-    const link = h("a", { class: "open", href: url, target: "_blank", rel: "noopener noreferrer", title: `${title}\n${url}`, "data-key": `open ${url}` }, drawing(iconOf(bookmark)), h("span", { dir: "auto" }, title));
+    const link = h("a", { class: "open", href: url, title: `${title}\n${url}`, "data-key": `open ${url}` }, drawing(iconOf(bookmark)), h("span", { dir: "auto" }, title));
+    link.addEventListener("click", (event) => {
+      // Other ways to press a link, as with Ctrl, stay the browser's.
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      host.openLink(url);
+    });
     const pin = parts.iconButton(pinned ? `Unpin ${title}` : `Pin ${title} to the thread details`, pinned ? PIN_OFF : PIN, () => void change(view, "pin", { url, pinned: !pinned }));
     pin.dataset.key = `pin ${url}`;
     const more = parts.iconButton(`More for ${title}`, MORE, () =>
@@ -330,20 +323,14 @@ function mountPanel(context) {
 
   function openForm(bookmark) {
     let isBusy = false;
-    const url = h("input", { "aria-label": "Address", placeholder: "https://", inputmode: "url", autocomplete: "off", spellcheck: "false", "data-key": "address", oninput: () => check(true) });
-    const title = h("input", { "aria-label": "Name", placeholder: "Name", autocomplete: "off", maxlength: TITLE_MAX_LENGTH, "data-key": "name" });
-    const wrong = h("p", { class: "wrong", role: "alert" });
-    url.value = bookmark?.url ?? "";
-    title.value = bookmark?.title ?? "";
+    const url = parts.textField({ label: "Address", value: bookmark?.url ?? "" });
+    const title = parts.textField({ label: "Name", value: bookmark?.title ?? "" });
+    Object.assign(url.input, { placeholder: "https://", inputMode: "url", autocomplete: "off", spellcheck: false });
+    Object.assign(title.input, { autocomplete: "off", maxLength: TITLE_MAX_LENGTH });
+    url.input.dataset.key = "address";
+    title.input.dataset.key = "name";
+    url.input.addEventListener("input", () => url.setError(""));
 
-    /** Says that the address is wrong when it is, and otherwise that it is not. */
-    function check(isTyping = false) {
-      const isWrong = !isTyping && !/^https?:$/u.test(URL.parse(url.value.trim())?.protocol ?? "");
-      wrong.textContent = isWrong ? "An address starts with https:// or http://." : "";
-      wrong.hidden = !isWrong;
-      url.setAttribute("aria-invalid", String(isWrong));
-      return !isWrong;
-    }
     function close(key) {
       form = null;
       draw();
@@ -353,9 +340,13 @@ function mountPanel(context) {
     async function save(event) {
       event.preventDefault();
       if (isBusy) return;
-      if (!check()) return url.focus();
+      if (!/^https?:$/u.test(URL.parse(url.input.value.trim())?.protocol ?? "")) {
+        url.setError("An address starts with https:// or http://.");
+        return url.input.focus();
+      }
       isBusy = true;
-      const link = { url: url.value.trim(), ...(title.value.trim() && { title: title.value.trim() }) };
+      const name = title.input.value.trim();
+      const link = { url: url.input.value.trim(), ...(name && { title: name }) };
       const isSaved = await (bookmark ? change(view, "edit", { url: bookmark.url, link }) : change(view, "add", { links: [link] }));
       isBusy = false;
       if (isSaved && !view.signal.aborted) close(bookmark ? `more ${URL.parse(link.url).href}` : "add");
@@ -363,15 +354,13 @@ function mountPanel(context) {
     const node = h(
       "form",
       { novalidate: "", onsubmit: (event) => void save(event), onkeydown: (event) => event.key === "Escape" && (event.stopPropagation(), back()) },
-      url,
-      wrong,
-      title,
-      h("div", { class: "end" }, h("button", { type: "button", onclick: back }, "Cancel"), h("button", { type: "submit" }, "Save")),
+      url.element,
+      title.element,
+      h("div", { class: "end" }, parts.button({ label: "Cancel", weight: "quiet", activate: back }), parts.button({ label: "Save", weight: "main" })),
     );
-    check(true);
     form = { url: bookmark?.url ?? null, node };
     draw();
-    (bookmark ? title : url).focus();
+    (bookmark ? title : url).input.focus();
   }
 
   const view = watch(context, { draw, fail: ({ message }) => host.reportError(message) });

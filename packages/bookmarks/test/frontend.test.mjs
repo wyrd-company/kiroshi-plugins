@@ -33,7 +33,6 @@ function openWindow(thread) {
   function focused() {
     return nameOf(document.activeElement);
   }
-  window.open = (url) => void person.opened.push(url);
   Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (url) => void person.copied.push(url) } });
 
   const button = (name, press) => {
@@ -43,10 +42,21 @@ function openWindow(thread) {
     return node;
   };
   const createParts = () => ({
-    row({ label, activate }) {
-      const row = button(label, activate);
-      row.textContent = label;
+    row({ label, href }) {
+      const row = document.createElement("a");
+      Object.assign(row, { href, textContent: label });
       return row;
+    },
+    button({ label, activate }) {
+      const node = button(label, activate ?? (() => {}));
+      node.type = activate ? "button" : "submit";
+      return node;
+    },
+    textField({ label, value = "" }) {
+      const [element, input, error] = ["div", "input", "p"].map((tag) => document.createElement(tag));
+      Object.assign(input, { ariaLabel: label, value });
+      element.append(input, error);
+      return { element, input, setError: (message) => void (error.textContent = message) };
     },
     iconButton: (title, _icon, press) => button(title, press),
     menu(_anchor, items) {
@@ -60,6 +70,7 @@ function openWindow(thread) {
     const host = {
       notify: (note) => void person.notes.push(note),
       reportError() {},
+      openLink: (url) => void person.opened.push(url),
       onDataChange({ owner, thread: watched }, listener) {
         assert.deepEqual([owner, watched], ["thread", REF]);
         thread.listeners.add(listener);
@@ -136,7 +147,8 @@ test("a person adds, renames, pins, copies and removes a link in the side panel"
   thread.add(BOARD);
   await wait();
   assert.deepEqual(panel.lines(), ["Pinned", "Design brief", "Others", "Release board"]);
-  assert.equal(panel.find("Release board").getAttribute("href"), BOARD.url);
+  await panel.press("Release board");
+  assert.deepEqual(ana.opened, [BOARD.url]);
 
   await panel.press("More for Release board");
   await ana.menu["Copy link"]();
@@ -166,7 +178,7 @@ test("everybody in the thread sees a change without a reload, and it does not di
   assert.equal(field.value, "https://exam");
 });
 
-test("the thread details hold the pinned links and nothing else, and a press opens one", async () => {
+test("the thread details hold the pinned links and nothing else", async () => {
   const thread = createThread();
   thread.add(BRIEF, BOARD);
   const ana = openWindow(thread);
@@ -175,8 +187,8 @@ test("the thread details hold the pinned links and nothing else, and a press ope
   assert.equal(details.element.textContent, "");
   await thread.tool("pin", { url: BOARD.url, pinned: true });
   await wait();
-  await details.press("Release board");
-  assert.deepEqual(ana.opened, [BOARD.url]);
+  assert.equal(details.element.textContent, "Release board");
+  assert.equal(details.find("Release board").getAttribute("href"), BOARD.url);
 });
 
 test("the button under an answer adds the links that are not there yet, says so and goes away", async () => {
