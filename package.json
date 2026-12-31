@@ -14,7 +14,7 @@
   },
   "packageManager": "pnpm@12.29.0",
   "devDependencies": {
-    "@wyrd-company/kiroshi-frontend-extensions": "github:wyrd-company/kiroshi#f35edfb7cd6383cb6e419131150a1366b7111c7f&path:/packages/frontend-extensions",
-    "@wyrd-company/kiroshi-service-contract": "github:wyrd-company/kiroshi#f35edfb7cd6383cb6e419131150a1366b7111c7f&path:/packages/service-contract"
+    "@wyrd-company/kiroshi-frontend-extensions": "github:wyrd-company/kiroshi#da19e9bb9755a058a04bdabe14390598b1a3f6d8&path:/packages/frontend-extensions",
+    "@wyrd-company/kiroshi-service-contract": "github:wyrd-company/kiroshi#da19e9bb9755a058a04bdabe14390598b1a3f6d8&path:/packages/service-contract"
   }
 }

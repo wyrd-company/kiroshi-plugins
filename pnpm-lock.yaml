@@ -186,11 +186,11 @@ importers:
   .:
     devDependencies:
       '@wyrd-company/kiroshi-frontend-extensions':
-        specifier: github:wyrd-company/kiroshi#f35edfb7cd6383cb6e419131150a1366b7111c7f&path:/packages/frontend-extensions
-        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/frontend-extensions
+        specifier: github:wyrd-company/kiroshi#da19e9bb9755a058a04bdabe14390598b1a3f6d8&path:/packages/frontend-extensions
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/frontend-extensions
       '@wyrd-company/kiroshi-service-contract':
-        specifier: github:wyrd-company/kiroshi#f35edfb7cd6383cb6e419131150a1366b7111c7f&path:/packages/service-contract
-        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/service-contract
+        specifier: github:wyrd-company/kiroshi#da19e9bb9755a058a04bdabe14390598b1a3f6d8&path:/packages/service-contract
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/service-contract
 
   packages/git-identity:
     devDependencies:
@@ -215,13 +215,13 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
-  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/frontend-extensions':
-    resolution: {gitHosted: true, integrity: sha512-swdMAXDFCzSHkp7qOrD6wc7vP67FwacJKAgTJ0b7rj1UKuHfsm4Y5D1OTiSuo9HsXMnY1bKSgRNzTzsv03VzNg==, path: /packages/frontend-extensions, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f}
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/frontend-extensions':
+    resolution: {gitHosted: true, integrity: sha512-vT4ui52FqYd7s7VC+C8E34cfcO7n23pLAOPSo/zEBM1wIPo8utRqkoA8ZX6XvShHuqpn8r6Vx89RhNgjIwDzmQ==, path: /packages/frontend-extensions, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8}
     version: 0.0.0
     engines: {node: '>=26'}
 
-  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/service-contract':
-    resolution: {gitHosted: true, integrity: sha512-swdMAXDFCzSHkp7qOrD6wc7vP67FwacJKAgTJ0b7rj1UKuHfsm4Y5D1OTiSuo9HsXMnY1bKSgRNzTzsv03VzNg==, path: /packages/service-contract, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f}
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/service-contract':
+    resolution: {gitHosted: true, integrity: sha512-vT4ui52FqYd7s7VC+C8E34cfcO7n23pLAOPSo/zEBM1wIPo8utRqkoA8ZX6XvShHuqpn8r6Vx89RhNgjIwDzmQ==, path: /packages/service-contract, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8}
     version: 0.0.0
     engines: {node: '>=26'}
 
@@ -268,9 +268,9 @@ snapshots:
     dependencies:
       '@types/node': 26.6.12
 
-  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/frontend-extensions': {}
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/frontend-extensions': {}
 
-  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/f35edfb7cd6383cb6e419131150a1366b7111c7f#path:/packages/service-contract': {}
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/da19e9bb9755a058a04bdabe14390598b1a3f6d8#path:/packages/service-contract': {}
 
   buffer-image-size@0.6.4:
     dependencies:
