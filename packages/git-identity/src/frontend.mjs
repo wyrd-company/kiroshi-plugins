@@ -1,425 +1,369 @@
-// Kiroshi frontend contract 1.1. Kiroshi loads this file alone into T3 Code Desktop, so it imports nothing.
+// Kiroshi frontend contract 1.4. Kiroshi loads this file alone into T3 Code, so it imports nothing.
 //
-// Three surfaces share one module: the thread details card, the sidebar status and the thread list field.
-// Binding a thread changes no setting and no target, so they tell each other about it through `bindings`
-// below. People enter their identity in the form that Kiroshi draws from the manifest.
+// All places show one answer per thread: whose name its commits carry, and whether that is the person's own.
+// The row in the thread details and the name below the message box show it, a thread's menu can change it,
+// and a field filters and groups the thread list by it. The message check shows nothing. It is the one part
+// that runs for every thread that is opened, so it gives a thread its identity, at the latest before a
+// message leaves. People enter their details in the form that Kiroshi draws from the manifest.
 
 const PLUGIN_ID = "wyrd.git-identity";
-const operation = (name) => `${PLUGIN_ID}/v1/${name}`;
-/** When to look again for a binding that the server makes as it creates the thread. */
-const RECHECK_DELAYS_MS = [1000, 1500, 2500];
-const THREADS_PER_CALL = 500;
+const CALL_MS = 10_000;
+/** Kiroshi takes 64 KB in one request, and a thread's ID can be long. */
+const IDS_PER_CALL_BYTES = 32 * 1024;
 const FIELD_TEXT_MAX_LENGTH = 200;
 
-const label = ({ name, defaultEmail }) => `${name} <${defaultEmail}>`;
-/** Whether the user has entered what a commit needs. */
-const hasIdentity = (settings) => Boolean(settings?.name && settings.defaultEmail);
+// Lucide's icons, which are T3 Code's too: https://lucide.dev (ISC).
+const icon = (shape) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>`;
+const COMMIT = icon('<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>');
+const USE_MINE = icon('<path d="m16 11 2 2 4-4"/><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>');
+const AGAIN = icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>');
+
+const settingsOf = (host) => host.getSettings()?.effective ?? {};
+/** What the person has entered, as the server summarizes it, or `null` while a commit would lack something. */
+function mineOf(host) {
+  const { name, defaultEmail, sshPublicKey } = settingsOf(host);
+  return name && defaultEmail ? { name, defaultEmail, hasSshKey: Boolean(sshPublicKey) } : null;
+}
+const bindsByItself = (host) => mineOf(host) !== null && settingsOf(host).autoApplyMode !== "manual";
+
+// --- What this window knows of each thread --------------------------------------------------------------
+
+/** Another sign-in has another signal, and so starts with nothing. */
+const signIns = new WeakMap();
 const keyOf = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// --- Bindings shared by every surface ------------------------------------------------------------------
-
-const bindings = {
-  listeners: new Set(),
-  /** How many identities were announced for each thread. A request that began before the latest is out of date. */
-  announced: new Map(),
-  /** Reads and automatic binds under way, by operation and thread, so surfaces share one request. */
-  pending: new Map(),
-
-  /** Tells every other surface the identity that `source` just read or bound. */
-  publish(source, thread, identity) {
-    this.announced.set(keyOf(thread), this.version(thread) + 1);
-    for (const listener of [...this.listeners]) if (listener !== source) listener({ ...thread, identity });
-  },
-
-  version(thread) {
-    return this.announced.get(keyOf(thread)) ?? 0;
-  },
-
-  subscribe(listener, signal) {
-    this.listeners.add(listener);
-    signal.addEventListener("abort", () => this.listeners.delete(listener), { once: true });
-  },
-};
-
-async function callThread(host, name, thread, input = {}) {
-  const { result } = await host.callOperation(operation(name), {
-    target: { kind: "server", environmentId: thread.environmentId },
-    thread,
-    input,
-  });
-  return result;
+function windowOf({ signInSignal }) {
+  if (!signIns.has(signInSignal)) signIns.set(signInSignal, { threads: new Map(), fields: new Set() });
+  return signIns.get(signInSignal);
 }
 
-/** The answer to a call that no announcement overtook. Only for calls that can be repeated. */
-async function callUntilCurrent(host, name, thread, input) {
-  for (;;) {
-    const version = bindings.version(thread);
-    const result = await callThread(host, name, thread, input);
-    if (version === bindings.version(thread)) return result;
-  }
+function knownOf(host, thread) {
+  const { threads, fields } = windowOf(host);
+  const key = keyOf(thread);
+  if (!threads.has(key)) threads.set(key, { thread, fields, answer: null, failure: null, isBusy: false, views: new Set(), refresh: null, last: Promise.resolve() });
+  return threads.get(key);
 }
 
-/** Surfaces that ask the same question at the same time get one answer. */
-function shareCall(host, name, thread, input) {
-  const key = `${name} ${keyOf(thread)}`;
-  let call = bindings.pending.get(key);
-  if (!call) {
-    call = callUntilCurrent(host, name, thread, input).finally(() => bindings.pending.delete(key));
-    bindings.pending.set(key, call);
-  }
-  return call;
+const call = async ({ host, signal }, { thread }, name, input = {}) =>
+  (await host.callOperation(`${PLUGIN_ID}/v1/${name}`, { target: { kind: "server", environmentId: thread.environmentId }, thread, input, signal, deadlineMs: CALL_MS })).result;
+
+/** Requests about a thread run one after the other, so an answer is never older than the one before it. */
+function enqueue(known, work) {
+  const run = known.last.then(work);
+  known.last = run.catch(() => {});
+  return run;
 }
 
-function delay(ms, signal) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
-  });
+function draw(known) {
+  for (const view of [...known.views]) view.draw?.();
 }
 
-const onlineAgents = (targets) => targets.filter(({ kind }) => kind === "agent");
+function take(known, answer) {
+  Object.assign(known, { answer, failure: null });
+  draw(known);
+  for (const field of [...known.fields]) field(known.thread, answer.identity);
+}
 
-/**
- * Follows one surface's thread: reads its identity, binds it when the user's settings say so, and calls
- * `render` with the state each time that changes.
- */
-function watchThread({ host, signal, render }) {
-  let thread = null;
-  let turn = 0;
-  let state = { status: "none" };
-  /** The user's own switch under way. Nothing else changes this surface until it settles. */
-  let switching = null;
+function fail(known, title, error, retry) {
+  // What Kiroshi says of it is for whoever looks into it, and not for the person.
+  console.warn(`Git Identity: ${title}.`, error.code, error.reason ?? "", error.message);
+  known.failure = { title, reason: describe(error), retry };
+  draw(known);
+}
 
-  const settings = () => host.getSettings()?.effective ?? null;
-  const isOnline = () => onlineAgents(host.activeTargets()).some(({ environmentId }) => environmentId === thread.environmentId);
-  const show = (next) => {
-    state = next;
-    render({ ...state, settings: settings(), thread });
-  };
-  const accept = ({ identity, createTriggerAllowed = state.createTriggerAllowed }) => {
-    // A thread first seen without an identity is no news.
-    if (identity || state.identity) bindings.publish(onBinding, thread, identity);
-    show({ status: "ready", identity, createTriggerAllowed });
-  };
+function describe({ code, reason }) {
+  if (reason === "incompatible") return "The Kiroshi Agent on this server is too old for Git Identity. A service owner has to update it.";
+  if (reason === "no_pairing") return "Kiroshi is not connected to this server for you. The page of Git Identity in Settings → Plugins says why.";
+  if (code === `${PLUGIN_ID}/settings_unavailable`) return "Your name and email could not be read. Try again.";
+  if (code === "backend_failed") return "The server could not read or save it. Tell whoever runs the server that Git Identity cannot use its folder there.";
+  if (["unavailable", "timeout", "interrupted"].includes(code)) return "The server did not answer. Try again. If that does not help, tell whoever runs it that its Kiroshi Agent is away.";
+  return "Something went wrong in Kiroshi. Try again. If that does not help, tell a service owner.";
+}
 
-  async function applyAutomatically(isStale) {
-    if (!hasIdentity(settings()) || settings().autoApplyMode === "manual") return;
-    if (settings().autoApplyMode === "on-thread-created" && state.createTriggerAllowed) {
-      // This server binds the thread itself as it creates it, which can finish after Desktop opens it.
-      for (const ms of RECHECK_DELAYS_MS) {
-        await delay(ms, signal);
-        if (isStale()) return;
-        const found = await shareCall(host, "get-thread-identity", thread);
-        if (isStale()) return;
-        if (found.bound) return accept(found);
+/** Reads a thread's identity, and gives it the person's when it has none and they let it. */
+function refresh(known) {
+  known.refresh ??= enqueue(known, async () => {
+    // Whoever asks from here on wants a newer answer.
+    known.refresh = null;
+    for (const view of known.views) {
+      if (!view.isStarted || view.signal.aborted) continue;
+      const binds = bindsByItself(view.host);
+      try {
+        return take(known, await call(view, known, binds ? "bind-thread-identity" : "get-thread-identity"));
+      } catch (error) {
+        // The view that asked is gone, so another one asks.
+        if (view.signal.aborted) continue;
+        // A thread keeps the identity that it has, whether or not the server answers.
+        if (!known.answer?.identity) fail(known, binds ? "Git identity not saved" : "Git identity not loaded", error, () => press(known, () => refresh(known)));
+        return;
       }
-      return;
     }
-    show({ ...state, status: "binding" });
-    const bound = await shareCall(host, "bind-thread-identity", thread, { replace: false });
-    if (!isStale()) accept(bound);
-  }
-
-  async function run(work) {
-    const current = (turn += 1);
-    const isStale = () => signal.aborted || current !== turn;
-    try {
-      await work(isStale);
-    } catch (error) {
-      if (isStale()) return;
-      // The surface that started a shared request can close before the answer. Ask again from here.
-      if (error.code === "cancelled") return refresh();
-      show({ ...state, status: "failed", message: describeFailure(error) });
-    }
-  }
-
-  function refresh() {
-    if (!thread) return;
-    if (switching) return show(state);
-    if (!isOnline()) {
-      turn += 1;
-      return show({ ...state, status: "offline" });
-    }
-    return run(async (isStale) => {
-      if (state.status !== "ready") show({ ...state, status: "loading" });
-      const found = await shareCall(host, "get-thread-identity", thread);
-      if (isStale()) return;
-      accept(found);
-      if (!found.bound) await applyAutomatically(isStale);
-    });
-  }
-
-  /** Binds the user's identity, whatever refreshes or thread changes happen meanwhile. */
-  async function useMine() {
-    const target = thread;
-    const isShown = () => !signal.aborted && thread !== null && keyOf(thread) === keyOf(target);
-    const current = (switching = {});
-    turn += 1;
-    show({ ...state, status: "binding" });
-    let next;
-    try {
-      const { identity } = await callThread(host, "bind-thread-identity", target, { replace: true });
-      bindings.publish(onBinding, target, identity);
-      next = { status: "ready", identity };
-    } catch (error) {
-      next = { status: "failed", message: describeFailure(error) };
-    }
-    if (switching === current) switching = null;
-    if (!isShown()) return;
-    turn += 1;
-    show({ ...state, ...next });
-    // The server may have gone offline while this waited.
-    if (!isOnline()) void refresh();
-  }
-
-  function onBinding({ identity, ...bound }) {
-    if (!thread || keyOf(bound) !== keyOf(thread) || switching) return;
-    // This surface's own read answers a thread without an identity, and may go on to bind it.
-    if (identity === null && !state.identity) return;
-    if (state.status === "ready" && same(state.identity, identity)) return;
-    // Newer than anything under way here.
-    turn += 1;
-    show({ ...state, status: isOnline() ? "ready" : "offline", identity });
-  }
-  bindings.subscribe(onBinding, signal);
-  host.onSettingsChange(() => (thread ? void refresh() : show(state)));
-  host.onActiveTargetsChange(() => void refresh());
-
-  return {
-    refresh,
-    follow(next, status = "none") {
-      if (next && thread && keyOf(next) === keyOf(thread)) return;
-      turn += 1;
-      switching = null;
-      thread = next && { environmentId: next.environmentId, threadId: next.threadId };
-      show({ status: thread ? "loading" : status });
-      void refresh();
-    },
-    useMine,
-  };
-}
-
-function describeFailure({ code, message }) {
-  if (code === "backend_failed") return "This server could not read or save the thread's Git identity. Check that its Kiroshi Agent can write to the Git Identity state directory.";
-  return message || "Something went wrong. Try again.";
-}
-
-// --- Elements ------------------------------------------------------------------------------------------
-
-const STYLES = `
-  :host { display: block; }
-  * { box-sizing: border-box; }
-  .stack { display: grid; gap: 8px; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--foreground, inherit); }
-  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-  .strip { display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; font-size: 0.75rem; color: var(--muted-foreground, inherit); }
-  .strip button { font-size: inherit; }
-  .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .grow { flex: 1 1 0; }
-  .muted { color: var(--muted-foreground, inherit); }
-  .badge { flex: none; padding: 0 6px; border: 1px solid var(--border, currentColor); border-radius: 999px; font-size: 0.6875rem; color: var(--muted-foreground, inherit); }
-  .alert { color: var(--destructive-foreground, var(--foreground, inherit)); }
-  .alert::before { content: "⚠ "; }
-  p, h4 { margin: 0; }
-  h4 { font-size: 0.8125rem; font-weight: 500; }
-  button {
-    min-height: 28px; padding: 2px 10px; font: inherit; font-size: 0.75rem; font-weight: 500; color: var(--foreground, inherit);
-    /* The host's --input colour is too faint for the outline of a control. */
-    background: transparent; border: 1px solid color-mix(in srgb, var(--foreground, currentColor) 50%, transparent); border-radius: calc(var(--radius, 8px) - 2px); cursor: pointer;
-  }
-  button:hover:not([aria-disabled="true"]) { background: var(--accent, transparent); }
-  button.primary { color: var(--primary-foreground, inherit); background: var(--primary, transparent); border-color: transparent; }
-  button.primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--primary) 90%, transparent); }
-  button.quiet { border-color: transparent; }
-  button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
-  button:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
-`;
-
-/** A scoped root, so Desktop's styles and this plugin's do not reach each other. Theme variables do. */
-function createRoot(element) {
-  const root = element.attachShadow({ mode: "open" });
-  const sheet = new element.ownerDocument.defaultView.CSSStyleSheet();
-  sheet.replaceSync(STYLES);
-  root.adoptedStyleSheets = [sheet];
-  return root;
-}
-
-function createElements(document) {
-  return function h(tag, attributes, ...children) {
-    const node = document.createElement(tag);
-    for (const [name, value] of Object.entries(attributes ?? {})) {
-      if (value === undefined || value === null || value === false) continue;
-      if (name === "onclick") node.addEventListener("click", value);
-      else node.setAttribute(name, value === true ? "" : value);
-    }
-    node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
-    return node;
-  };
-}
-
-/** Replaces a region's content and keeps keyboard focus on the control with the same `data-key`. */
-function replaceContent(root, region, ...children) {
-  const key = root.activeElement && region.contains(root.activeElement) ? root.activeElement.dataset.key : undefined;
-  region.replaceChildren(...children.flat().filter(Boolean));
-  if (key) [...region.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key)?.focus();
-}
-
-/**
- * Makes buttons that ignore presses while `isBusy()`. They are not `disabled` meanwhile, because a
- * disabled button drops keyboard focus.
- */
-function createButtons(h, isBusy) {
-  return (key, text, onclick, attributes = {}) =>
-    h("button", { type: "button", "data-key": key, "aria-disabled": isBusy() ? "true" : null, onclick: () => void (isBusy() || onclick()), ...attributes }, text);
-}
-
-// --- Thread details card and sidebar -------------------------------------------------------------------
-
-function mountThreadCard({ element, scope, host, signal }) {
-  const root = createRoot(element);
-  const h = createElements(element.ownerDocument);
-  const status = h("div", { role: "status", "aria-live": "polite", class: "stack" });
-  const actions = h("div", { class: "row" });
-  root.append(h("div", { class: "stack" }, h("h4", null, "Git identity"), status, actions));
-
-  let busy = false;
-  const button = createButtons(h, () => busy);
-  const freeButton = createButtons(h, () => false);
-  const describe = (identity) => [
-    h("div", { class: "row" }, h("span", { class: "line", title: label(identity) }, label(identity)), identity.hasSshKey && h("span", { class: "badge" }, "SSH key")),
-  ];
-
-  const watch = watchThread({
-    host,
-    signal,
-    render({ status: phase, identity, settings, message }) {
-      const mine = hasIdentity(settings);
-      busy = phase === "loading" || phase === "binding";
-      const lines = [];
-      if (phase === "draft") lines.push(h("p", { class: "muted" }, "Identity binds once thread starts"));
-      if (identity) lines.push(...describe(identity));
-      if (phase === "offline") lines.push(h("p", { class: "muted" }, "Server offline"));
-      if (phase === "failed") lines.push(h("p", { class: "alert" }, message));
-      if (phase === "binding") lines.push(h("p", { class: "muted" }, "Setting Git identity…"));
-      if (phase === "loading" && !identity) lines.push(h("p", { class: "muted" }, "Checking Git identity…"));
-      if (phase === "ready" && !identity) lines.push(h("p", null, settings && !mine ? "Git identity not set" : "Unassigned"));
-      replaceContent(root, status, lines);
-
-      const reachable = busy || phase === "ready" || phase === "failed";
-      replaceContent(root, actions, [
-        reachable && mine && button("use", "Use my identity", () => void watch.useMine(), { class: identity ? "quiet" : "primary" }),
-        phase === "failed" && button("retry", "Retry", () => void watch.refresh()),
-        reachable && phase !== "failed" && button("refresh", "Refresh", () => void watch.refresh(), { class: "quiet" }),
-        freeButton("settings", "Settings", () => host.openSettings(), { class: settings && !mine ? "primary" : "quiet" }),
-      ]);
-    },
   });
-  const follow = ({ thread, isServerThread }) => watch.follow(isServerThread ? thread : null, "draft");
-  follow(scope);
-  return { update: follow };
+  return known.refresh;
 }
 
-function mountSidebarStatus({ element, scope, host, signal }) {
-  const root = createRoot(element);
-  const h = createElements(element.ownerDocument);
-  const strip = h("div", { class: "strip" });
-  const status = h("div", { role: "status", "aria-live": "polite", class: "line grow" });
-  root.append(strip);
+/** Does what the person pressed, once, and shows that it is under way. */
+async function press(known, work) {
+  if (known.isBusy) return;
+  known.isBusy = true;
+  draw(known);
+  try {
+    await work();
+  } finally {
+    known.isBusy = false;
+    draw(known);
+  }
+}
 
-  const TEXT = { none: "No thread open", loading: "Checking Git identity…", binding: "Setting Git identity…", offline: "Server offline" };
-  const watch = watchThread({
-    host,
-    signal,
-    render({ status: phase, identity, settings, message }) {
-      if (settings && !hasIdentity(settings)) {
-        const text = "Git identity not set";
-        const configure = h("button", { type: "button", "data-key": "action", title: text, onclick: () => host.openSettings() }, "Configure Git Identity");
-        return replaceContent(root, strip, configure);
-      }
-      const text = phase === "failed" ? message : (TEXT[phase] ?? `Git: ${identity ? label(identity) : "Unassigned"}`);
-      status.textContent = phase === "failed" ? "Git identity failed" : text;
-      status.title = text;
-      const retry = phase === "failed" && h("button", { type: "button", "data-key": "action", onclick: () => void watch.refresh() }, "Retry");
-      replaceContent(root, strip, status, retry);
-    },
+/** Gives a thread the person's identity, whatever it has. */
+const switchToMine = (known, { host, signal }) =>
+  press(known, async () => {
+    try {
+      take(known, await enqueue(known, () => call({ host, signal }, known, "bind-thread-identity", { replace: true })));
+    } catch (error) {
+      if (!signal.aborted) fail(known, "Git identity not saved", error, () => switchToMine(known, { host, signal }));
+    }
   });
-  watch.follow(scope.activeThread);
-  return { update: ({ activeThread }) => watch.follow(activeThread) };
+
+const canSwitch = (known, host) => Boolean(known.answer) && !known.answer.isMine && mineOf(host) !== null;
+
+/** Follows the thread of a place until the place ends, and calls `drawn` whenever there is something new to show. */
+function follow({ scope, host, signal }, drawn) {
+  let view = null;
+  function update({ thread, isServerThread }) {
+    const known = knownOf(host, thread);
+    if (view?.known === known && view.isStarted === isServerThread) return;
+    view?.known.views.delete(view);
+    view = { known, host, signal, isStarted: isServerThread, draw: drawn };
+    known.views.add(view);
+    drawn?.();
+    if (isServerThread) void refresh(known);
+  }
+  const again = () => {
+    drawn?.();
+    if (view.isStarted) void refresh(view.known);
+  };
+  host.onSettingsChange(again);
+  host.onActiveTargetsChange(again);
+  signal.addEventListener("abort", () => view.known.views.delete(view), { once: true });
+  update(scope);
+  return { update, get known() { return view.known; }, get isStarted() { return view.isStarted; } };
 }
 
-// --- Thread list field ---------------------------------------------------------------------------------
+/** The identity to show: the thread's, or for one that has not begun the one that it will get. */
+const shownIdentity = ({ known, isStarted }, host) => known.answer?.identity ?? (!isStarted && bindsByItself(host) ? mineOf(host) : null);
 
-function observeThreads({ threads, sink, signal, callOperation, activeTargets, onActiveTargetsChange, onSettingsChange }) {
-  let listed = threads;
-  let turn = 0;
-  /** Text for each bound thread, and `null` for one without an identity or with its server offline. */
+// --- The places -----------------------------------------------------------------------------------------
+
+function mountRow(context) {
+  const { element, host, signal } = context;
+  const { parts } = host;
+  const document = element.ownerDocument;
+  let shown = "";
+  let view = null;
+
+  function details({ defaultEmail, hasSshKey }) {
+    const list = document.createElement("dl");
+    list.style.cssText = "display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px";
+    for (const [term, text] of [["Email", defaultEmail], ["SSH key", hasSshKey ? "Set" : "Not set"]]) {
+      const [dt, dd] = ["dt", "dd"].map((tag) => document.createElement(tag));
+      dt.textContent = term;
+      dd.textContent = text;
+      dd.style.cssText = "text-align: end; overflow-wrap: anywhere; color: var(--foreground)";
+      list.append(dt, dd);
+    }
+    return list;
+  }
+
+  function actionFor(known, title, svg, run) {
+    const button = parts.iconButton(title, svg, run);
+    // A disabled button would lose the focus.
+    if (known.isBusy) {
+      button.ariaDisabled = "true";
+      button.style.opacity = "0.64";
+    }
+    return button;
+  }
+
+  function rowFor({ known, identity, isOpen }) {
+    if (known.failure) {
+      const { title, reason, retry } = known.failure;
+      const row = parts.row({ icon: COMMIT, tone: "warning", label: title, action: actionFor(known, "Try again", AGAIN, () => void retry()) });
+      row.title = reason;
+      return row;
+    }
+    const action = canSwitch(known, host) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : {};
+    if (identity) {
+      const row = parts.row({ icon: COMMIT, label: identity.name, details: details(identity), expanded: isOpen, ...action });
+      row.title = `Commits as ${identity.name}`;
+      return row;
+    }
+    // The person decides by hand which threads get their identity.
+    return parts.row({ icon: COMMIT, label: "No Git identity", ...action });
+  }
+
+  function drawRow() {
+    if (!view) return;
+    const { known } = view;
+    const identity = shownIdentity(view, host);
+    const isEmpty = !identity && !known.failure && !canSwitch(known, host);
+    const now = isEmpty ? "" : JSON.stringify([keyOf(known.thread), identity, known.failure, canSwitch(known, host), known.isBusy]);
+    if (now === shown) return;
+    const isSameThread = shown !== "" && now !== "" && JSON.parse(shown)[0] === JSON.parse(now)[0];
+    const isOpen = isSameThread && element.querySelector("[aria-expanded]")?.ariaExpanded === "true";
+    const focused = element.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
+    const hadFocus = element.contains(document.activeElement);
+    shown = now;
+    element.replaceChildren(...(isEmpty ? [] : [rowFor({ known, identity, isOpen })]));
+    if (!hadFocus) return;
+    const buttons = [...element.querySelectorAll("button")];
+    (buttons.find(({ ariaLabel }) => ariaLabel && ariaLabel === focused) ?? buttons[0])?.focus();
+  }
+
+  view = follow(context, drawRow);
+  drawRow();
+  return { update: view.update };
+}
+
+function mountBelow(context) {
+  const { element, host } = context;
+  let shown = null;
+  let view = null;
+  function drawName() {
+    const name = (view && shownIdentity(view, host)?.name) ?? null;
+    if (name === shown) return;
+    shown = name;
+    if (name === null) return element.replaceChildren();
+    const button = host.parts.iconButton(`Commits as ${name}`, COMMIT, () => host.openSettings());
+    const text = element.ownerDocument.createElement("span");
+    text.textContent = name;
+    text.style.cssText = "max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap";
+    button.append(text);
+    element.replaceChildren(button);
+  }
+  view = follow(context, drawName);
+  drawName();
+  return { update: view.update };
+}
+
+function menuItems({ scope: { thread }, host, signal }) {
+  const known = knownOf(host, thread);
+  if (!known.answer?.identity || !canSwitch(known, host)) return [];
+  return [{
+    title: "Use my Git identity",
+    icon: COMMIT,
+    async run() {
+      await switchToMine(known, { host, signal });
+      const { failure, views } = known;
+      // Without a row in view, nothing else says it.
+      if (failure && ![...views].some((view) => view.draw)) host.notify({ type: "error", title: failure.title, description: failure.reason });
+    },
+  }];
+}
+
+/** Gives the thread its identity before the agent gets the message, and never keeps the message back. */
+async function bindBeforeSending({ thread }, context) {
+  const known = knownOf(context, thread);
+  if (!known.answer?.identity && bindsByItself(context)) {
+    const view = { known, host: context, signal: context.signal, isStarted: true };
+    known.views.add(view);
+    try {
+      await refresh(known);
+    } finally {
+      known.views.delete(view);
+    }
+  }
+  return { action: "send" };
+}
+
+// --- The thread list ------------------------------------------------------------------------------------
+
+/** Parts of a list of threads that each fit into one request. */
+function* partsOf(threads) {
+  let part = [];
+  let size = 0;
+  for (const thread of threads) {
+    const bytes = new TextEncoder().encode(JSON.stringify(thread.threadId)).length + 1;
+    if (part.length > 0 && size + bytes > IDS_PER_CALL_BYTES) {
+      yield part;
+      part = [];
+      size = 0;
+    }
+    part.push(thread);
+    size += bytes;
+  }
+  if (part.length > 0) yield part;
+}
+
+function observeThreads(context) {
+  const { sink, signal, callOperation, activeTargets, onActiveTargetsChange } = context;
+  let listed = context.threads;
+  /** The text of each thread that a server told of, and `null` for one without an identity. */
   const values = new Map();
-  const toText = (identity) => identity && label(identity).slice(0, FIELD_TEXT_MAX_LENGTH);
-  function show(shown) {
-    const online = new Set(onlineAgents(activeTargets()).map(({ environmentId }) => environmentId));
-    // Kiroshi keeps the last value it got for a thread, so an offline server's threads need an empty one.
-    for (const thread of shown) if (!online.has(thread.environmentId)) values.set(keyOf(thread), null);
-    sink.set(shown.filter((thread) => values.has(keyOf(thread))).map((thread) => ({ thread, value: values.get(keyOf(thread)) })));
-  }
+  const asked = new Set();
+  const toText = (identity) => identity && `${identity.name} <${identity.defaultEmail}>`.slice(0, FIELD_TEXT_MAX_LENGTH);
+  const show = (threads) => sink.set(threads.filter((thread) => values.has(keyOf(thread))).map((thread) => ({ thread, value: values.get(keyOf(thread)) })));
+  const servers = () => new Set(activeTargets().filter(({ kind }) => kind === "agent").map(({ environmentId }) => environmentId));
 
-  async function readServer(environmentId, wanted, isStale) {
-    for (let start = 0; start < wanted.length; start += THREADS_PER_CALL) {
-      const batch = wanted.slice(start, start + THREADS_PER_CALL);
-      const versions = batch.map((thread) => bindings.version(thread));
-      const { result } = await callOperation(operation("list-thread-identities"), {
-        target: { kind: "server", environmentId },
-        input: { threadIds: batch.map(({ threadId }) => threadId) },
-        signal,
-      });
-      if (isStale()) return;
-      // A thread announced since the request began already has a newer value.
-      const current = batch.filter((thread, index) => bindings.version(thread) === versions[index]);
-      for (const thread of current) values.set(keyOf(thread), toText(result.entries[thread.threadId]));
-      show(current);
+  async function askServer(environmentId, threads) {
+    for (const part of partsOf(threads)) {
+      const { result } = await callOperation(`${PLUGIN_ID}/v1/list-thread-identities`, { target: { kind: "server", environmentId }, input: { threadIds: part.map(({ threadId }) => threadId) }, signal, deadlineMs: CALL_MS });
+      // What another place of this window learned meanwhile is newer.
+      const told = part.filter((thread) => !values.has(keyOf(thread)));
+      for (const thread of told) values.set(keyOf(thread), toText(result.entries[thread.threadId]));
+      show(told);
     }
   }
 
-  async function read(isWanted) {
-    const current = (turn += 1);
-    const isStale = () => signal.aborted || current !== turn;
-    const wanted = listed.filter(isWanted);
-    const servers = onlineAgents(activeTargets())
-      .map(({ environmentId }) => [environmentId, wanted.filter((thread) => thread.environmentId === environmentId)])
-      .filter(([, serverThreads]) => serverThreads.length > 0);
-    const outcomes = await Promise.allSettled(servers.map(([environmentId, serverThreads]) => readServer(environmentId, serverThreads, isStale)));
-    if (isStale() || outcomes.length === 0 || outcomes.some(({ status }) => status === "fulfilled")) return;
-    sink.fail(describeFailure(outcomes[0].reason));
+  /** Asks about each thread once. This window hears of what it changes itself. */
+  async function ask() {
+    const online = servers();
+    const wanted = listed.filter((thread) => online.has(thread.environmentId) && !asked.has(keyOf(thread)) && !values.has(keyOf(thread)));
+    for (const thread of wanted) asked.add(keyOf(thread));
+    const byServer = Object.entries(Object.groupBy(wanted, ({ environmentId }) => environmentId));
+    const outcomes = await Promise.allSettled(byServer.map(([environmentId, threads]) => askServer(environmentId, threads)));
+    if (signal.aborted) return;
+    outcomes.forEach(({ reason }, index) => {
+      if (!reason) return;
+      console.warn("Git Identity: the thread list could not be read.", reason.code, reason.reason ?? "", reason.message);
+      // They are asked about again once the list or the servers change.
+      for (const thread of byServer[index][1]) asked.delete(keyOf(thread));
+    });
+    const failed = outcomes.filter(({ status }) => status === "rejected");
+    if (failed.length > 0 && failed.length === outcomes.length && values.size === 0) sink.fail(describe(failed[0].reason));
   }
 
-  bindings.subscribe((event) => {
-    const thread = listed.find((candidate) => keyOf(candidate) === keyOf(event));
-    if (!thread || values.get(keyOf(thread)) === toText(event.identity)) return;
-    values.set(keyOf(thread), toText(event.identity));
-    show([thread]);
-  }, signal);
-  const readAll = () => void read(() => true);
-  onActiveTargetsChange(() => {
-    show(listed);
-    readAll();
-  });
-  onSettingsChange(readAll);
-  readAll();
+  const { fields } = windowOf(context);
+  const hear = (thread, identity) => {
+    const key = keyOf(thread);
+    if (values.has(key) && values.get(key) === toText(identity)) return;
+    values.set(key, toText(identity));
+    show(listed.filter((each) => keyOf(each) === key));
+  };
+  fields.add(hear);
+  signal.addEventListener("abort", () => fields.delete(hear), { once: true });
+  onActiveTargetsChange(() => void ask());
+  void ask();
   return {
     update(next) {
       listed = next;
       show(listed);
-      // A new list rarely changes who the bound threads belong to, so ask only about the others.
-      void read((thread) => !values.get(keyOf(thread)));
+      void ask();
     },
   };
 }
 
 export default {
   pluginId: PLUGIN_ID,
-  contractVersion: "1.1",
+  contractVersion: "1.4",
   contributions: [
-    { point: "thread-details-widget", id: "thread-identity", title: "Git identity", mount: mountThreadCard },
-    { point: "sidebar-widget", id: "identity-status", title: "Git identity", mount: mountSidebarStatus },
-    { point: "thread-field", id: "git-identity", title: "Git identity", valueType: "text", capabilities: ["display", "group", "filter"], observe: observeThreads },
+    { point: "thread-details-widget", id: "thread-identity", title: "Thread details", mount: mountRow },
+    { point: "composer-below", side: "right", id: "below-message", title: "Below the message box", startsHidden: true, mount: mountBelow },
+    { point: "thread-menu", id: "use-mine", title: "Menu of a thread in the sidebar", items: menuItems },
+    { point: "message-check", id: "bind-thread", title: "Git identity", progress: "Setting the Git identity", check: bindBeforeSending, mount: (context) => ({ update: follow(context).update }) },
+    {
+      point: "thread-field", id: "git-identity", title: "Git identity", icon: COMMIT, singular: "Git identity", plural: "Git identities",
+      valueType: "text", capabilities: ["group", "filter"], observe: observeThreads,
+    },
   ],
 };
