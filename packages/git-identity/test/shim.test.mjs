@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { createThreadStore } from "../src/thread-store.mjs";
-import { ANA, BEN, REAL_GIT_DIR, SHIM_DIR, scratchDirectory } from "./support.mjs";
+import { ANA, BEN, REAL_GIT_DIR, SHIM_DIR, scratchDirectory, THREADS } from "./support.mjs";
 
 const THREAD = "thread:1/a%b";
 
@@ -303,7 +303,7 @@ test("without an identity, writes stop and everything else runs", (t) => {
     assert.equal(status, 1, args.join(" "));
     assert.match(stderr, /needs a Git identity.*thread:1\/a%b/u, args.join(" "));
   }
-  assert.match(run(["commit"]).stderr, /Use my identity[\s\S]*Settings → Plugins/u);
+  assert.match(run(["commit"]).stderr, /open this thread in T3 Code[\s\S]*Settings → Plugins/u);
   assert.doesNotMatch(run(["commit"]).stderr, /kiroshi-git-identity copy/u);
 
   const passed = [
@@ -619,4 +619,23 @@ test("a child thread copies its parent's identity once", (t) => {
   assert.equal(copy("other", { T3CODE_THREAD_ID: "" }).status, 1);
   assert.equal(spawnSync("kiroshi-git-identity", ["nonsense"], { env: child }).status, 2);
   assert.equal(existsSync(join(home, ".local")), false);
+});
+
+test("a thread of any ID commits as itself and hands its identity on", (t) => {
+  const { env, repo, run, state, who } = setUp(t, { threadId: "parent" });
+  const store = createThreadStore({ KIROSHI_GIT_IDENTITY_STATE_DIR: state });
+  for (const [kind, threadId] of Object.entries(THREADS)) {
+    const name = `Ben of ${kind}`;
+    store.write(threadId, { ...BEN, name }, { replace: false, sourceTarget: { kind: "agent" } });
+    const commit = run(["commit", "--allow-empty", "-qm", kind], { T3CODE_THREAD_ID: threadId });
+    assert.equal(commit.status, 0, `${kind}: ${commit.stderr}`);
+    assert.match(who(), new RegExp(`^${name} `, "u"));
+
+    const child = { T3CODE_THREAD_ID: `${threadId}:child` };
+    assert.equal(run(["commit", "--allow-empty", "-qm", kind], child).status, 1);
+    const copied = spawnSync("kiroshi-git-identity", ["copy", "--from", threadId], { cwd: repo, env: { ...env, ...child }, encoding: "utf8" });
+    assert.equal(copied.status, 0, copied.stderr);
+    assert.equal(store.read(`${threadId}:child`).name, name);
+    assert.equal(run(["commit", "--allow-empty", "-qm", kind], child).status, 0, kind);
+  }
 });

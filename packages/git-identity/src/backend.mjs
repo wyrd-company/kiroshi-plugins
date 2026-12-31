@@ -1,21 +1,19 @@
-// Kiroshi backend contract 1.4. The Agent beside each T3 Code server keeps the thread records that the
-// `git` shim on that server reads.
+// Kiroshi backend contract 1.6. The Agent beside each T3 Code server keeps the thread records that the
+// `git` shim on that server reads. The Controller asks `checkSetup` whether a person is ready.
 import manifest from "../package.json" with { type: "json" };
 import { createThreadStore, stateDirectory } from "./thread-store.mjs";
 
 const PLUGIN_ID = "wyrd.git-identity";
 
-const createTriggerAllowed = () => process.env.KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER === "1";
-
 const summarize = (record) => record && { name: record.name, defaultEmail: record.defaultEmail, hasSshKey: Boolean(record.sshPublicKeyPath) };
 
-/** The user's settings. Kiroshi has checked each one against the manifest. */
+/** The settings of the person who began the call. Kiroshi has checked each one against the manifest. */
 const readSettings = () => ({ operation: "config.read", input: {} });
 
-/** The identity in a user's settings, or `null` while they have no name or email. */
+/** The identity in a person's settings, or `null` while they have no name or email. */
 function identityOf({ name = "", defaultEmail, emailOverrides = {}, sshPublicKey }) {
   // A line break or a tab would need a JSON escape that the shim does not read.
-  const identity = { name: name.replace(/\s+/gu, " ").trim(), defaultEmail, sshPublicKey };
+  const identity = { name: name.replace(/\s+/gu, " ").trim(), defaultEmail, ...(sshPublicKey && { sshPublicKey }) };
   if (!identity.name || !defaultEmail) return null;
   // The shim looks for a remote's owner and host in lowercase, and reads no empty object.
   const overrides = Object.entries(emailOverrides).map(([key, email]) => [key.trim().toLowerCase(), email]);
@@ -23,35 +21,24 @@ function identityOf({ name = "", defaultEmail, emailOverrides = {}, sshPublicKey
   return identity;
 }
 
-const sourceTarget = ({ agentId, environmentId }) => ({ kind: "agent", agentId, environmentId });
-
-function* bindThreadIdentity({ input, target, thread: { threadId } }) {
-  const store = createThreadStore(process.env);
-  const replace = input.replace === true;
-  const existing = replace ? null : store.read(threadId);
-  if (existing) return { status: "unchanged", threadId, identity: summarize(existing) };
-  const identity = identityOf(yield readSettings());
-  if (!identity) return { status: "unconfigured", threadId, identity: null };
-  const written = store.write(threadId, identity, { replace, sourceTarget: sourceTarget(target) });
-  return { status: written ? "bound" : "unchanged", threadId, identity: summarize(store.read(threadId)) };
-}
-
-function* onThreadCreated({ target, thread: { threadId } }) {
-  // A thread.created event does not say whose thread it is, and Kiroshi runs this once for every user
-  // paired with the server. Only the host can say that all its new threads belong to one person.
-  if (!createTriggerAllowed()) return { status: "skipped" };
-  const store = createThreadStore(process.env);
-  if (store.read(threadId)) return { status: "unchanged" };
-  const settings = yield readSettings();
-  const identity = identityOf(settings);
-  if (settings.autoApplyMode !== "on-thread-created" || !identity) return { status: "skipped" };
-  const written = store.write(threadId, identity, { replace: false, sourceTarget: sourceTarget(target) });
-  return { status: written ? "bound" : "unchanged" };
+/** What a thread has, and whether that is what the caller's settings say now. */
+function answer(store, threadId, mine) {
+  const record = store.read(threadId);
+  return { identity: summarize(record), isMine: record !== null && mine !== null && store.holds(record, mine) };
 }
 
 function* getThreadIdentity({ thread: { threadId } }) {
-  const record = createThreadStore(process.env).read(threadId);
-  return { bound: record !== null, threadId, identity: summarize(record), createTriggerAllowed: createTriggerAllowed() };
+  return answer(createThreadStore(process.env), threadId, identityOf(yield readSettings()));
+}
+
+function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread: { threadId } }) {
+  const store = createThreadStore(process.env);
+  const mine = identityOf(yield readSettings());
+  const replace = input.replace === true;
+  if (mine && (replace || !store.read(threadId))) {
+    store.write(threadId, mine, { replace, sourceTarget: { kind: "agent", agentId, environmentId } });
+  }
+  return answer(store, threadId, mine);
 }
 
 function* listThreadIdentities({ input }) {
@@ -87,7 +74,6 @@ function* leftToDo({ target }) {
 
 const OPERATIONS = {
   "bind-thread-identity": bindThreadIdentity,
-  "on-thread-created": onThreadCreated,
   "get-thread-identity": getThreadIdentity,
   "list-thread-identities": listThreadIdentities,
   "left-to-do": leftToDo,
@@ -105,4 +91,24 @@ export function invoke(message) {
 export function resume(outcome) {
   if (outcome.error) return [2, { code: `${PLUGIN_ID}/settings_unavailable`, message: "Your Kiroshi settings could not be read. Try again." }];
   return step(running.next(outcome.result.settings));
+}
+
+const PUBLIC_KEY = /^(ssh-(ed25519|rsa)|ecdsa-\S+|sk-\S+) \S+( .*)?$/u;
+// The header of a private key's file, PuTTY's too, or the text beneath it when only that was copied.
+const PRIVATE_KEY = /PRIVATE KEY|PuTTY-User-Key-File|Private-Lines|^b3BlbnNzaC1rZXkt/u;
+
+function keyProblem(key, isOptional) {
+  if (key === "") return isOptional ? null : "Your pushes need an SSH public key. Paste the line from the file whose name ends in .pub.";
+  if (PRIVATE_KEY.test(key)) return "This is your private key. Keep it, and paste the line from the file whose name ends in .pub.";
+  return PUBLIC_KEY.test(key) ? null : "This is not an SSH public key. It is one line and starts with ssh-ed25519 or ssh-rsa.";
+}
+
+/** Whether a person is ready to commit and push. Kiroshi asks before it stores what they entered, and stores nothing that is refused. */
+export function checkSetup({ settings, owner }) {
+  const problems = Object.entries({
+    name: settings.name?.trim() ? null : "Commits need a name.",
+    defaultEmail: /^[^\s@]+@[^\s@]+$/u.test(settings.defaultEmail ?? "") ? null : "This is not an email address.",
+    sshPublicKey: keyProblem(settings.sshPublicKey?.trim() ?? "", owner.sshKeyOptional === true),
+  }).filter(([, problem]) => problem);
+  return problems.length === 0 || Object.fromEntries(problems);
 }

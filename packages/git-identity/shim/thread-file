@@ -1,0 +1,13 @@
+# shellcheck shell=bash
+# The file name that src/thread-store.mjs gives a thread's record, for the scripts beside this one.
+thread_file_name() {
+  local LC_ALL=C name=${1//%/%25}
+  name=${name//\//%2F}
+  name=${name//:/%3A}
+  if [ ${#name} -gt 250 ]; then
+    # macOS has shasum, and Linux has sha256sum.
+    name=$(printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; })
+    name=sha256-${name%% *}
+  fi
+  printf '%s\n' "$name"
+}

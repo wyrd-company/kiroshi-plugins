@@ -3,16 +3,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const RECORD_VERSION = 2;
+/** A file name holds 255 bytes with its `.json`. The ID of a thread that an agent delegated can be longer. */
+const NAME_MAX_BYTES = 250;
 
-/** The file name for a thread ID. Throws for an ID that cannot name a file inside `threads/`. */
+/** The file name for a thread ID, as `shim/thread-file` finds it. Throws for an ID that cannot name a file inside `threads/`. */
 export function encodeThreadId(threadId) {
   if (threadId === "" || threadId === "." || threadId === ".." || threadId.includes("\0")) {
     throw new Error("The thread ID cannot name a thread record.");
   }
-  return threadId.replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll(":", "%3A");
+  const name = threadId.replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll(":", "%3A");
+  if (Buffer.byteLength(name) <= NAME_MAX_BYTES) return name;
+  return `sha256-${createHash("sha256").update(threadId).digest("hex")}`;
 }
 
 export function stateDirectory(env) {
@@ -50,7 +55,7 @@ export function createThreadStore(env) {
 
   /** Writes `content` beside `path`, then hands the temporary file to `publish`. */
   function publishFile(path, content, publish) {
-    const temporary = `${path}.${randomUUID()}.tmp`;
+    const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
     try {
       writeFileSync(temporary, content, { flag: "wx", mode: fileMode });
       chmodSync(temporary, fileMode);
@@ -64,11 +69,13 @@ export function createThreadStore(env) {
     }
   }
 
+  const keyContent = (sshPublicKey) => `${sshPublicKey}\n`;
+  const keyPath = (sshPublicKey) => join(keys, `${createHash("sha256").update(keyContent(sshPublicKey)).digest("hex")}.pub`);
+
   function cachePublicKey(sshPublicKey) {
-    const content = `${sshPublicKey}\n`;
-    const path = join(keys, `${createHash("sha256").update(content).digest("hex")}.pub`);
+    const path = keyPath(sshPublicKey);
     ensureDirectory(keys);
-    publishFile(path, content, (temporary) => renameSync(temporary, path));
+    publishFile(path, keyContent(sshPublicKey), (temporary) => renameSync(temporary, path));
     return path;
   }
 
@@ -84,6 +91,12 @@ export function createThreadStore(env) {
       ensureDirectory(helper, groupReadable ? 0o770 : 0o700);
       if (!existsSync(join(helper, "installed"))) return "missing";
       return existsSync(join(helper, "running")) ? "running" : "installed";
+    },
+
+    /** Whether a record says what a new one for `identity` would. */
+    holds(record, { sshPublicKey, ...publicFields }) {
+      const { version, boundAt, sourceTarget, ...held } = record;
+      return isDeepStrictEqual(held, { ...publicFields, ...(sshPublicKey ? { sshPublicKeyPath: keyPath(sshPublicKey) } : {}) });
     },
 
     /** The thread's record, or `null` when it has none that this version can read. */

@@ -332,9 +332,9 @@ run_git() {
 
 # --- Who is this thread? -----------------------------------------------------------------------------
 
-thread_file=${T3CODE_THREAD_ID//%/%25}
-thread_file=${thread_file//\//%2F}
-thread_file=$state_dir/threads/${thread_file//:/%3A}.json
+# shellcheck source=shim/thread-file
+. "$self_dir/thread-file" || exit
+thread_file=$state_dir/threads/$(thread_file_name "$T3CODE_THREAD_ID").json
 
 record=none
 if [ -r "$thread_file" ]; then
@@ -364,8 +364,9 @@ if [ "$record" != readable ]; then
       echo '     Ask whoever runs this server to share that directory (KIROSHI_GIT_IDENTITY_GROUP_READABLE).'
     else
       echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
-      echo '     Ask the user to click "Use my identity" in the thread details card in T3 Code, then run the command again.'
-      echo '     If they have not entered their name and email, they do that first in Settings → Plugins → Git Identity.'
+      echo '     Ask the user to open this thread in T3 Code, which gives it their identity, then run the command again.'
+      echo '     If it still has none, the row of Git Identity in the thread details says why and what to do.'
+      echo '     If they have not entered their name, email and SSH key, they do that first in Settings → Plugins → Git Identity.'
       if [ -w "$state_dir/threads" ]; then
         echo '     A thread that another thread started can take its identity: kiroshi-git-identity copy --from <parent-thread-id>'
       fi
@@ -430,7 +431,7 @@ read_record() {
   [ "$last" = '}' ]
 }
 if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ]; then
-  die "the Git identity saved for this thread cannot be read. Ask the user to click \"Use my identity\" in the thread details card."
+  die "the Git identity saved for this thread cannot be read. Ask the user to choose \"Use my identity\" on the row of Git Identity in the thread details."
 fi
 
 # --- Which address does this repository get? ---------------------------------------------------------

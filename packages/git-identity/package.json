@@ -29,28 +29,23 @@
     "node": ">=26.14.0"
   },
   "scripts": {
-    "lint": "uvx --no-build --exclude-newer '3 days' --from shellcheck-py==0.11.0.1 shellcheck shim/git shim/kiroshi-git-identity",
+    "lint": "uvx --no-build --exclude-newer '3 days' --from shellcheck-py==0.11.0.1 shellcheck -x shim/git shim/kiroshi-git-identity shim/thread-file",
     "test": "node --test \"test/*.test.mjs\""
   },
   "kiroshi": {
     "pluginId": "wyrd.git-identity",
     "hostApi": "^1.0.0",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><rect width=\"48\" height=\"48\" rx=\"11\" fill=\"#ea580c\"/><g transform=\"translate(12 12)\" fill=\"none\" stroke=\"#fff\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M3 12h6\"/><path d=\"M15 12h6\"/></g></svg>",
     "places": [
       "server"
     ],
-    "access": {
-      "required": [
-        "config.read"
-      ]
-    },
+    "uses": [
+      "config.read",
+      "message.check"
+    ],
     "configuration": {
       "title": "Git Identity",
       "description": "Commits and pushes from your threads use your own name, email and SSH key.",
-      "suggestedRequired": [
-        "name",
-        "defaultEmail",
-        "sshPublicKey"
-      ],
       "settings": {
         "name": {
           "type": "string",
@@ -86,21 +81,26 @@
         "sshPublicKey": {
           "type": "string",
           "title": "SSH public key",
-          "description": "Your pushes use this key from your SSH agent. The private key stays there.",
+          "description": "Your pushes use this key from your SSH agent. The private key stays there. Paste the line in the file whose name ends in .pub.",
           "own": true,
-          "format": "multiline",
-          "pattern": "(ssh-(ed25519|rsa)|ecdsa-\\S+|sk-\\S+) \\S+( .*)?",
-          "patternHint": "Paste the public key: the line in the file whose name ends in .pub."
+          "format": "multiline"
         },
         "autoApplyMode": {
           "type": "string",
-          "title": "Automatic thread binding",
-          "description": "When a thread gets your identity. Unset means when you open it. Servers that do not allow binding at creation also bind when you open the thread. OpenCode and Grok Build threads never get one.",
+          "title": "Give threads an identity",
+          "description": "When a thread without an identity gets yours. On thread open, also when nothing is chosen, is when you open it or send its first message. On thread created does the same and is kept for those who chose it earlier.",
           "enum": [
             "on-thread-open",
             "on-thread-created",
             "manual"
           ]
+        }
+      },
+      "ownerSettings": {
+        "sshKeyOptional": {
+          "type": "boolean",
+          "title": "Let people go on without an SSH key",
+          "description": "For teams that push over HTTPS. Pushes over SSH then use the server's own key for people who have not entered theirs."
         }
       }
     },
@@ -110,7 +110,7 @@
     "backend": {
       "runtime": "javascript",
       "module": "src/backend.mjs",
-      "backendContract": "1.4",
+      "backendContract": "1.6",
       "operations": [
         {
           "name": "wyrd.git-identity/v1/bind-thread-identity",
@@ -126,62 +126,18 @@
           "result": {
             "type": "object",
             "required": [
-              "status",
-              "threadId",
-              "identity"
+              "identity",
+              "isMine"
             ],
             "properties": {
-              "status": {
-                "enum": [
-                  "bound",
-                  "unchanged",
-                  "unconfigured"
-                ]
-              },
-              "threadId": {
-                "type": "string"
-              },
               "identity": {
                 "type": [
                   "object",
                   "null"
                 ]
-              }
-            }
-          },
-          "access": [
-            "config.read"
-          ],
-          "thread": "required"
-        },
-        {
-          "name": "wyrd.git-identity/v1/on-thread-created",
-          "input": {
-            "type": "object",
-            "required": [
-              "event"
-            ],
-            "properties": {
-              "event": {
-                "const": "thread.created"
               },
-              "thread": {
-                "type": "object"
-              }
-            }
-          },
-          "result": {
-            "type": "object",
-            "required": [
-              "status"
-            ],
-            "properties": {
-              "status": {
-                "enum": [
-                  "bound",
-                  "unchanged",
-                  "skipped"
-                ]
+              "isMine": {
+                "type": "boolean"
               }
             }
           },
@@ -199,30 +155,24 @@
           "result": {
             "type": "object",
             "required": [
-              "bound",
-              "threadId",
               "identity",
-              "createTriggerAllowed"
+              "isMine"
             ],
             "properties": {
-              "bound": {
-                "type": "boolean"
-              },
-              "threadId": {
-                "type": "string"
-              },
               "identity": {
                 "type": [
                   "object",
                   "null"
                 ]
               },
-              "createTriggerAllowed": {
+              "isMine": {
                 "type": "boolean"
               }
             }
           },
-          "access": [],
+          "access": [
+            "config.read"
+          ],
           "thread": "required"
         },
         {
@@ -277,15 +227,7 @@
           "thread": "none"
         }
       ],
-      "check": "wyrd.git-identity/v1/left-to-do",
-      "triggers": [
-        {
-          "name": "bind-new-thread",
-          "event": "thread.created",
-          "operation": "wyrd.git-identity/v1/on-thread-created",
-          "target": "thread-server"
-        }
-      ]
+      "check": "wyrd.git-identity/v1/left-to-do"
     }
   },
   "devDependencies": {

@@ -3,9 +3,10 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSyn
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
-import { invoke, resume } from "../src/backend.mjs";
+import { serviceContract } from "../../../scripts/kiroshi-contracts.mjs";
+import { checkSetup, invoke, resume } from "../src/backend.mjs";
 import { encodeThreadId } from "../src/thread-store.mjs";
-import { ANA, BEN, scratchDirectory } from "./support.mjs";
+import { ANA, BEN, manifest, scratchDirectory, THREADS } from "./support.mjs";
 
 const AGENT = { kind: "agent", agentId: "agent-1", environmentId: "env-1", label: "Devbox" };
 
@@ -46,7 +47,7 @@ test("binding writes a record and key only this account can read", (t) => {
   const store = useStore(t);
   const { result } = bind(ANA, { threadId: "thread:1/a%b" });
   const { sshPublicKey, ...publicFields } = ANA;
-  assert.deepEqual(result, { status: "bound", threadId: "thread:1/a%b", identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: true } });
+  assert.deepEqual(result, { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: true }, isMine: true });
 
   const { sshPublicKeyPath, boundAt, ...record } = store.read("thread%3A1%2Fa%25b");
   assert.deepEqual(record, { version: 2, ...publicFields, sourceTarget: { kind: "agent", agentId: "agent-1", environmentId: "env-1" } });
@@ -97,7 +98,7 @@ test("a thread gets no identity before its user has a name and an email", (t) =>
   // Settings of earlier versions can still be there.
   const earlier = { identity: "ana", identities: [{ id: "ana", ...ANA }] };
   for (const settings of [earlier, { name: "Ana" }, { defaultEmail: "ana@example.com" }, { ...ANA, name: " " }]) {
-    assert.deepEqual(bind(settings).result, { status: "unconfigured", threadId: "t", identity: null });
+    assert.deepEqual(bind(settings).result, { identity: null, isMine: false });
   }
   assert.throws(() => statSync(store.root), { code: "ENOENT" });
   assert.equal(bind({ ...earlier, ...BEN }).result.identity.name, BEN.name);
@@ -111,16 +112,27 @@ test("settings that cannot be read are an error the user can act on", (t) => {
   assert.match(message, /Try again/u);
 });
 
-test("a bound thread keeps its identity until it is replaced", (t) => {
+test("a bound thread keeps its identity until it is replaced, and says whose it is", (t) => {
   const store = useStore(t);
-  assert.equal(bind(ANA).result.status, "bound");
-  const again = bind(BEN);
-  assert.deepEqual([again.result.status, again.result.identity.name, again.reads], ["unchanged", ANA.name, 0]);
-  assert.equal(bind(BEN, { input: { replace: true } }).result.identity.name, BEN.name);
+  assert.deepEqual([bind(ANA).result.identity.name, bind(ANA).result.isMine], [ANA.name, true]);
+  const again = bind(BEN).result;
+  assert.deepEqual([again.identity.name, again.isMine], [ANA.name, false]);
+  const replaced = bind(BEN, { input: { replace: true } }).result;
+  assert.deepEqual([replaced.identity.name, replaced.isMine], [BEN.name, true]);
   assert.equal(store.read("t").name, BEN.name);
 });
 
-test("a first bind never overwrites one that finished while it was reading the settings", (t) => {
+test("an identity is somebody's own only while it says all that their settings say", (t) => {
+  useStore(t);
+  bind(ANA);
+  const isMine = (settings) => call("get-thread-identity", { threadId: "t", settings }).result.isMine;
+  assert.equal(isMine({ ...ANA, name: ` ${ANA.name} `, emailOverrides: { "git.example.org": "ana@org.example", ACME: "ana@acme.example" } }), true);
+  for (const change of [{ sshPublicKey: "ssh-ed25519 AAAAOther" }, { sshPublicKey: undefined }, { emailOverrides: {} }, { defaultEmail: "ana@new.example" }, { name: "" }]) {
+    assert.equal(isMine({ ...ANA, ...change }), false, JSON.stringify(change));
+  }
+});
+
+test("a first bind never overwrites one that another person finished at the same time", (t) => {
   const store = useStore(t);
   const { result } = bind(ANA, {
     onRead() {
@@ -128,46 +140,93 @@ test("a first bind never overwrites one that finished while it was reading the s
       writeFileSync(join(store.root, "threads", "t.json"), JSON.stringify({ version: 2, ...BEN }));
     },
   });
-  assert.deepEqual([result.status, result.identity.name], ["unchanged", BEN.name]);
+  assert.deepEqual([result.identity.name, result.isMine], [BEN.name, false]);
 });
 
 test("a damaged record reads as unbound and the next bind repairs it", (t) => {
   const store = useStore(t);
   mkdirSync(join(store.root, "threads"), { recursive: true });
   writeFileSync(join(store.root, "threads", "t.json"), "{");
-  assert.equal(call("get-thread-identity", { threadId: "t" }).result.bound, false);
-  assert.equal(bind(BEN).result.status, "bound");
+  assert.equal(call("get-thread-identity", { threadId: "t" }).result.identity, null);
+  assert.equal(bind(BEN).result.isMine, true);
   assert.equal(store.read("t").name, BEN.name);
-});
-
-test("thread.created binds only where the host allows it and the user asked for it", (t) => {
-  const store = useStore(t);
-  const wanted = { ...ANA, autoApplyMode: "on-thread-created" };
-  const created = (settings = wanted) => call("on-thread-created", { threadId: "t1", settings, input: { event: "thread.created", thread: { environmentId: "env-1", threadId: "other" } } });
-
-  assert.deepEqual(created(), { result: { status: "skipped" }, reads: 0 });
-  assert.throws(() => statSync(store.root), { code: "ENOENT" });
-  assert.equal(call("get-thread-identity", { threadId: "t1" }).result.createTriggerAllowed, false);
-
-  process.env.KIROSHI_GIT_IDENTITY_ALLOW_CREATE_TRIGGER = "1";
-  assert.equal(call("get-thread-identity", { threadId: "t1" }).result.createTriggerAllowed, true);
-  assert.equal(created(ANA).result.status, "skipped");
-  assert.equal(created({ autoApplyMode: "on-thread-created" }).result.status, "skipped");
-  assert.deepEqual(created().result, { status: "bound" });
-  assert.deepEqual(created().result, { status: "unchanged" });
-  assert.deepEqual(readdirSync(join(store.root, "threads")), ["t1.json"]);
 });
 
 test("reads report bound and unbound threads", (t) => {
   useStore(t);
-  assert.deepEqual(call("get-thread-identity", { threadId: "t" }).result, { bound: false, threadId: "t", identity: null, createTriggerAllowed: false });
+  assert.deepEqual(call("get-thread-identity", { threadId: "t", settings: BEN }).result, { identity: null, isMine: false });
   bind(BEN);
   const identity = { ...BEN, hasSshKey: false };
-  assert.deepEqual(call("get-thread-identity", { threadId: "t" }).result.identity, identity);
+  assert.deepEqual(call("get-thread-identity", { threadId: "t" }).result, { identity, isMine: false });
   assert.deepEqual(call("list-thread-identities", { input: { threadIds: ["t", "u"] } }).result, { entries: { t: identity, u: null } });
+});
+
+test("a thread of any ID gets an identity of its own, however it was made", (t) => {
+  const store = useStore(t);
+  const people = Object.keys(THREADS).map((kind) => ({ ...BEN, name: `Ben of ${kind}` }));
+  Object.values(THREADS).forEach((threadId, index) => bind(people[index], { threadId }));
+  const { entries } = call("list-thread-identities", { input: { threadIds: Object.values(THREADS) } }).result;
+  assert.deepEqual(Object.values(entries).map(({ name }) => name), people.map(({ name }) => name));
+  assert.equal(readdirSync(join(store.root, "threads")).length, people.length);
+});
+
+test("a record of 0.3.0 is found under the name that 0.3.0 gave it", (t) => {
+  const { root } = useStore(t);
+  // The longest name that a copy by 0.3.0 could have.
+  for (const threadId of [THREADS.delegated, `thread:${"x".repeat(233)}`]) {
+    const name = threadId.replaceAll("%", "%25").replaceAll(":", "%3A");
+    mkdirSync(join(root, "threads"), { recursive: true });
+    const record = { version: 2, ...BEN, boundAt: "2026-12-29T10:00:00.000Z", sourceTarget: { kind: "agent", agentId: "agent-1", environmentId: "env-1" } };
+    writeFileSync(join(root, "threads", `${name}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    const { result } = bind(ANA, { threadId });
+    assert.deepEqual([result.identity.name, result.isMine], [BEN.name, false]);
+  }
 });
 
 test("a thread ID cannot name a file outside the store", () => {
   for (const bad of ["", ".", "..", "a\0b"]) assert.throws(() => encodeThreadId(bad));
   assert.equal(encodeThreadId("../x"), "..%2Fx");
+});
+
+test("a person is ready with a name, an email and a public key", () => {
+  const check = (settings, owner = {}) => checkSetup({ settings: { ...ANA, ...settings }, owner });
+  assert.equal(check(), true);
+  for (const sshPublicKey of ["ssh-rsa AAAA", "ecdsa-sha2-nistp256 AAAA ana@laptop", "sk-ssh-ed25519@openssh.com AAAA a comment", "  ssh-ed25519 AAAA\n"]) assert.equal(check({ sshPublicKey }), true, sshPublicKey);
+  assert.deepEqual(checkSetup({ settings: {}, owner: {} }), {
+    name: "Commits need a name.",
+    defaultEmail: "This is not an email address.",
+    sshPublicKey: "Your pushes need an SSH public key. Paste the line from the file whose name ends in .pub.",
+  });
+  assert.deepEqual(Object.keys(check({ name: " " })), ["name"]);
+  assert.deepEqual(Object.keys(check({ defaultEmail: "ana" })), ["defaultEmail"]);
+  for (const sshPublicKey of ["AAAAC3NzaC1lZDI1NTE5AAAA", "ssh-ed25519", "ssh-rsa AAAA\nssh-rsa BBBB", "~/.ssh/id_ed25519.pub"]) assert.match(check({ sshPublicKey }).sshPublicKey, /not an SSH public key/u, sshPublicKey);
+});
+
+test("a private key is refused in words, and the words do not repeat it", () => {
+  // Made up: what stands around a key's bytes, and none of a key.
+  const files = ["-----BEGIN OPENSSH PRIVATE KEY-----\nmade-up\n-----END OPENSSH PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "PuTTY-User-Key-File-3: ssh-ed25519\nmade-up", "b3BlbnNzaC1rZXktmade-up"];
+  for (const sshPublicKey of files) {
+    for (const owner of [{}, { sshKeyOptional: true }]) {
+      const { sshPublicKey: problem } = checkSetup({ settings: { ...ANA, sshPublicKey }, owner });
+      assert.match(problem, /^This is your private key\. Keep it, and paste the line from the file whose name ends in \.pub\.$/u);
+    }
+  }
+});
+
+test("a team that pushes over HTTPS can let people go on without a key", () => {
+  assert.equal(checkSetup({ settings: BEN, owner: { sshKeyOptional: true } }), true);
+  assert.deepEqual(Object.keys(checkSetup({ settings: BEN, owner: { sshKeyOptional: false } })), ["sshPublicKey"]);
+});
+
+test("whoever 0.3.0 found ready with a key is ready, and their settings still count", () => {
+  const { settings } = manifest.kiroshi.configuration;
+  assert.deepEqual(settings.autoApplyMode.enum, ["on-thread-open", "on-thread-created", "manual"]);
+  assert.deepEqual(Object.keys(settings).sort(), ["autoApplyMode", "defaultEmail", "emailOverrides", "name", "sshPublicKey"]);
+  assert.equal(checkSetup({ settings: { ...ANA, defaultEmail: "ana@localhost", autoApplyMode: "on-thread-created" }, owner: {} }), true);
+});
+
+test("Kiroshi accepts the manifest, and runs the plugin on servers alone", () => {
+  const checked = serviceContract.validatePluginManifest(manifest);
+  assert.deepEqual(checked.issues ?? [], []);
+  assert.deepEqual(serviceContract.placeKinds(checked.manifest), ["server"]);
 });
