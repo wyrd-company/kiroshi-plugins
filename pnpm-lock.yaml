@@ -183,7 +183,14 @@ settings:
 
 importers:
 
-  .: {}
+  .:
+    devDependencies:
+      '@wyrd-company/kiroshi-frontend-extensions':
+        specifier: github:wyrd-company/kiroshi#69e51e97411939353acb01a6525605ebf42b5c31&path:/packages/frontend-extensions
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/frontend-extensions
+      '@wyrd-company/kiroshi-service-contract':
+        specifier: github:wyrd-company/kiroshi#69e51e97411939353acb01a6525605ebf42b5c31&path:/packages/service-contract
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/service-contract
 
   packages/git-identity:
     devDependencies:
@@ -207,6 +214,16 @@ packages:
 
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/frontend-extensions':
+    resolution: {gitHosted: true, integrity: sha512-LnAgCXHA0OQQJqzf9sGjXULoA9eiykGbpJGS5LEolii2c9bVHLEwVwxRxWHPJKPIo9A6eoJ5zm4/d83SP5NVwQ==, path: /packages/frontend-extensions, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31}
+    version: 0.0.0
+    engines: {node: '>=26'}
+
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/service-contract':
+    resolution: {gitHosted: true, integrity: sha512-LnAgCXHA0OQQJqzf9sGjXULoA9eiykGbpJGS5LEolii2c9bVHLEwVwxRxWHPJKPIo9A6eoJ5zm4/d83SP5NVwQ==, path: /packages/service-contract, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31}
+    version: 0.0.0
+    engines: {node: '>=26'}
 
   buffer-image-size@0.6.4:
     resolution: {integrity: sha512-nEh+kZOPY1w+gcCMobZ6ETUp9WfibndnosbpwB1iJk/8Gt5ZF2bhS6+B6bPYz424KtwsR6Rflc3tCz1/ghX2dQ==}
@@ -250,6 +267,10 @@ snapshots:
   '@types/ws@8.18.2':
     dependencies:
       '@types/node': 26.6.12
+
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/frontend-extensions': {}
+
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/69e51e97411939353acb01a6525605ebf42b5c31#path:/packages/service-contract': {}
 
   buffer-image-size@0.6.4:
     dependencies:

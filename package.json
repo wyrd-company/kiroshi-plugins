@@ -12,5 +12,9 @@
   "engines": {
     "node": ">=26.14.0"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.29.0",
+  "devDependencies": {
+    "@wyrd-company/kiroshi-frontend-extensions": "github:wyrd-company/kiroshi#69e51e97411939353acb01a6525605ebf42b5c31&path:/packages/frontend-extensions",
+    "@wyrd-company/kiroshi-service-contract": "github:wyrd-company/kiroshi#69e51e97411939353acb01a6525605ebf42b5c31&path:/packages/service-contract"
+  }
 }
