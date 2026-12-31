@@ -7,6 +7,7 @@
 //
 //   npm install --ignore-scripts --prefix <folder> @wyrd-company/kiroshi@0.6.1 @wyrd-company/kiroshi-plugin-git-identity@0.3.0
 import assert from "node:assert/strict";
+import { EventEmitter, on } from "node:events";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -46,8 +47,25 @@ async function team(t) {
   provider.clients["kiroshi-personal"].redirectUris.push(`${origin}/oauth/callback`);
   const servers = createFakeServers();
   servers.add(SERVER.url, SERVER.environmentId, { label: "studio" });
+  // The Agent's own connection to its server, which serves calls that no person began.
+  const lineages = new Map();
+  const threads = new EventEmitter();
+  servers.connector.localSession = async () => ({
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    environmentId: async () => SERVER.environmentId,
+    async *watchThreads(signal) {
+      const created = on(threads, "created", { signal });
+      yield { ready: true };
+      for await (const [threadId] of created) yield { threadId, kind: "thread.created", data: {} };
+    },
+    toolEntry: async () => undefined,
+    setToolEntry: async () => {},
+    close: async () => {},
+    // T3 Code's whole thread, with a conversation that is longer than what Kiroshi gives to a plugin.
+    readThread: async (id) => ({ thread: { id, lineage: lineages.get(id) }, messages: [{ text: "A long answer. ".repeat(30_000) }] }),
+  });
   const events = [];
-  const here = { scratch, npm, servers, events, api, ok, start, startAgent, session, call, save, stage, setupOf, version: "1.6" };
+  const here = { scratch, npm, servers, events, api, ok, start, startAgent, session, call, save, stage, setupOf, fork, version: "1.6" };
 
   async function api(path, { method = "GET", body, session } = {}) {
     const headers = { Origin: APP, "Kiroshi-Api-Version": here.version, ...(session && { Authorization: `Bearer ${session}` }), ...(body !== undefined && { "Content-Type": "application/json" }) };
@@ -100,6 +118,11 @@ async function team(t) {
   }
   function stage(owner, version) {
     return ok("plugins/stage", { method: "POST", session: owner, body: { source: "npm", packageName: PACKAGE, version } });
+  }
+  /** A thread that an agent delegated or somebody forked, as T3 Code tells of it. */
+  function fork(threadId, parentThreadId) {
+    lineages.set(threadId, { parentThreadId, relationshipToParent: "fork", rootThreadId: parentThreadId });
+    threads.emit("created", threadId);
   }
   async function setupOf(session) {
     return (await ok("plugins", { session })).plugins.find(({ pluginId }) => pluginId === PLUGIN).setup;
@@ -162,6 +185,13 @@ test("a private key is refused in words and stored nowhere, and each thread has 
   assert.deepEqual([...new Set(Object.values(entries).map(({ name }) => name))], [BEN.name]);
   assert.deepEqual((await here.call(ana, "bind-thread-identity", THREADS.delegated, { replace: true })).identity.name, ANA.name);
   assert.equal((await here.call(ben, "get-thread-identity", THREADS.delegated)).isMine, false);
+
+  // A fork of a long conversation, a delegate of that fork, and nobody who opens them.
+  const nameOf = async (threadId) => (await here.call(ana, "list-thread-identities", null, { threadIds: [threadId] })).entries[threadId]?.name;
+  for (const [threadId, parent] of [["fork:1", THREADS.ordinary], ["fork:2", "fork:1"]]) {
+    here.fork(threadId, parent);
+    await waitFor(async () => (await nameOf(threadId)) === BEN.name, { label: `${threadId} has the identity that it came from` });
+  }
 });
 
 test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings and its threads", { timeout: 60_000, skip: !process.env.EARLIER && "EARLIER names no folder" }, async (t) => {
