@@ -18,6 +18,17 @@ fail() {
   exit 1
 }
 
+# On a server without Kynes, nothing speaks of it.
+if command -v kynes >/dev/null; then
+  usage+='
+
+       kiroshi-git-identity register [--token-file <path>]
+
+register   Gives this T3 Code thread the Git identity of the operator who signed its Kynes token, until the token
+           ends. The token is in KYNES_TOKEN or in the file, and holds the grant operator=<handle>. Registering again
+           with a new token of the same operator renews it.'
+fi
+
 case "${1:-}" in -h | --help) printf '%s\n' "$usage" && exit ;; esac
 state=${KIROSHI_GIT_IDENTITY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/kiroshi-git-identity}
 
@@ -116,6 +127,12 @@ if [ "$*" = uninstall ]; then
   exit
 fi
 
+if [ "${1:-}" = register ]; then
+  command -v node >/dev/null || fail 'this needs the command node on PATH.'
+  shift
+  exec node "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/register.mjs" "$@"
+fi
+
 if [ "$#" -ne 3 ] || [ "$1" != copy ] || [ "$2" != --from ] || [ -z "$3" ]; then
   printf '%s\n' "$usage" >&2
   exit 2
@@ -129,6 +146,7 @@ from=$threads/$(thread_file_name "$3").json
 to=$threads/$(thread_file_name "$T3CODE_THREAD_ID").json
 
 [ -r "$from" ] || fail "thread $3 has no Git identity on this server that this account can read."
+! grep -q '^  "operator": "' "$from" || fail "thread $3 has its Git identity from a Kynes token, which counts for that thread alone. Ask it for a narrower token of your own, then run: kiroshi-git-identity register"
 grep -q '^  "sourceTarget": {$' "$from" || fail "another program gave thread $3 its Git identity, for that thread alone. Open this thread in T3 Code instead."
 [ -w "$threads" ] || fail "this account cannot write to $threads. Use \"Use my identity\" in the thread details instead."
 

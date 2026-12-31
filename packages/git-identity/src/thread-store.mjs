@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const RECORD_VERSION = 2;
+/** The version of a record that a Kynes token gave. A helper from before that cannot check the token, so it must not know it. */
+const TOKEN_RECORD_VERSION = 3;
 /** As in `shim/thread-file`. */
 const MAX_PARENTS = 5;
 /** A file name holds 255 bytes with its `.json`. The ID of a thread that an agent delegated can be longer. */
@@ -41,6 +43,8 @@ export function createThreadStore(env) {
   const fileMode = groupReadable ? 0o640 : 0o600;
 
   const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
+  const tokenPath = (threadId) => join(root, "tokens", encodeThreadId(threadId));
+  const peoplePath = join(root, "people.json");
   const waitingPath = (threadId) => join(root, "waiting", `${encodeThreadId(threadId)}.json`);
 
   /** The mode of a folder that this account owns. Whoever owns a folder can put another record in it. */
@@ -88,7 +92,7 @@ export function createThreadStore(env) {
 
   /** Whether the shim can use a record. One that it refuses gives a thread no identity. */
   const isWhole = (record) =>
-    record?.version === RECORD_VERSION &&
+    (record?.version === RECORD_VERSION || (record?.version === TOKEN_RECORD_VERSION && isText(record.operator) && (record.until === undefined || !Number.isNaN(Date.parse(record.until))))) &&
     isText(record.name) &&
     isText(record.defaultEmail) &&
     (record.sshPublicKeyPath === undefined || isText(record.sshPublicKeyPath)) &&
@@ -112,10 +116,13 @@ export function createThreadStore(env) {
     }
   }
 
-  /** The thread's record, or `null` when it has none that this version can read. */
+  /** An identity that a token gave ends with the token. The helper deletes one that was revoked. */
+  const hasEnded = (threadId, { version, until }) => version === TOKEN_RECORD_VERSION && (Date.parse(until) <= Date.now() || !existsSync(tokenPath(threadId)));
+
+  /** The record of the identity that a thread has now, or `null` when it has none that this version can read or it has ended. */
   function read(threadId) {
     const record = readJson(recordPath(threadId));
-    return isWhole(record) ? record : null;
+    return isWhole(record) && !hasEnded(threadId, record) ? record : null;
   }
 
   /** Whether a thread has a record, readable or not. */
@@ -142,7 +149,7 @@ export function createThreadStore(env) {
           return;
         } catch (error) {
           if (error.code !== "EEXIST") throw error;
-          // A damaged record binds nothing, so it must not block the first bind forever.
+          // A damaged record binds nothing, and neither does one that has ended, so it must not block a bind forever.
           if (read(threadId)) return;
         }
       }
@@ -167,7 +174,7 @@ export function createThreadStore(env) {
 
     /** Whether a record says what a new one for `identity` would, and its key is still there. */
     holds(record, { sshPublicKey, ...publicFields }) {
-      const { version, boundAt, sourceTarget, ...held } = record;
+      const { version, boundAt, sourceTarget, operator, until, ...held } = record;
       if (held.sshPublicKeyPath && !existsSync(held.sshPublicKeyPath)) return false;
       return isDeepStrictEqual(held, { ...publicFields, ...(sshPublicKey ? { sshPublicKeyPath: keyPath(sshPublicKey) } : {}) });
     },
@@ -185,12 +192,39 @@ export function createThreadStore(env) {
         sourceTarget,
       };
       publish(threadId, record, replace);
+      rmSync(tokenPath(threadId), { force: true });
+    },
+
+    /** Gives a thread the identity of an operator for as long as `token` counts. The token is for this account alone. */
+    writeToken(threadId, token, person, operator, until) {
+      ensureDirectory(root);
+      ensureDirectory(join(root, "tokens"), 0o700);
+      publishFile(tokenPath(threadId), `${token}\n`, (temporary) => {
+        chmodSync(temporary, 0o600);
+        renameSync(temporary, tokenPath(threadId));
+      });
+      publish(threadId, { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() }, true);
+    },
+
+    /** The people that a token can name on this server, by their operator's handle, or `null` before anybody told it. */
+    readPeople: () => readJson(peoplePath),
+
+    /** Keeps `people`, with `null` for one who has not entered their details. Without any, nothing is kept. */
+    writePeople(people) {
+      if (Object.keys(people).length === 0) return rmSync(peoplePath, { force: true });
+      const kept = Object.entries(people).map(([handle, identity]) => {
+        const { sshPublicKey, ...publicFields } = identity ?? {};
+        return [handle, identity && { ...publicFields, ...(sshPublicKey ? { sshPublicKeyPath: cachePublicKey(sshPublicKey) } : {}) }];
+      });
+      ensureDirectory(root);
+      publishFile(peoplePath, JSON.stringify(Object.fromEntries(kept)), (temporary) => renameSync(temporary, peoplePath));
     },
 
     /**
      * Gives a thread without a record the one of its parent, whole, and of the parent's parent only when that one has
-     * no record at all. Any record ends the search: one that is damaged, and one of another program, which names no
-     * `sourceTarget`. That program wrote it for one thread alone, such as for an agent that commits as itself.
+     * no record at all. Any record ends the search: one that is damaged or has ended, and one that names no
+     * `sourceTarget`. Another program wrote that for one thread alone, such as for an agent that commits as itself, or
+     * a Kynes token gave it, which counts for its holder alone.
      * `shim/thread-file` keeps to the same rule.
      */
     takeOver(threadId, parentId) {
@@ -204,6 +238,9 @@ export function createThreadStore(env) {
         id = readJson(waitingPath(id))?.parent;
       }
     },
+
+    /** Whether a thread has or had an identity. One that ended is no reason to look at where the thread came from. */
+    isKnown: hasRecord,
 
     wait,
   };

@@ -65,6 +65,8 @@ As the service owner, open `/controller` on your Kiroshi service:
 1. Choose **Add plugin**, then **Git Identity**, and read what it uses:
    - **The settings of each person,** for their name, emails and public key.
    - **Threads,** to find out which thread another one came from. The plugin asks for T3 Code's record of the thread alone, without the conversation.
+   - **The email that a person signs in with,** to know who is who on [your list of operators](#let-agents-register-their-own-threads). Without such a list, the plugin does not ask for it.
+   - **Data of the team,** for the names, emails and public keys of the people on that list. Without one, it keeps nothing.
    - **Which thread a message goes to,** to give a new thread its identity before its first message leaves. The plugin never holds a message back, and Kiroshi does not show it the message.
 2. Keep **Everywhere it can run**, which is each T3 Code server.
 3. To have everyone set it up, choose **Required**. Each person then enters their name, email and SSH public key before they can use T3 Code with Kiroshi.
@@ -159,6 +161,29 @@ An agent can also start a thread of its own that came from no other one. Nobody 
 kiroshi-git-identity copy --from <thread-id>
 ```
 
+## Let agents register their own threads
+
+[Kynes](https://github.com/wyrd-company/kynes) lets a person, the operator, sign a token that says what an agent may do for them. An agent whose token holds the grant `operator=<handle>` can give its own thread that person's identity, and nobody has to open the thread. This needs the command `kynes` on the T3 Code server, and it works when the Agent and the threads share one account.
+
+As the service owner, name the people once. On the plugin's page, add each operator under **People that a Kynes token can name**, with their handle in Kynes and the email that they sign in with. The email of their sign-in counts, and not the one that they enter in their details, so nobody can take somebody else's place. Each person then enters their details as usual and opens one thread. Whoever has not signed in to Kiroshi since it was updated to 0.7.0 signs out and in once before that, because Kiroshi did not keep that email earlier.
+
+The agent runs this in its thread:
+
+```sh
+KYNES_TOKEN='<token>' kiroshi-git-identity register
+```
+
+With `--token-file <path>`, it takes the token from a file. The command says as whom the thread commits now and until when, and repeats the rules that the token sets. When it changes nothing, it says why and what to do.
+
+- **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired or its operator has revoked it, Git stops and says so. Registering again with a new token of the same operator goes on.
+- **When Kynes does not answer** within ten seconds, Git stops too. Try again in a moment.
+- **A person's choice comes first.** A token does not replace an identity that somebody chose, or that the thread took over from the one it came from. **Use my identity** replaces one that came with a token at any time.
+- **A token is for one thread.** Threads that are forked or delegated from it get nothing of it. Their agent reads how to ask for a narrower token of its own.
+
+![The thread details with the row of Git Identity. It says Ben Ortiz and Token, and is open to show the email, that an SSH key is set, and until when the Kynes token counts](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/token.png)
+
+The row in the thread details says **Token** after the name, and shows the end when you press it. The token stays on the server, in a file that only its account can read.
+
 ## Update from 0.3.0
 
 Your details, your team's settings and what you hid stay as they are. A thread that has an identity keeps it.
@@ -197,6 +222,9 @@ Versions before 0.3.0 read identities from OpenBao, Vault or an `identities` set
 | Commits use the server's own Git configuration | The helper is gone, such as after somebody deleted it or a version manager changed Node.js, or the agent is [not covered](#which-agents-are-covered). In the thread, `command -v git` prints a path that ends in `shim/git`, and `echo "$T3CODE_THREAD_ID"` prints the thread. If the first does not, run the [helper's command](#install-the-helper-on-each-server) again. |
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
+| `the Kynes token that let this thread commit as … does not count any more` | The token expired or its operator revoked it. The agent needs a new one and [registers again](#let-agents-register-their-own-threads), or somebody opens the thread. |
+| `… is not on the list “People that a Kynes token can name”` | A service owner adds that operator on the plugin's page. The server hears of it when somebody opens a thread there or a new one starts. |
+| `Git Identity does not know the details of … yet` | That person enters their details and opens a thread on this server. If they have, they sign out of Kiroshi and in again once, then open a thread. If that does not help, they sign in with another email than the one on the list, or two accounts share it. An email that two accounts share names nobody. |
 | `Permission denied (publickey)` on a push or pull | The SSH agent does not hold the identity's key, or the Git host does not accept it. Check from the thread that `ssh-add -L` lists it. An `IdentityAgent` in the server's SSH configuration replaces the agent in the thread's `SSH_AUTH_SOCK`. |
 | A push or pull uses another account's SSH key | The server's SSH configuration [names a key or shares a connection](#what-still-uses-the-servers-own-git-configuration) for the host, or the thread's key file is missing from the state folder. Choose **Use my identity** in the thread details to write the file again. |
 

@@ -8,6 +8,7 @@
 
 const PLUGIN_ID = "wyrd.git-identity";
 const CALL_MS = 10_000;
+const HALF_A_YEAR_MS = 182 * 24 * 3_600_000;
 /** Kiroshi takes 64 KB in one request, and a thread's ID can be long. */
 const IDS_PER_CALL_BYTES = 32 * 1024;
 const FIELD_TEXT_MAX_LENGTH = 200;
@@ -183,10 +184,18 @@ function mountRow(context) {
   let shown = "";
   let view = null;
 
-  function details({ defaultEmail, hasSshKey }) {
+  /** When the identity ends that a token gave. */
+  function endOf({ until }) {
+    if (!until) return "Until it is revoked";
+    // The year or the time, whichever tells more, so that it fits on one line.
+    const isFar = Date.parse(until) - Date.now() > HALF_A_YEAR_MS;
+    return `Until ${new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", ...(isFar ? { year: "numeric" } : { hour: "numeric", minute: "2-digit" }) })}`;
+  }
+
+  function details({ defaultEmail, hasSshKey, token }) {
     const list = document.createElement("dl");
     list.style.cssText = "display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px";
-    for (const [term, text] of [["Email", defaultEmail], ["SSH key", hasSshKey ? "Set" : "Not set"]]) {
+    for (const [term, text] of [["Email", defaultEmail], ["SSH key", hasSshKey ? "Set" : "Not set"], ...(token ? [["Kynes token", endOf(token)]] : [])]) {
       const [dt, dd] = ["dt", "dd"].map((tag) => document.createElement(tag));
       dt.textContent = term;
       dd.textContent = text;
@@ -211,16 +220,17 @@ function mountRow(context) {
       const { title, reason, retry } = known.failure;
       return parts.row({ icon: COMMIT, tone: "warning", label: title, title: reason, action: actionFor(known, "Try again", AGAIN, () => void retry({ host, signal })) });
     }
-    const action = canSwitch(known) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : {};
+    // One thing stands at the end of a row, and what a person can do comes first.
+    const end = canSwitch(known) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : identity?.token ? { value: "Token" } : {};
     if (identity) {
-      return parts.row({ icon: COMMIT, label: identity.name, title: `Commits as ${identity.name}`, details: details(identity), expanded: isOpen, ...action });
+      return parts.row({ icon: COMMIT, label: identity.name, title: `Commits as ${identity.name}${identity.token ? ", with a Kynes token" : ""}`, details: details(identity), expanded: isOpen, ...end });
     }
     if (missing.length > 0) {
       const { label, words } = lacking(missing);
       return parts.row({ icon: COMMIT, tone: "warning", label, title: `Commits in this thread are refused until you enter ${words}. Press to do that in Settings.`, activate: () => host.openSettings() });
     }
     // The person decides by hand which threads get their identity.
-    return parts.row({ icon: COMMIT, label: "No Git identity", ...action });
+    return parts.row({ icon: COMMIT, label: "No Git identity", ...end });
   }
 
   function drawRow() {
@@ -287,7 +297,9 @@ function menuItems({ scope: { thread }, host, signal }) {
 /** Gives the thread its identity before the agent gets the message, and never keeps the message back. */
 async function bindBeforeSending({ thread }, context) {
   const known = knownOf(context, thread);
-  if (!known.answer?.identity && bindsByItself(context)) {
+  // One that a token gave can have ended meanwhile, and only the server knows.
+  const identity = known.answer?.identity;
+  if ((!identity || identity.token) && bindsByItself(context)) {
     const view = { known, host: context, signal: context.signal, isStarted: true };
     known.views.add(view);
     try {

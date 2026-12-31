@@ -359,10 +359,17 @@ if ! is_write; then
 fi
 
 # Kiroshi gives a thread the identity of the one that it came from, but the first command of an agent can be faster.
-parent=''
-if [ "$record" = none ] && parent=$(parent_with_record "$T3CODE_THREAD_ID" "$state_dir/threads"); then
-  thread_file=$state_dir/threads/$(thread_file_name "$parent").json
-  if [ -r "$thread_file" ]; then record=readable; else record=unreadable; fi
+parent='' token_parent=''
+if [ "$record" = none ]; then
+  parent=$(parent_with_record "$T3CODE_THREAD_ID" "$state_dir/threads")
+  case $? in
+    0)
+      thread_file=$state_dir/threads/$(thread_file_name "$parent").json
+      if [ -r "$thread_file" ]; then record=readable; else record=unreadable; fi
+      ;;
+    2) token_parent=$parent parent='' ;;
+    *) parent='' ;;
+  esac
 fi
 
 if [ "$record" != readable ]; then
@@ -372,6 +379,14 @@ if [ "$record" != readable ]; then
       echo '     Ask whoever runs this server to share that directory (KIROSHI_GIT_IDENTITY_GROUP_READABLE).'
     else
       echo "git: '$sub' needs a Git identity, and this T3 Code thread ($T3CODE_THREAD_ID) has none yet."
+      if [ -n "$token_parent" ]; then
+        operator=$(sed -n 's/^  "operator": "\([^"]*\)",\{0,1\}$/\1/p' "$state_dir/threads/$(thread_file_name "$token_parent").json")
+        echo "     The thread that this one came from has its identity from a Kynes token, which counts for that thread alone."
+        echo "     Ask it ($token_parent) to pass you a narrower token, with its own in KYNES_TOKEN:"
+        echo "       kynes attenuate --to 't3-thread:$T3CODE_THREAD_ID' --keep operator=$operator"
+        echo '     Then run this with the token that you get in KYNES_TOKEN: kiroshi-git-identity register'
+        exit 1
+      fi
       echo '     Ask the user to open this thread in T3 Code, which gives it their identity, then run the command again.'
       echo '     If it still has none, the row of Git Identity in the thread details says why and what to do.'
       missing=''
@@ -388,13 +403,16 @@ if [ "$record" != readable ]; then
       if [ -w "$state_dir/threads" ]; then
         echo '     A thread that another thread started can take its identity: kiroshi-git-identity copy --from <parent-thread-id>'
       fi
+      if [ -e "$state_dir/people.json" ] && command -v kynes >/dev/null; then
+        echo '     With a Kynes token that holds operator=<handle> in KYNES_TOKEN, run: kiroshi-git-identity register'
+      fi
     fi
   } >&2
   exit 1
 fi
 
 # The plugin writes one JSON member per line, and its values never need an escape other than \" and \\.
-version='' name='' default_email='' ssh_key='' override_keys=() override_emails=()
+version='' name='' default_email='' ssh_key='' operator='' override_keys=() override_emails=()
 unescape() {
   value=${1//\\\"/\"}
   value=${value//\\\\/\\}
@@ -431,12 +449,15 @@ read_record() {
             name) name=$value ;;
             defaultEmail) default_email=$value ;;
             sshPublicKeyPath) ssh_key=$value ;;
-            boundAt) ;;
+            operator) operator=$value ;;
+            boundAt | until) ;;
             *) return 1 ;;
           esac
         else
           case "$line" in
             '  "version": 2,') version=2 ;;
+            # The identity is that of an operator, for as long as a Kynes token counts.
+            '  "version": 3,') version=3 ;;
             '  "emailOverrides": {') section=emailOverrides ;;
             '  "sourceTarget": {') section=sourceTarget ;;
             *) return 1 ;;
@@ -448,9 +469,51 @@ read_record() {
   done
   [ "$last" = '}' ]
 }
-if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ]; then
+if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z "$default_email" ] || { [ "$version" = 3 ] && [ -z "$operator" ]; }; then
   die "the Git identity saved for this thread cannot be read. Ask the user to choose \"Use my identity\" on the row of Git Identity in the thread details."
 fi
+# --- Does the token still count? ---------------------------------------------------------------------
+
+limited() { # runs the words after $1, and stops them after that many seconds
+  local pid watcher status seconds=$1
+  shift
+  "$@" &
+  pid=$!
+  (sleep "$seconds" && kill "$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null
+  status=$?
+  kill "$watcher" 2>/dev/null
+  return "$status"
+}
+
+check_token() {
+  local token_file said reason status
+  local again="Ask whoever gave you the token for a new one and run: kiroshi-git-identity register. Or ask $name to open this thread in T3 Code, or to send a message in it."
+  token_file=$state_dir/tokens/$(thread_file_name "$T3CODE_THREAD_ID")
+  [ -r "$token_file" ] || die "the Kynes token that let this thread commit as $name has ended." "$again"
+  command -v kynes >/dev/null || die "this thread commits as $name with a Kynes token, and the command kynes that checks it is not on PATH."
+  said=$(limited 10 kynes verify --no-offline --json --token-file "$token_file" --as "t3-thread:$T3CODE_THREAD_ID" --grant "operator=$operator" 2>/dev/null </dev/null)
+  status=$?
+  reason=$(printf '%s' "$said" | LC_ALL=C grep -oE '"reason": ?"[a-z-]+"' | head -n 1)
+  reason=${reason#*:*\"} reason=${reason%\"}
+  case "$status" in
+    0) ;;
+    1 | 4)
+      # Those two are for good, so whoever opens the thread can give it an identity again.
+      case "$reason" in expired | revoked) rm -f -- "$token_file" ;; esac
+      die "the Kynes token that let this thread commit as $name does not count any more (${reason:-it lacks operator=$operator})." "$again"
+      ;;
+    2) die "this thread commits as $name with a Kynes token, and Kynes is not set up right here. Run: kynes config validate" ;;
+    *) die "Kynes did not answer, so Git cannot tell whether this thread may still commit as $name. Try again in a moment." ;;
+  esac
+}
+# The commands that this one starts do not ask again.
+if [ "$version" = 3 ] && [ "${KIROSHI_GIT_TOKEN_CHECKED:-}" != "$T3CODE_THREAD_ID" ]; then
+  check_token
+  export KIROSHI_GIT_TOKEN_CHECKED=$T3CODE_THREAD_ID
+fi
+
 # The thread keeps it, where it may write records.
 if [ -n "$parent" ]; then "$self_dir/kiroshi-git-identity" copy --from "$parent" >/dev/null 2>&1; fi
 

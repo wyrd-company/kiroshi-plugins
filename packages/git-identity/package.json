@@ -40,8 +40,11 @@
       "server"
     ],
     "uses": [
+      "account.read",
       "config.read",
       "message.check",
+      "state.read",
+      "state.write",
       "thread.read"
     ],
     "configuration": {
@@ -102,6 +105,20 @@
           "type": "boolean",
           "title": "Let people go on without an SSH key",
           "description": "For teams that push over HTTPS. Pushes over SSH then use the server's own key for people who have not entered theirs."
+        },
+        "operators": {
+          "type": "object",
+          "title": "People that a Kynes token can name",
+          "description": "A coding agent with a Kynes token for one of these operators commits and pushes as that person. Enter the operator's handle and the email that the person signs in with.",
+          "entries": {
+            "key": {
+              "title": "Operator"
+            },
+            "value": {
+              "title": "Email of their sign-in",
+              "format": "email"
+            }
+          }
         }
       }
     },
@@ -150,7 +167,10 @@
             }
           },
           "access": [
+            "account.read",
             "config.read",
+            "state.read",
+            "state.write",
             "thread.read"
           ],
           "thread": "required"
@@ -187,7 +207,10 @@
             }
           },
           "access": [
-            "config.read"
+            "account.read",
+            "config.read",
+            "state.read",
+            "state.write"
           ],
           "thread": "required"
         },
@@ -208,6 +231,9 @@
             }
           },
           "access": [
+            "config.read",
+            "state.read",
+            "state.write",
             "thread.read"
           ],
           "thread": "required"

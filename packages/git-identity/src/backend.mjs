@@ -1,11 +1,19 @@
 // Kiroshi backend contract 1.6. The Agent beside each T3 Code server keeps the thread records that the
 // `git` shim on that server reads. The Controller asks `checkSetup` whether a person is ready.
+import { isDeepStrictEqual } from "node:util";
+
 import manifest from "../package.json" with { type: "json" };
 import { createThreadStore, stateDirectory } from "./thread-store.mjs";
 
 const PLUGIN_ID = "wyrd.git-identity";
 
-const summarize = (record) => record && { name: record.name, defaultEmail: record.defaultEmail, hasSshKey: Boolean(record.sshPublicKeyPath) };
+const summarize = (record) =>
+  record && {
+    name: record.name,
+    defaultEmail: record.defaultEmail,
+    hasSshKey: Boolean(record.sshPublicKeyPath),
+    ...(record.operator && { token: { until: record.until ?? null } }),
+  };
 
 /** What the plugin answers when it cannot go on, in words of its own. */
 class Refusal extends Error {
@@ -49,11 +57,46 @@ function identityOf({ name, defaultEmail, emailOverrides = {}, sshPublicKey: ent
   return identity;
 }
 
-/** The caller's own identity, or `null` with what is missing. */
+const lower = (text) => text.trim().toLowerCase();
+
+/**
+ * Tells this server which people a Kynes token can name, and keeps the caller's identity for the other servers when
+ * an owner named them. Owners name people by the email of their sign-in, which nobody can enter for themselves.
+ * `mine` is absent without a person.
+ */
+function* syncPeople(store, { operators = {} }, mine) {
+  const listed = Object.entries(operators).map(([handle, email]) => [lower(handle), lower(email)]);
+  if (listed.length === 0 && store.readPeople() === null) return;
+  const { result: account } = mine !== undefined && listed.length > 0 ? yield { operation: "account.read", input: {} } : {};
+  const caller = account?.email && lower(account.email);
+  let { result: stored } = yield { operation: "state.read", input: { owner: "team", key: "people" } };
+  // Everybody who opens a thread writes here only when something changed, so few meet.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    // Without an answer, the server keeps what it knows.
+    if (!stored) return;
+    const known = stored.value ?? {};
+    const people = Object.fromEntries(
+      listed.flatMap(([handle, email]) => {
+        if (email === caller) return mine ? [[handle, { email, identity: mine }]] : [];
+        return known[handle]?.email === email ? [[handle, known[handle]]] : [];
+      }),
+    );
+    if (!isDeepStrictEqual(people, known)) {
+      const { result: saved } = yield { operation: "state.write", input: { owner: "team", key: "people", value: people, expectedRevision: stored.revision } };
+      if (!saved?.written) {
+        stored = saved?.current;
+        continue;
+      }
+    }
+    return store.writePeople(Object.fromEntries(listed.map(([handle]) => [handle, people[handle]?.identity ?? null])));
+  }
+}
+
+/** The caller's own identity, or `null` with what is missing, and whom an owner named. */
 function* readMine() {
   const read = yield* readSettings();
   const missing = missingOf(read);
-  return { mine: missing.length === 0 ? identityOf(read.settings) : null, missing };
+  return { mine: missing.length === 0 ? identityOf(read.settings) : null, missing, owner: read.owner };
 }
 
 /** What a thread has, whether that is what the caller's settings say now, and what the caller has to enter to give it theirs. */
@@ -65,7 +108,10 @@ function answer(store, threadId, { mine, missing }) {
 }
 
 function* getThreadIdentity({ thread: { threadId } }) {
-  return answer(createThreadStore(process.env), threadId, yield* readMine());
+  const store = createThreadStore(process.env);
+  const own = yield* readMine();
+  yield* syncPeople(store, own.owner, own.mine);
+  return answer(store, threadId, own);
 }
 
 function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread: { threadId } }) {
@@ -73,17 +119,22 @@ function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread
   const own = yield* readMine();
   const { mine } = own;
   const replace = input.replace === true;
-  if (!replace && !store.read(threadId)) store.takeOver(threadId, yield* readParent());
+  if (!replace && !store.isKnown(threadId)) store.takeOver(threadId, yield* readParent());
   if (mine && (replace || !store.read(threadId))) {
     store.write(threadId, mine, { replace, sourceTarget: { kind: "agent", agentId, environmentId } });
   }
+  yield* syncPeople(store, own.owner, mine);
   return answer(store, threadId, own);
 }
 
-/** Runs for each new thread, without a person. A thread that nobody opens gets an identity from the one that it came from. */
+/**
+ * Runs for each new thread, without a person. A thread that nobody opens gets an identity from the one that it came
+ * from. An agent can register it with a token instead, so its server learns whom a token can name.
+ */
 function* onThreadCreated({ thread: { threadId } }) {
   const store = createThreadStore(process.env);
-  if (!store.read(threadId)) store.takeOver(threadId, yield* readParent());
+  if (!store.isKnown(threadId)) store.takeOver(threadId, yield* readParent());
+  yield* syncPeople(store, (yield* readSettings()).owner);
   return { isBound: store.read(threadId) !== null };
 }
 

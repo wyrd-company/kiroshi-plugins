@@ -197,6 +197,48 @@ test("a private key is refused in words and stored nowhere, and each thread has 
   }
 });
 
+test("a server learns whom a Kynes token can name, by the email of their sign-in", { timeout: 60_000 }, async (t) => {
+  const here = await team(t);
+  await here.start(await releaseIn(CHECKOUT), "1.6");
+  const [ana, ben, carol] = [await here.session("owner-1", "Ana"), await here.session("person-2", "Ben"), await here.session("person-3", "Carol")];
+  await here.startAgent(await releaseIn(CHECKOUT), ana);
+  await pair(here, [ana, ben, carol]);
+  here.npm.publish(nextPackage(here.scratch));
+  await here.ok("plugins/add", { method: "POST", session: ana, body: { requestId: "add", places: "everywhere", use: "required", ...revisions(await here.stage(ana, NEXT_VERSION)) } });
+  await isActive(here, ana);
+  const people = () => {
+    try {
+      return JSON.parse(readFileSync(join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "people.json"), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  // Carol enters Ben's address as her own. The list goes by the address that they sign in with.
+  assert.equal((await here.save(ben, { ...BENS, defaultEmail: "ben@work.example" })).status, 200);
+  assert.equal((await here.save(carol, { ...BENS, name: "Not Ben", defaultEmail: "ben@example.com" })).status, 200);
+  await here.call(ben, "bind-thread-identity", "before");
+  assert.equal(people(), null);
+
+  const name = async (operators) => {
+    const { base } = await here.ok("configuration", { session: ana });
+    await here.ok("configuration/base", { method: "POST", session: ana, body: { expectedRevision: base.latest.revision, layer: base.latest.layer, owner: { [PLUGIN]: { operators } } } });
+  };
+  await name({ ben: "Ben@Example.com" });
+  await here.call(carol, "bind-thread-identity", "carols");
+  assert.deepEqual(people(), { ben: null });
+  await here.call(ben, "get-thread-identity", "carols");
+  assert.deepEqual([people().ben.name, people().ben.defaultEmail], [BEN.name, "ben@work.example"]);
+
+  // A thread that an agent starts tells its server, and nobody has to open it.
+  rmSync(join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "people.json"));
+  here.fork("an agent's own", null);
+  await waitFor(() => people()?.ben?.name === BEN.name, { label: "the server knows Ben" });
+
+  await name({});
+  here.fork("a later one", null);
+  await waitFor(() => people() === null, { label: "nobody is named any more" });
+});
+
 test("a team comes from Git Identity 0.3.0 on Kiroshi 0.6.1 with its settings and its threads", { timeout: 60_000, skip: !process.env.EARLIER && "EARLIER names no folder" }, async (t) => {
   const here = await team(t);
   const released = (name) => join(resolve(process.env.EARLIER), "node_modules/@wyrd-company", name);

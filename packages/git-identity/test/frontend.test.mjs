@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
@@ -9,6 +9,7 @@ import { Window } from "happy-dom";
 import { frontendExtensions } from "../../../scripts/kiroshi-contracts.mjs";
 import { invoke, resume } from "../src/backend.mjs";
 import plugin from "../src/frontend.mjs";
+import { createThreadStore } from "../src/thread-store.mjs";
 import { ANA, BEN as BENS_NAMES, KEY, manifest, scratchDirectory, THREADS } from "./support.mjs";
 
 const { createRegistry, hostView, hostThreadField, fieldDisplayText } = frontendExtensions;
@@ -114,7 +115,7 @@ function openWindow(server, settings) {
   };
   const createParts = () => ({
     iconButton: (title, _icon, press) => button(title, press),
-    row({ label, title, tone, details, expanded, action, activate }) {
+    row({ label, title, tone, value, details, expanded, action, activate }) {
       const row = document.createElement("div");
       row.dataset.row = "";
       const main = document.createElement(details || activate ? "button" : "span");
@@ -124,6 +125,7 @@ function openWindow(server, settings) {
       row.append(main);
       if (tone) row.dataset.tone = tone;
       if (action) row.append(action);
+      if (value) row.dataset.value = value;
       if (details) {
         // happy-dom keeps `ariaExpanded` apart from the attribute, and a browser does not.
         const show = (open) => {
@@ -155,6 +157,7 @@ function openWindow(server, settings) {
         const row = element.querySelector("[data-row]");
         if (!row) return element.textContent;
         const words = [row.querySelector("button, span").textContent, ...buttons().filter(({ ariaLabel }) => ariaLabel).map(({ ariaLabel }) => `[${ariaLabel}]`)];
+        if (row.dataset.value) words.push(`(${row.dataset.value})`);
         const list = row.querySelector("dl");
         if (list && !list.hidden) words.push([...list.children].map(({ textContent }) => textContent).join(" "));
         return `${row.dataset.tone ? "! " : ""}${words.join(" ")}`;
@@ -374,6 +377,52 @@ test("a switch that fails says so, and trying again finishes it", async (t) => {
   await row.press("Try again");
   assert.equal(row.text, "Carol Diaz");
   assert.equal(server.ownerOf("one"), "Carol Diaz");
+});
+
+/** Gives a thread Ben's identity as `kiroshi-git-identity register` does, from what the server knows of Ben. */
+function giveToken(threadId, until) {
+  const store = createThreadStore(process.env);
+  store.writePeople({ ben: BEN });
+  store.writeToken(threadId, "kynes.ben.secret", store.readPeople().ben, "ben", until);
+}
+
+test("the row says that an identity came with a token, and what its end is", async (t) => {
+  const server = createServer(t);
+  const until = new Date(Date.now() + 3_600_000);
+  const far = new Date(Date.now() + 400 * 24 * 3_600_000);
+  giveToken("one", until.toISOString());
+  const ben = openWindow(server, BEN);
+  const { row } = await ben.open("one");
+  assert.equal(row.text, "Ben Ito (Token)");
+  assert.equal(row.tooltip, "Commits as Ben Ito, with a Kynes token");
+  await row.press("Ben Ito");
+  assert.match(row.text, new RegExp(`Kynes token Until [A-Z][a-z]+ ${until.getDate()}, \\d+:\\d+`, "u"));
+  for (const [threadId, end, words] of [["far", far.toISOString(), new RegExp(`Until [A-Z][a-z]+ ${far.getDate()}, ${far.getFullYear()}$`, "u")], ["open", null, /Until it is revoked$/u]]) {
+    giveToken(threadId, end);
+    const other = await ben.open(threadId);
+    await other.row.press("Ben Ito");
+    assert.match(other.row.text, words);
+  }
+
+  // For somebody else, what they can do stands there instead.
+  const carol = openWindow(server, CAROL);
+  const there = await carol.open("one");
+  assert.equal(there.row.text, "Ben Ito [Use my identity]");
+  await there.row.press("Use my identity");
+  assert.equal(there.row.text, "Carol Diaz");
+});
+
+test("a token that ended while the thread is open makes way for the person who sends the next message", async (t) => {
+  const server = createServer(t);
+  giveToken("one", null);
+  const carol = openWindow(server, CAROL);
+  const { row } = await carol.open("one");
+  assert.deepEqual(await carol.send("one"), { action: "send" });
+  assert.equal(row.text, "Ben Ito [Use my identity]");
+  // The helper deletes a token that was revoked.
+  rmSync(join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "tokens", "one"));
+  assert.deepEqual(await carol.send("one"), { action: "send" });
+  assert.equal(row.text, "Carol Diaz");
 });
 
 test("trying again works after the place or the menu that failed is gone", async (t) => {
