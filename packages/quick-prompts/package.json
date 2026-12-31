@@ -33,17 +33,16 @@
   "kiroshi": {
     "pluginId": "wyrd.quick-prompts",
     "hostApi": "^1.0.0",
-    "access": {
-      "required": [
-        "state.read",
-        "state.write",
-        "shared.read",
-        "shared.write"
-      ]
-    },
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><rect width=\"48\" height=\"48\" rx=\"11\" fill=\"#2563eb\"/><g transform=\"translate(12 12)\" fill=\"none\" stroke=\"#fff\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M14 14a2 2 0 0 0 2-2V8h-2\"/><path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/><path d=\"M8 14a2 2 0 0 0 2-2V8H8\"/></g></svg>",
+    "uses": [
+      "shared.read",
+      "shared.write",
+      "state.read",
+      "state.write"
+    ],
     "configuration": {
       "title": "Quick Prompts",
-      "description": "Keeps the prompts you use often, yours and your team's, and inserts them in the message box.",
+      "description": "Prompts you use again, for you and your team.",
       "settings": {}
     },
     "frontend": {
@@ -52,7 +51,7 @@
     "backend": {
       "runtime": "javascript",
       "module": "src/backend.mjs",
-      "backendContract": "1.2",
+      "backendContract": "1.6",
       "operations": [
         {
           "name": "wyrd.quick-prompts/v1/list",

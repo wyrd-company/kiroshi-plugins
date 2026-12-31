@@ -1,152 +1,158 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { after, mock, test } from "node:test";
+import { setImmediate as settle } from "node:timers/promises";
 
 import { Window } from "happy-dom";
 
-import { findPrompts, parsePromptForm } from "../src/frontend.mjs";
+import { frontendExtensions } from "../../../scripts/kiroshi-contracts.mjs";
+import plugin, { findPrompts, parsePromptForm, titleOf, wordsOf } from "../src/frontend.mjs";
+import { createTeam, listAll, manifest } from "./support.mjs";
 
-const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).kiroshi;
+const { createRegistry, hostView } = frontendExtensions;
+const REF = { environmentId: "env-a", threadId: "one" };
 const uuid = (digit) => `${digit.repeat(8)}-0000-4000-8000-000000000000`;
 const REVIEW = { id: uuid("1"), title: "Review this", text: "Review the change.\nBe strict." };
 const TESTS = { id: uuid("2"), title: "Write tests", text: "Cover the change with tests." };
-const PLAN = { id: uuid("3"), title: "Plan first", text: "Plan before the review.", revision: 4, updatedAt: "2026-01-02T12:00:00.000Z", updatedBy: { name: "Ben" } };
+const PLAN = { id: uuid("3"), title: "Plan first", text: "Plan before the review." };
 
-const settle = async () => {
-  for (let i = 0; i < 80; i += 1) await Promise.resolve();
-};
+mock.timers.enable({ apis: ["setTimeout"] });
+const windows = [];
+after(() => Promise.all(windows.map((window) => window.happyDOM.close())));
 
-let loads = 0;
-/** A window with its own copy of the module, as Desktop has, and a Controller that keeps `mine` and `team`. */
-async function openDesktop(t, { mine = [], team = [] } = {}) {
-  loads += 1;
-  const { default: definition } = await import(`../src/frontend.mjs?window=${loads}`);
-  const window = new Window();
-  t.after(() => window.close());
-  // happy-dom throws here while another shadow root has the focus. Browsers answer `null`.
-  const { get } = Object.getOwnPropertyDescriptor(window.ShadowRoot.prototype, "activeElement");
-  Object.defineProperty(window.ShadowRoot.prototype, "activeElement", {
-    get() {
-      try {
-        return get.call(this);
-      } catch {
-        return null;
-      }
-    },
-  });
-  const desktop = {
-    stored: { mine: [...mine], team: [...team] },
-    calls: [],
-    failure: null,
-    /** Kiroshi replaces this object at each sign-in. */
-    settings: Object.freeze({}),
-    insertResult: { ok: true },
-    inserted: [],
-    message: { ok: true, text: "" },
-    readFor: null,
-    opened: 0,
-  };
-  const put = (scope, id, prompt) => {
-    desktop.stored[scope] = [...desktop.stored[scope].filter((each) => each.id !== id), ...(prompt ? [prompt] : [])];
-  };
-  const operations = {
-    // One prompt a page, so every read has to follow `next`.
-    list({ scope, after = "0" }) {
-      const all = desktop.stored[scope];
-      const index = Number(after);
-      return { prompts: all.slice(index, index + 1), next: index + 1 < all.length ? String(index + 1) : null };
-    },
-    save({ scope, id, title, text, revision }) {
-      const current = desktop.stored[scope].find((each) => each.id === id) ?? null;
-      if (scope === "team" && (current?.revision ?? null) !== revision) return { saved: false, current };
-      const prompt = scope === "mine" ? { id, title, text } : { id, title, text, revision: (current?.revision ?? 10) + 1, updatedAt: "2026-02-03T12:00:00.000Z", updatedBy: { name: "Ana" } };
-      put(scope, id, prompt);
-      return { saved: true, prompt };
-    },
-    delete({ scope, id, revision }) {
-      const current = desktop.stored[scope].find((each) => each.id === id) ?? null;
-      if (scope === "team" && current?.revision !== revision) return { deleted: false, current };
-      put(scope, id, null);
-      return { deleted: true };
-    },
-  };
-  desktop.mount = (point, scope = { thread: { environmentId: "env", threadId: "t1" } }) => {
-    const controller = new AbortController();
-    t.after(() => controller.abort());
-    const element = window.document.createElement("div");
-    window.document.body.append(element);
-    let closed = false;
-    const instance = definition.contributions.find((contribution) => contribution.point === point).mount({
-      element,
-      scope,
-      signal: controller.signal,
-      host: {
-        getSettings: () => desktop.settings,
-        openSettings: () => (desktop.opened += 1),
-        close: () => (closed = true),
-        insertComposerText: (text, options) => (desktop.inserted.push({ text, ...options }), desktop.insertResult),
-        readComposerText: ({ thread }) => ((desktop.readFor = thread.threadId), desktop.message),
-        async callOperation(operation, { target, input }) {
-          const name = operation.slice("wyrd.quick-prompts/v1/".length);
-          assert.deepEqual(target, { kind: "controller" });
-          desktop.calls.push({ name, input });
-          await Promise.resolve();
-          if (desktop.failure) throw desktop.failure;
-          return { callId: "c", result: structuredClone(operations[name](input)) };
-        },
-      },
-    });
-    const root = element.shadowRoot;
-    const visible = (node) => !node.closest("[hidden]");
-    const buttons = () => [...root.querySelectorAll("button")].filter(visible);
-    const nameOf = (button) => button.getAttribute("aria-label") ?? button.textContent;
-    const view = {
-      root,
-      ...instance,
-      isClosed: () => closed,
-      close: () => controller.abort(),
-      text: () => [...root.querySelectorAll("p, h4, .heading, .text > span, .option > span, legend, label")].filter(visible).map((node) => node.textContent).join(" | "),
-      buttons: () => buttons().map(nameOf),
-      focused: () => root.activeElement,
-      titles: () => [...root.querySelectorAll('[role="option"], [role="listitem"]')].filter(visible).map((row) => row.querySelector(".strong").textContent),
-      selected: () => root.querySelector('[aria-selected="true"] .strong')?.textContent,
-      async click(name) {
-        const button = buttons().find((candidate) => nameOf(candidate) === name);
-        assert.ok(button, `no ${name} button among: ${view.buttons()}`);
-        assert.equal(button.getAttribute("aria-disabled"), null, `${name} is busy`);
-        button.click();
-        await settle();
-      },
-      type(id, value) {
-        const input = root.querySelector(id);
-        input.value = value;
-        input.dispatchEvent(new window.Event("input", { bubbles: true }));
-      },
-      key: (key, init = {}) => root.querySelector("[role=combobox]").dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })),
-      async submit() {
-        root.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-        await settle();
-      },
-      pointer: (selector, type) => root.querySelector(selector).dispatchEvent(new window.Event(type)),
-    };
-    return view;
-  };
-  desktop.open = async (point) => {
-    const view = desktop.mount(point);
-    await settle();
-    return view;
-  };
-  return desktop;
+/** What Kiroshi registers when somebody signs in, with the signal of that sign-in. */
+const signIn = () => createRegistry([{ source: "test", definition: plugin, signInSignal: new AbortController().signal }]);
+
+/** happy-dom keeps `ariaLabel` apart from the attribute. */
+const nameOf = (node) => node.ariaLabel || node.getAttribute("aria-label") || node.textContent;
+
+/** Lets calls and their answers through, and then `ms` of time pass. */
+async function wait(ms = 0) {
+  for (let turn = 0; turn < 12; turn += 1) await settle();
+  mock.timers.tick(ms);
+  for (let turn = 0; turn < 12; turn += 1) await settle();
 }
 
-test("the definition is self-contained and agrees with the manifest", async () => {
-  const source = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /^\s*import\b|\bimport\s*\(|\brequire\(/mu);
-  assert.doesNotMatch(source, /(?:window|document)\.addEventListener/u);
-  const { default: definition } = await import("../src/frontend.mjs");
-  assert.equal(definition.pluginId, manifest.pluginId);
-  assert.equal(manifest.frontend.module, "src/frontend.mjs");
-  const { title, text } = manifest.backend.operations.find(({ name }) => name.endsWith("/save")).input.properties;
+function createTeamWith({ mine = [], team: shared = [] }) {
+  const team = createTeam();
+  for (const prompt of mine) team.as("Ana")("save", { scope: "mine", ...prompt, revision: null });
+  for (const prompt of shared) team.as("Ben")("save", { scope: "team", ...prompt, revision: null });
+  return team;
+}
+
+/** One person's T3 Code window, with Kiroshi's own view host. Parts are plain elements with the same names. */
+function openWindow(team, name = "Ana") {
+  const window = new Window({ url: "https://kiroshi.example/" });
+  windows.push(window);
+  const { document } = window;
+  const call = team.as(name);
+  const person = {
+    registry: signIn(),
+    failure: null,
+    reads: 0,
+    notes: [],
+    inserted: [],
+    settingsOpened: 0,
+    insertResult: { ok: true },
+    message: { ok: true, text: "" },
+    stored: (scope) => listAll(call, scope),
+    /** The name of what has the focus. A failed check must not hold an element, because printing one prints the whole window. */
+    focused: () => nameOf(document.activeElement),
+    mount,
+  };
+
+  const button = (label, press) => {
+    const node = document.createElement("button");
+    node.ariaLabel = label;
+    node.addEventListener("click", press);
+    return node;
+  };
+  const createParts = () => ({
+    button({ label, activate }) {
+      const node = document.createElement("button");
+      node.textContent = label;
+      node.type = activate ? "button" : "submit";
+      if (activate) node.addEventListener("click", activate);
+      return node;
+    },
+    textField({ label, value = "" }) {
+      const [element, input, error] = ["div", "input", "p"].map((tag) => document.createElement(tag));
+      Object.assign(input, { ariaLabel: label, value });
+      element.append(input, error);
+      return { element, input, setError: (message) => void (error.textContent = message) };
+    },
+    iconButton: (title, _icon, press) => button(title, press),
+  });
+
+  function mount(point, scope = { thread: REF }) {
+    const element = document.createElement("div");
+    document.body.append(element);
+    let isClosed = false;
+    const host = {
+      notify: (note) => void person.notes.push(note),
+      reportError() {},
+      openSettings: () => void (person.settingsOpened += 1),
+      close: () => void (isClosed = true),
+      insertComposerText(text, { thread }) {
+        person.inserted.push({ text, threadId: thread.threadId });
+        return person.insertResult;
+      },
+      readComposerText: () => person.message,
+      async callOperation(operation, { target, input }) {
+        assert.deepEqual(target, { kind: "controller" });
+        const operationName = operation.split("/").at(-1);
+        if (operationName === "list" && !input.after && input.scope === "mine") person.reads += 1;
+        await settle();
+        if (person.failure) throw person.failure;
+        return { result: structuredClone(call(operationName, input)) };
+      },
+    };
+    const [contribution] = person.registry.contributions(point);
+    const view = hostView(contribution, { createParts, element, scope, host, onStateChange() {} });
+    const seen = (node) => !node.closest("[hidden]") && node.tagName !== "STYLE";
+    const all = (selector) => [...element.querySelectorAll(selector)].filter(seen);
+    const find = (label) => all("button, input, textarea").find((node) => nameOf(node) === label || node.labels?.[0]?.textContent === label);
+    return {
+      view,
+      find,
+      isClosed: () => isClosed,
+      text: () => all("p, h4, .line, .small").map((node) => node.textContent).filter(Boolean).join(" | "),
+      buttons: () => all("button").map(nameOf),
+      titles: () => all(".option .line, .prompt .line:first-child").map((node) => node.textContent),
+      selected: () => all('[aria-selected="true"] .line').map((node) => node.textContent).join(),
+      value: (label) => find(label).value,
+      attribute: (label, attribute) => find(label).getAttribute(attribute),
+      idOfSelected: () => all('[aria-selected="true"]')[0].id,
+      async press(label) {
+        assert.ok(find(label), `${label} is not among: ${all("button").map(nameOf)}`);
+        find(label).click();
+        await wait();
+      },
+      type(label, value) {
+        find(label).value = value;
+        find(label).dispatchEvent(new window.Event("input", { bubbles: true }));
+      },
+      key: (key, init = {}) => find("Search prompts").dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })),
+      pointer: (selector, type) => all(selector)[0].dispatchEvent(new window.Event(type, { bubbles: true })),
+      async submit() {
+        all("form")[0].dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+        await wait();
+      },
+    };
+  }
+  person.open = async (point) => {
+    const opened = mount(point);
+    await wait();
+    return opened;
+  };
+  return person;
+}
+
+const said = (text, role = "user") => ({ thread: REF, message: { messageId: "m", role, text } });
+
+test("Kiroshi accepts every place, and the form takes what the backend takes", () => {
+  const registry = signIn();
+  assert.deepEqual(registry.diagnostics, []);
+  const { title, text } = manifest.kiroshi.backend.operations.find(({ name }) => name.endsWith("/save")).input.properties;
   const longest = { title: "t".repeat(title.maxLength), text: "x".repeat(text.maxLength) };
   assert.deepEqual(parsePromptForm(longest).errors, {});
   assert.deepEqual(Object.keys(parsePromptForm({ title: `${longest.title}t`, text: `${longest.text}x` }).errors), ["title", "text"]);
@@ -154,244 +160,275 @@ test("the definition is self-contained and agrees with the manifest", async () =
 });
 
 test("a search matches every word in the title or text, titles first", () => {
-  const prompts = [PLAN, TESTS, REVIEW];
-  assert.deepEqual(findPrompts(prompts, "").map(({ title }) => title), ["Plan first", "Review this", "Write tests"]);
-  assert.deepEqual(findPrompts(prompts, " REVIEW").map(({ title }) => title), ["Review this", "Plan first"]);
-  assert.deepEqual(findPrompts(prompts, "tests change").map(({ title }) => title), ["Write tests"]);
-  assert.deepEqual(findPrompts(prompts, "nothing"), []);
+  const titles = (query) => findPrompts([PLAN, TESTS, REVIEW], query).map(({ title }) => title);
+  assert.deepEqual(titles(""), ["Plan first", "Review this", "Write tests"]);
+  assert.deepEqual(titles(" REVIEW"), ["Review this", "Plan first"]);
+  assert.deepEqual(titles("tests change"), ["Write tests"]);
+  assert.deepEqual(titles("nothing"), []);
 });
 
-test("the popup finds a prompt by keyboard and inserts it for the thread on screen", async (t) => {
-  const desktop = await openDesktop(t, { mine: [TESTS, REVIEW], team: [PLAN] });
-  const popup = desktop.mount("composer-button");
-  popup.focus();
-  assert.equal(popup.focused().getAttribute("role"), "combobox");
-  assert.match(popup.text(), /Loading prompts/u);
-  await settle();
-  assert.deepEqual(popup.titles(), ["Review this", "Write tests", "Plan first"]);
-  assert.match(popup.text(), /Mine \| Review this \| Review the change\. Be strict\. .* Team \| Plan first \| .* \| Ben · /u);
-
-  popup.key("ArrowUp");
-  assert.equal(popup.selected(), "Plan first");
-  popup.key("ArrowDown");
-  popup.key("ArrowDown");
-  assert.equal(popup.selected(), "Write tests");
-  assert.equal(popup.focused().getAttribute("aria-activedescendant"), popup.root.querySelector('[aria-selected="true"]').id);
-
-  popup.type("[role=combobox]", "review");
-  assert.deepEqual([popup.titles(), popup.selected()], [["Review this", "Plan first"], "Review this"]);
-  popup.key("Enter", { isComposing: true });
-  assert.deepEqual(desktop.inserted, []);
-  popup.update({ thread: { environmentId: "env", threadId: "t2" } });
-  popup.key("Enter");
-  assert.deepEqual(desktop.inserted, [{ text: REVIEW.text, thread: { environmentId: "env", threadId: "t2" } }]);
-  assert.ok(popup.isClosed());
-
-  assert.equal(popup.root.querySelector("label[for=search]").textContent, "Search prompts");
-  assert.equal(popup.focused().getAttribute("aria-expanded"), "true");
-  popup.type("[role=combobox]", "nothing");
-  assert.match(popup.text(), /No prompt matches your search/u);
-  assert.equal(popup.focused().getAttribute("aria-expanded"), "false");
-  popup.key("Enter");
-  assert.equal(desktop.inserted.length, 1);
+test("a message gives its first sentence as the title, and the names of what was attached", () => {
+  assert.equal(titleOf("\n  Fix v1.2 of the form. Then test it.\nMore"), "Fix v1.2 of the form");
+  assert.equal(titleOf("Find out why some payments fail, and keep the links."), "Find out why some payments fail");
+  assert.equal(titleOf("Hi, please look at the form."), "Hi, please look at the form");
+  assert.equal(titleOf("..."), "...");
+  assert.equal(titleOf(`${"word ".repeat(40)}`), "word ".repeat(20).trim());
+  assert.equal(titleOf("👩".repeat(80)), "👩".repeat(50));
+  assert.equal(titleOf(`x${"👩".repeat(80)}`), `x${"👩".repeat(49)}`);
+  assert.equal(wordsOf("Look at ![Screenshot](t3-context://v1/image/a1) and [this](https://example.com)"), "Look at Screenshot and [this](https://example.com)");
+  assert.equal(wordsOf(" ![Screenshot](t3-context://v1/image/a1)\n"), "");
+  const quote = "[Assistant quote](t3-citation://v1/env/thread/message%3A1?text=The+form&start=0&end=8";
+  assert.equal(wordsOf(`${quote}&comment=Is+this+%28still%29+right%3F) Check it.`), "Is this (still) right? Check it.");
+  assert.equal(wordsOf(`${quote}) Check it.`), "Check it.");
+  assert.equal(wordsOf(`${quote})`), "");
+  const start = performance.now();
+  for (const text of ["[", "![", "[a](t3-context:", "[a](t3-citation:x", " \n", ".!", "\n"]) titleOf(wordsOf(text.repeat(100_000)));
+  assert.ok(performance.now() - start < 2_000);
 });
 
-test("a refused insert keeps the popup open and says why", async (t) => {
-  const desktop = await openDesktop(t, { mine: [REVIEW] });
-  desktop.insertResult = { ok: false, reason: "no-composer" };
-  const popup = await desktop.open("composer-button");
-  popup.pointer("[role=option]", "click");
-  assert.match(popup.text(), /The message box is not available right now/u);
+for (const point of ["composer-button", "cite-button"]) {
+  test(`${point}: a person finds a prompt by keyboard and inserts it for the thread on screen`, async () => {
+    const ana = openWindow(createTeamWith({ mine: [TESTS, REVIEW], team: [PLAN] }));
+    const popup = ana.mount(point);
+    await wait();
+    popup.view.focus?.();
+    popup.find("Search prompts").focus();
+    // Only the entry that Enter inserts shows its text, and nothing says who wrote a prompt.
+    assert.equal(popup.text(), "Mine | Review this | Review the change. Be strict. | Write tests | Team | Plan first");
+    popup.key("ArrowUp");
+    assert.equal(popup.selected(), "Plan first");
+    popup.key("ArrowDown");
+    popup.key("ArrowDown");
+    assert.equal(popup.selected(), "Write tests");
+    assert.equal(popup.text(), "Mine | Review this | Write tests | Cover the change with tests. | Team | Plan first");
+    assert.equal(popup.attribute("Search prompts", "aria-activedescendant"), popup.idOfSelected());
+
+    popup.type("Search prompts", "review");
+    assert.deepEqual([popup.titles(), popup.selected()], [["Review this", "Plan first"], "Review this"]);
+    popup.key("Enter", { isComposing: true });
+    assert.deepEqual(ana.inserted, []);
+    popup.key("Enter");
+    assert.deepEqual(ana.inserted, [{ text: REVIEW.text, threadId: "one" }]);
+    assert.equal(popup.isClosed(), true);
+
+    popup.type("Search prompts", "nothing");
+    assert.equal(popup.text(), "No prompt has these words.");
+    assert.equal(popup.attribute("Search prompts", "aria-expanded"), "false");
+    popup.key("Enter");
+    assert.equal(ana.inserted.length, 1);
+  });
+}
+
+test("a refused insert keeps the popup open and says why", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  ana.insertResult = { ok: false, reason: "no-composer" };
+  const popup = await ana.open("composer-button");
+  popup.pointer(".option", "click");
+  assert.match(popup.text(), /Your message is not in reach right now/u);
   assert.equal(popup.isClosed(), false);
 });
 
-test("the popup reopens with the last list, and rows under the pointer stay until it leaves", async (t) => {
-  const desktop = await openDesktop(t, { team: [PLAN] });
-  (await desktop.open("composer-button")).close();
+test("the popup opens with the last list, and entries under the pointer stay until it leaves", async () => {
+  const team = createTeamWith({ team: [PLAN] });
+  const ana = openWindow(team);
+  (await ana.open("composer-button")).view.dispose();
 
-  desktop.stored.team = [{ ...PLAN, text: "Changed.", revision: 5 }, { ...PLAN, id: uuid("4"), title: "Another" }];
-  const popup = desktop.mount("composer-button");
+  const [{ revision }] = ana.stored("team");
+  team.as("Ben")("save", { scope: "team", ...PLAN, text: "Changed.", revision });
+  team.as("Ben")("save", { scope: "team", ...PLAN, id: uuid("4"), title: "Another", revision: null });
+  const popup = ana.mount("composer-button");
   assert.deepEqual(popup.titles(), ["Plan first"]);
-  popup.pointer("[role=listbox]", "pointerenter");
-  await settle();
+  popup.pointer(".results", "pointerenter");
+  await wait();
   assert.deepEqual(popup.titles(), ["Plan first"]);
-  popup.pointer("[role=option]", "click");
-  assert.equal(desktop.inserted[0].text, PLAN.text);
-  popup.pointer("[role=listbox]", "pointerleave");
+  popup.pointer(".option", "click");
+  assert.equal(ana.inserted[0].text, PLAN.text);
+  popup.pointer(".results", "pointerleave");
   assert.deepEqual([popup.titles(), popup.selected()], [["Another", "Plan first"], "Plan first"]);
 });
 
-test("a user who signs in to the same window never sees the previous user's prompts", async (t) => {
-  const desktop = await openDesktop(t, { mine: [REVIEW] });
-  (await desktop.open("composer-button")).close();
-
-  desktop.settings = Object.freeze({});
-  desktop.stored.mine = [TESTS];
-  const popup = desktop.mount("composer-button");
-  assert.deepEqual(popup.titles(), []);
-  await settle();
-  assert.deepEqual(popup.titles(), ["Write tests"]);
-  popup.close();
-
-  desktop.settings = null;
-  assert.deepEqual(desktop.mount("composer-button").titles(), []);
+test("a person who signs in to the same window never sees the previous person's prompts", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  assert.deepEqual((await ana.open("composer-button")).titles(), ["Review this"]);
+  ana.registry = signIn();
+  assert.deepEqual(ana.mount("composer-button").titles(), []);
 });
 
-test("without prompts, the popup offers to add one and then lists it", async (t) => {
-  const desktop = await openDesktop(t);
-  const popup = desktop.mount("composer-button");
-  popup.focus();
-  await settle();
-  assert.equal(popup.focused().textContent, "Add a prompt");
-  await popup.click("Add a prompt");
+test("without prompts, the popup offers to add one and then lists it", async () => {
+  const ana = openWindow(createTeam());
+  const popup = ana.mount("composer-button");
+  popup.find("Search prompts").focus();
+  await wait();
+  assert.deepEqual([popup.text(), ana.focused()], ["No prompts yet.", "Add a prompt"]);
+  await popup.press("Add a prompt");
   await popup.submit();
   assert.match(popup.text(), /Enter a title of up to 100 characters.*Enter the text to insert/u);
-  assert.equal(popup.focused().id, "title");
-  popup.type("#title", "  Greet ");
-  popup.type("#text", "Hello\n");
-  popup.root.querySelector("[name=scope][value=team]").checked = true;
-  popup.root.querySelector("[name=scope][value=mine]").checked = false;
+  assert.equal(ana.focused(), "Title");
+  popup.type("Title", "  Greet ");
+  popup.type("Text", "Hello\n");
+  assert.doesNotMatch(popup.text(), /Enter/u);
+  popup.find("Share with my team").checked = true;
   await popup.submit();
-  const { input } = desktop.calls.find(({ name }) => name === "save");
-  assert.match(input.id, new RegExp(manifest.backend.operations[1].input.properties.id.pattern, "u"));
-  assert.deepEqual({ ...input, id: null }, { scope: "team", id: null, title: "Greet", text: "Hello\n", revision: null });
-  assert.deepEqual(popup.titles(), ["Greet"]);
-  assert.equal(popup.focused().getAttribute("role"), "combobox");
+  const [prompt] = ana.stored("team");
+  assert.deepEqual([prompt.title, prompt.text], ["Greet", "Hello\n"]);
+  assert.match(prompt.id, new RegExp(manifest.kiroshi.backend.operations[1].input.properties.id.pattern, "u"));
+  assert.deepEqual([popup.titles(), ana.focused()], [["Greet"], "Search prompts"]);
 
-  await popup.click("Manage prompts");
-  assert.deepEqual([desktop.opened, popup.isClosed()], [1, true]);
+  await popup.press("Manage prompts");
+  assert.deepEqual([ana.settingsOpened, popup.isClosed()], [1, true]);
 });
 
-test("the popup saves the unsent message as a prompt", async (t) => {
-  const desktop = await openDesktop(t, { mine: [REVIEW] });
-  const popup = await desktop.open("composer-button");
-  assert.equal(desktop.readFor, null);
-  await popup.click("Save message as prompt");
-  assert.match(popup.text(), /The message box is empty/u);
-  desktop.message = { ok: false, reason: "no-composer" };
-  await popup.click("Save message as prompt");
-  assert.match(popup.text(), /The message box is not available right now/u);
+test("the popup saves the unsent message or comment as a prompt", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  const comment = await ana.open("cite-button");
+  await comment.press("Save this comment as a prompt");
+  assert.match(comment.text(), /Your comment is empty/u);
 
-  desktop.message = { ok: true, text: "Explain this\nstep by step" };
-  await popup.click("Save message as prompt");
-  assert.equal(desktop.readFor, "t1");
-  popup.type("#title", "Explain");
+  const popup = await ana.open("composer-button");
+  ana.message = { ok: false, reason: "no-composer" };
+  await popup.press("Save this message as a prompt");
+  assert.match(popup.text(), /Your message is not in reach right now/u);
+
+  ana.message = { ok: true, text: "Explain this\nstep by step" };
+  await popup.press("Save this message as a prompt");
+  assert.deepEqual([popup.value("Title"), popup.value("Text")], ["Explain this", "Explain this\nstep by step"]);
   await popup.submit();
-  assert.deepEqual(desktop.stored.mine.map(({ title, text }) => ({ title, text })).at(-1), { title: "Explain", text: "Explain this\nstep by step" });
-  assert.deepEqual([popup.titles(), popup.selected(), popup.isClosed()], [["Explain", "Review this"], "Explain", false]);
+  assert.deepEqual(ana.stored("mine").map(({ title }) => title).sort(), ["Explain this", "Review this"]);
+  assert.deepEqual([popup.titles(), popup.selected(), popup.isClosed()], [["Explain this", "Review this"], "Explain this", false]);
 });
 
-test("the panel adds, edits, deletes and restores, and an open popup follows", async (t) => {
-  const desktop = await openDesktop(t, { mine: [REVIEW], team: [PLAN] });
-  const panel = await desktop.open("settings-section");
-  const popup = await desktop.open("composer-button");
-  assert.match(panel.text(), /Mine \| Only you.*Team \| Everyone.*Last changed by Ben on /u);
+test("the button under a message saves it once, and shows only where it would do something", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  const message = ana.mount("message-action", said("Find the cause. Then fix it."));
+  const others = [REVIEW.text, "x".repeat(20_001), "![Screenshot](t3-context://v1/image/a1)", "  "].map((text) => ana.mount("message-action", said(text)));
+  const answer = ana.mount("message-action", said("An answer", "assistant"));
+  await wait();
+  assert.equal(ana.reads, 1);
+  for (const each of [...others, answer]) assert.deepEqual(each.buttons(), []);
 
-  await panel.click("Edit “Review this”");
-  panel.type("#title", "Review again");
+  const popup = await ana.open("composer-button");
+  message.find("Save as a prompt").click();
+  await message.press("Save as a prompt");
+  assert.deepEqual(message.buttons(), ["Saved as a prompt"]);
+  assert.deepEqual(ana.stored("mine").map(({ title, text }) => `${title}: ${text}`).sort(), ["Find the cause: Find the cause. Then fix it.", `Review this: ${REVIEW.text}`]);
+  assert.deepEqual(popup.titles(), ["Find the cause", "Review this"]);
+  await wait(2_000);
+  assert.deepEqual(message.buttons(), []);
+});
+
+test("a message that could not be saved keeps its button and says why", async () => {
+  const ana = openWindow(createTeam());
+  const message = ana.mount("message-action", said("Find the cause"));
+  await wait();
+  ana.failure = new Error("There is no room for this prompt.");
+  await message.press("Save as a prompt");
+  assert.equal(ana.notes[0].description, "There is no room for this prompt.");
+  assert.deepEqual(message.buttons(), ["Save as a prompt"]);
+});
+
+test("the settings add, edit, delete and restore, and an open popup follows", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW], team: [PLAN] }));
+  const panel = await ana.open("settings-section");
+  const popup = await ana.open("composer-button");
+  assert.match(panel.text(), /^Mine \| Review this \| .* \| Team \| Plan first \| Plan before the review\. \| Ben changed it on /u);
+
+  await panel.press("Edit “Review this”");
+  panel.type("Title", "Review again");
   await panel.submit();
-  assert.match(panel.text(), /Saved “Review again”\./u);
-  assert.equal(panel.focused().getAttribute("aria-label"), "Edit “Review again”");
+  assert.equal(ana.focused(), "Edit “Review again”");
   assert.deepEqual(popup.titles(), ["Review again", "Plan first"]);
 
-  await panel.click("Delete “Plan first”");
-  assert.match(panel.text(), /Delete “Plan first” for everyone\?/u);
-  assert.equal(panel.focused().textContent, "Keep");
-  await panel.click("Keep");
-  assert.equal(desktop.stored.team.length, 1);
-  await panel.click("Delete “Plan first”");
-  await panel.click("Delete");
-  assert.deepEqual([desktop.stored.team, popup.titles()], [[], ["Review again"]]);
-  assert.equal(panel.focused().textContent, "Undo");
-  await panel.click("Undo");
-  assert.deepEqual(desktop.stored.team.map(({ id, title, text }) => ({ id, title, text })), [{ id: PLAN.id, title: PLAN.title, text: PLAN.text }]);
-  assert.match(panel.text(), /Restored “Plan first”\./u);
-  assert.ok(!panel.buttons().includes("Undo"));
+  await panel.press("Delete “Plan first”");
+  assert.match(panel.text(), /Delete it for everyone\?/u);
+  assert.equal(ana.focused(), "Keep");
+  await panel.press("Keep");
+  assert.equal(ana.focused(), "Delete “Plan first”");
+  await panel.press("Delete “Plan first”");
+  await panel.press("Delete");
+  assert.deepEqual([ana.stored("team"), popup.titles(), ana.focused()], [[], ["Review again"], "Undo"]);
+  await panel.press("Undo");
+  assert.deepEqual(ana.stored("team").map(({ id, title, text }) => ({ id, title, text })), [PLAN]);
+  assert.equal(ana.focused(), "Edit “Plan first”");
+  assert.equal(panel.buttons().includes("Undo"), false);
 });
 
-test("an edit or delete that someone else overtook changes nothing until the user decides", async (t) => {
-  const desktop = await openDesktop(t, { team: [PLAN] });
-  const panel = await desktop.open("settings-section");
-  const theirs = { ...PLAN, text: "Ben's newer text.", revision: 5 };
+test("a change by somebody else meanwhile changes nothing until the person decides", async () => {
+  const team = createTeamWith({ team: [PLAN] });
+  const ana = openWindow(team);
+  const panel = await ana.open("settings-section");
+  const bens = (text) => team.as("Ben")("save", { scope: "team", ...PLAN, text, revision: ana.stored("team")[0]?.revision ?? null });
 
-  desktop.stored.team = [theirs];
-  await panel.click("Delete “Plan first”");
-  await panel.click("Delete");
-  assert.match(panel.text(), /Ben changed this prompt in the meantime, so it is not deleted.*Ben's newer text.*Delete “Plan first” for everyone\?/u);
-  assert.equal(panel.focused().textContent, "Keep");
-  assert.deepEqual(desktop.stored.team, [theirs]);
-  await panel.click("Keep");
+  bens(`${"x".repeat(300)} Far past the preview.`);
+  await panel.press("Delete “Plan first”");
+  await panel.press("Delete");
+  assert.match(panel.text(), /Ben changed this prompt in the meantime, so it is not deleted.*Far past the preview\..*Delete it for everyone\?/u);
+  assert.equal(ana.focused(), "Keep");
+  await panel.press("Keep");
   assert.doesNotMatch(panel.text(), /in the meantime/u);
 
-  await panel.click("Edit “Plan first”");
-  panel.type("#text", "My text.");
-  desktop.stored.team = [{ ...theirs, revision: 6, text: "Newest." }];
+  await panel.press("Edit “Plan first”");
+  panel.type("Text", "My text.");
+  bens("Newest.");
   await panel.submit();
   assert.match(panel.text(), /Ben changed this prompt while you were editing.*Newest\./u);
-  assert.equal(panel.root.querySelector("#text").value, "My text.");
-  assert.equal(desktop.stored.team[0].text, "Newest.");
+  assert.deepEqual([panel.value("Text"), ana.stored("team")[0].text], ["My text.", "Newest."]);
   await panel.submit();
-  assert.equal(desktop.stored.team[0].text, "My text.");
+  assert.equal(ana.stored("team")[0].text, "My text.");
 
-  await panel.click("Edit “Plan first”");
-  desktop.stored.team = [];
+  await panel.press("Edit “Plan first”");
+  team.as("Ben")("delete", { scope: "team", id: PLAN.id, revision: ana.stored("team")[0].revision });
   await panel.submit();
   assert.match(panel.text(), /Someone deleted this prompt while you were editing/u);
-  assert.deepEqual(panel.buttons(), ["Save mine as new", "Discard mine"]);
-  await panel.click("Discard mine");
-  assert.deepEqual([desktop.stored.team, panel.titles()], [[], []]);
+  assert.deepEqual(panel.buttons(), ["Discard mine", "Save mine as new"]);
+  await panel.press("Discard mine");
+  assert.deepEqual([ana.stored("team"), panel.titles()], [[], []]);
 });
 
-test("a refresh never changes which version a delete confirmation is about", async (t) => {
-  const desktop = await openDesktop(t, { team: [PLAN] });
-  (await desktop.open("settings-section")).close();
-  const change = "x".repeat(300) + " The change is far past the preview.";
-  const theirs = { ...PLAN, text: change, revision: 5 };
-  desktop.stored.team = [theirs];
+test("a read leaves the open form alone, and never changes which version a question is about", async () => {
+  const team = createTeamWith({ mine: [REVIEW], team: [PLAN] });
+  const ana = openWindow(team);
+  (await ana.open("settings-section")).view.dispose();
+  const [{ revision }] = ana.stored("team");
+  team.as("Ben")("save", { scope: "team", ...PLAN, text: "Newer.", revision });
+  // The settings show the list this window knows, and the newer one arrives while the person is asked.
+  const panel = ana.mount("settings-section");
+  panel.find("Delete “Plan first”").click();
+  await panel.press("Delete");
+  assert.equal(ana.stored("team")[0].text, "Newer.");
 
-  // The panel shows the list it remembers, and the newer one arrives while the user is being asked.
-  const panel = desktop.mount("settings-section");
-  panel.root.querySelector('[aria-label="Delete “Plan first”"]').click();
-  await settle();
-  await panel.click("Delete");
-  assert.equal(desktop.calls.at(-1).input.revision, PLAN.revision);
-  assert.deepEqual(desktop.stored.team, [theirs]);
-  assert.match(panel.text(), /The change is far past the preview/u);
-
-  // Now that they have seen it, the user can delete it. A later change still stops them.
-  const latest = { ...theirs, text: "Changed again.", revision: 6 };
-  desktop.stored.team = [latest];
-  await panel.click("Delete");
-  assert.deepEqual(desktop.stored.team, [latest]);
-  assert.match(panel.text(), /Changed again\./u);
-  await panel.click("Delete");
-  assert.deepEqual(desktop.stored.team, []);
-
-  await panel.click("Undo");
-  await panel.click("Delete “Plan first”");
-  desktop.stored.team = [];
-  await desktop.open("composer-button");
-  assert.match(panel.text(), /Someone else already deleted “Plan first”/u);
-  assert.deepEqual(panel.titles(), []);
+  await panel.press("Edit “Review this”");
+  panel.type("Text", "Half a sen");
+  panel.find("Text").focus();
+  const field = panel.find("Text");
+  await ana.open("composer-button");
+  assert.equal(panel.find("Text") === field && field.ownerDocument.activeElement === field, true);
+  assert.equal(panel.value("Text"), "Half a sen");
 });
 
-test("a failure explains itself, keeps what the user has, and can be retried", async (t) => {
-  const desktop = await openDesktop(t, { mine: [REVIEW] });
-  desktop.failure = Object.assign(new Error("Kiroshi could not reach your prompts. Try again."), { code: "wyrd.quick-prompts/storage_unavailable" });
-  const panel = await desktop.open("settings-section");
-  const popup = await desktop.open("composer-button");
-  for (const view of [panel, popup]) assert.match(view.text(), /could not reach your prompts/u);
-  desktop.failure = null;
-  await popup.click("Retry");
+test("a failure explains itself, keeps what was typed, and can be tried again", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  ana.failure = new Error("Kiroshi could not reach your prompts. Try again.");
+  const panel = await ana.open("settings-section");
+  const popup = await ana.open("composer-button");
+  for (const each of [panel, popup]) assert.match(each.text(), /could not reach your prompts/u);
+  ana.failure = null;
+  await popup.press("Try again");
   assert.deepEqual(popup.titles(), ["Review this"]);
+  assert.doesNotMatch(panel.text(), /could not reach/u);
 
-  await panel.click("Edit “Review this”");
-  panel.type("#text", "Longer text");
-  desktop.failure = new Error("There is no room for this prompt.");
+  await panel.press("Edit “Review this”");
+  panel.type("Text", "Longer text");
+  ana.failure = new Error("There is no room for this prompt.");
   await panel.submit();
   assert.match(panel.text(), /There is no room for this prompt/u);
-  assert.equal(panel.root.querySelector("#text").value, "Longer text");
-  desktop.failure = null;
+  ana.failure = null;
   await panel.submit();
-  assert.equal(desktop.stored.mine[0].text, "Longer text");
+  assert.equal(ana.stored("mine")[0].text, "Longer text");
+});
+
+test("a view that closes while it reads leaves the reading to the next one", async () => {
+  const ana = openWindow(createTeamWith({ mine: [REVIEW] }));
+  ana.mount("composer-button").view.dispose();
+  const popup = await ana.open("composer-button");
+  assert.deepEqual(popup.titles(), ["Review this"]);
 });

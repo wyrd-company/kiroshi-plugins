@@ -1,5 +1,6 @@
-// Kiroshi backend contract 1.2, on the Controller. A team prompt is one entry in the data the plugin's
-// users share. A user's own prompts are spread over 16 private values, because one value holds 64 KB.
+// Kiroshi backend contract 1.6, on the Controller. A team prompt is one entry in the data the plugin's
+// users share. A person's own prompts are spread over 16 values of theirs, because one value holds 64 KB.
+// Prompts that 0.1.0 stored are under the same keys.
 
 const PLUGIN_ID = "wyrd.quick-prompts";
 const TEAM_PREFIX = "prompt/";
@@ -54,10 +55,22 @@ const team = {
   },
 };
 
-const bucketKey = (bucket) => `mine/${bucket}`;
+const storedIn = (bucket) => ({ owner: "person", key: `mine/${bucket}` });
 
-function* readBucket(bucket) {
-  return (yield* ask("state.read", { key: bucketKey(bucket) })).value ?? [];
+/** Saves what `apply` makes of the prompts beside the one with `id`. When another window saved meanwhile, it is applied to theirs. */
+function* change(id, apply) {
+  const stored = storedIn(id[0]);
+  let current = yield* ask("state.read", stored);
+  for (;;) {
+    const others = (current.value ?? []).filter((each) => each.id !== id);
+    const answer = yield* ask(
+      "state.write",
+      { ...stored, value: apply(others), expectedRevision: current.revision },
+      "There is no room for this prompt. Shorten it, or delete one of yours.",
+    );
+    if (answer.written) return;
+    current = answer.current;
+  }
 }
 
 const mine = {
@@ -66,7 +79,7 @@ const mine = {
     let bytes = 0;
     let last = after;
     for (const bucket of BUCKETS.slice(after ? BUCKETS.indexOf(after) + 1 : 0)) {
-      const found = yield* readBucket(bucket);
+      const found = (yield* ask("state.read", storedIn(bucket))).value ?? [];
       bytes += bytesOf(found);
       if (bytes > MAX_PAGE_BYTES) return { prompts, next: last };
       prompts.push(...found);
@@ -77,18 +90,12 @@ const mine = {
 
   *save({ id, title, text }) {
     const prompt = { id, title, text };
-    const others = (yield* readBucket(id[0])).filter((each) => each.id !== id);
-    yield* ask(
-      "state.write",
-      { key: bucketKey(id[0]), value: [...others, prompt] },
-      "There is no room for this prompt. Shorten it, or delete one of yours.",
-    );
+    yield* change(id, (others) => [...others, prompt]);
     return { saved: true, prompt };
   },
 
   *delete({ id }) {
-    const others = (yield* readBucket(id[0])).filter((each) => each.id !== id);
-    yield* ask("state.write", { key: bucketKey(id[0]), value: others });
+    yield* change(id, (others) => others);
     return { deleted: true };
   },
 };
