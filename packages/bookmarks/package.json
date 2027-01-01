@@ -1,6 +1,6 @@
 {
   "name": "@wyrd-company/kiroshi-plugin-bookmarks",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Kiroshi plugin that keeps links with a T3 Code thread, for everyone who works in it and for its coding agents",
   "license": "Apache-2.0",
   "type": "module",

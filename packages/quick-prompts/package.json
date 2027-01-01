@@ -1,6 +1,6 @@
 {
   "name": "@wyrd-company/kiroshi-plugin-quick-prompts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kiroshi plugin that saves prompts, shares them with your team, and inserts them in the T3 Code message box",
   "license": "Apache-2.0",
   "type": "module",
