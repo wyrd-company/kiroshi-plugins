@@ -1,5 +1,16 @@
 {
   "targets": {
+    "npm-bookmarks": {
+      "kind": "npm",
+      "release_unit": "bookmarks",
+      "follows": [],
+      "consumer_path": {
+        "packages": [
+          "@wyrd-company/kiroshi-plugin-bookmarks"
+        ],
+        "registry": "https://registry.npmjs.org"
+      }
+    },
     "npm-git-identity": {
       "kind": "npm",
       "release_unit": "git-identity",
@@ -26,8 +37,10 @@
   "environments": [],
   "workflows": {
     "built": "build.yml",
+    "smoked:npm-bookmarks": "smoke.yml",
     "smoked:npm-git-identity": "smoke.yml",
     "smoked:npm-quick-prompts": "smoke.yml",
+    "published:npm-bookmarks": "publish-npm.yml",
     "published:npm-git-identity": "publish-npm.yml",
     "published:npm-quick-prompts": "publish-npm.yml"
   }

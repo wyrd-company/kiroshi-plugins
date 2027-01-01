@@ -14,7 +14,8 @@
         "npm_node_version": "26.14.0",
         "npm_packages": [
           "@wyrd-company/kiroshi-plugin-git-identity",
-          "@wyrd-company/kiroshi-plugin-quick-prompts"
+          "@wyrd-company/kiroshi-plugin-quick-prompts",
+          "@wyrd-company/kiroshi-plugin-bookmarks"
         ],
         "npm_unit": "git-identity",
         "release_model": {
@@ -29,6 +30,39 @@
             "linked": []
           },
           "release_units": {
+            "bookmarks": {
+              "changelog": "packages/bookmarks/CHANGELOG.md",
+              "depends_on": [],
+              "disposition": "managed",
+              "ecosystems": [
+                "npm"
+              ],
+              "path": "packages/bookmarks",
+              "projections": [
+                {
+                  "adapter": "npm",
+                  "file": "package.json",
+                  "generic": false,
+                  "mode": "committed",
+                  "native_identity": "@wyrd-company/kiroshi-plugin-bookmarks",
+                  "workspace_file": "packages/bookmarks/package.json"
+                }
+              ],
+              "release_record": "required",
+              "sources": [
+                {
+                  "detector": "npm-package",
+                  "path": "packages/bookmarks/package.json"
+                }
+              ],
+              "tags": {
+                "primary": {
+                  "role": "primary",
+                  "tag_after": [],
+                  "template": "{id}@{version}"
+                }
+              }
+            },
             "git-identity": {
               "changelog": "packages/git-identity/CHANGELOG.md",
               "depends_on": [],
@@ -279,7 +313,7 @@
           "origin": "toha"
         },
         ".github/intentional/plan.json": {
-          "blob": "40b37295773c2ad7d853dac510eff0975dce3731",
+          "blob": "fc7f449eda16fb6be0b49ae110bb65dca7001079",
           "mode": "100644",
           "origin": "toha"
         },
@@ -294,7 +328,7 @@
           "origin": "toha"
         },
         ".github/workflows/build.yml": {
-          "blob": "9909de2c2f113534813ac8a9118ab3b39af7910d",
+          "blob": "5bfae2901803389d3b34e8e19a3f36e836f28d39",
           "mode": "100644",
           "origin": "toha"
         },
@@ -304,7 +338,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "b8d1bab460082306e090f980e1a671645235f936",
+          "blob": "8fc8ec307155ad1c0253793f8f9f44be8589219c",
           "mode": "100644",
           "origin": "toha"
         },
@@ -326,7 +360,7 @@
             "announce": false,
             "approval": false,
             "ci_workflow": "Checks",
-            "cloudflare_worker": false,
+            "deploy_target": "none",
             "hooks": [],
             "keep_staged_files": false,
             "npm_build_recipe": "",
