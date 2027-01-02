@@ -1,0 +1,128 @@
+$schema: https://refinery.systems/ontology/technical-design
+objective: >-
+  Provide a first-party Kiroshi plugin (`@wyrd-company/kiroshi-plugin-thread-context`, plugin ID `wyrd.thread-context`) that gives coding agents and everyone working in a T3 Code thread a shared, structured record of the thread's current topic, topic timeline, goals, settled decisions, active assumptions, and open questions, together with a clean fresh-session handoff workflow when a thread pivots or starts a clean provider session (wyrd-company/kiroshi-plugins#47).
+background:
+  current-design: >-
+    T3 Code conversations grow long across topic shifts, debugging detours, and delegated checks, so anyone opening or resuming a thread—or starting a fresh provider session inside it—has to reconstruct current goals, settled choices, and open questions from raw transcript history. Kiroshi `0.7.0` (`contractVersion: "1.4"`, `backendContract: "1.6"`) provides per-thread shared state (`owner: "thread"`), live change notifications (`host.onDataChange`), `agent.tools`, `thread-details-widget`, `right-panel-tab`, and `message-action`, which cover the core per-thread log immediately. Kiroshi `0.9.0` extends the host with structured composer context attachments and `freshContext` arming (wyrd-company/kiroshi#206), composer slash commands and Command Palette actions (wyrd-company/kiroshi#207), inline cards for a plugin's own agent tool results (wyrd-company/kiroshi#208), and project-scoped state (wyrd-company/kiroshi#209) so the plugin supports interactive Loop handoffs, timeline event cards, and project-wide decision roll-ups without patching T3 Code.
+proposed-design:
+  high-level-overview: >-
+    The package holds a self-contained browser module and a JavaScript backend. All context belongs to the thread (`owner: "thread"`) so every person viewing the thread and every coding agent inside it reads and writes one shared source of truth. The browser module renders a quiet one-line summary in `thread-details-widget`, a full structured workspace in `right-panel-tab`, one-click capture under messages via `message-action`, compact inline cards for its own agent tool calls via `tool-result-view`, and a `/loop` handoff shortcut via `composer-slash-command`. Kiroshi runs frontend operations on the Controller and `agent.tools` on the Agent beside each T3 Code server against the same Kiroshi state store. When project-scoped state (`owner: "project"`) is available, settled decisions, active assumptions, open questions, and the current topic also mirror to a project roll-up index for cross-thread surfaces.
+  package-and-manifest: >-
+    The package lives at `packages/thread-context/` under license `Apache-2.0`, declares `pluginId: "wyrd.thread-context"`, `hostApi: "^1.0.0"`, `places: ["controller", "server"]`, and provides a dedicated SVG icon. On Kiroshi `0.7.0`/`0.8.0` it declares `backendContract: "1.6"`, frontend `contractVersion: "1.4"`, and `uses: ["state.read", "state.write", "agent.tools", "config.read"]`. On Kiroshi `0.9.0` it upgrades to the 0.9.0 frontend and backend contracts and adds the declared access entries for structured composer context attachments and fresh-session arming. Service owners see plain-words consent covering thread and project data storage, coding agent tools, and attaching a visible context chip or arming a fresh provider session when the user clicks handoff.
+  data-model: |-
+    Each thread's context lives in one JSON value under `owner: "thread"` with key `"context"` (within Kiroshi's 64 KB per-key limit), so a read is one host call and every mutation updates atomically under a single revision.
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "currentTopicId": "top_03",
+      "topics": [
+        {
+          "id": "top_03",
+          "title": "Tighten checkout validation errors",
+          "reason": "Switched from layout spacing after form review",
+          "startedAt": "2027-01-02T09:14:00.000Z",
+          "endedAt": null,
+          "setBy": "agent",
+          "messageId": "msg_42"
+        }
+      ],
+      "goals": [
+        {
+          "id": "goal_01",
+          "title": "Show inline field errors below each checkout input",
+          "status": "in_progress",
+          "updatedAt": "2027-01-02T09:15:00.000Z",
+          "messageId": "msg_42"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "dec_01",
+          "summary": "Validate postal codes on blur rather than every keystroke",
+          "rationale": "Avoids premature red borders while typing international formats",
+          "link": "https://github.com/acme/storefront/pull/184",
+          "messageId": "msg_38",
+          "recordedAt": "2027-01-02T09:02:00.000Z",
+          "resolvedFromQuestionId": "q_01"
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "asm_01",
+          "statement": "Address autofill populates country before postal code",
+          "status": "active",
+          "note": "Verify on Safari mobile during testing",
+          "messageId": "msg_39",
+          "updatedAt": "2027-01-02T09:05:00.000Z"
+        }
+      ],
+      "questions": [
+        {
+          "id": "q_02",
+          "question": "Should guest checkout retain invalid fields across page reload?",
+          "status": "open",
+          "answer": null,
+          "resolvedDecisionId": null,
+          "messageId": "msg_44",
+          "updatedAt": "2027-01-02T09:18:00.000Z"
+        }
+      ]
+    }
+    ```
+
+    Bounded size rules prevent a long thread from breaching the 64 KB limit: `topics` caps at 50 entries (retiring the oldest closed topic entries first while preserving the initial and latest topics), and text fields enforce clear maximum lengths (`title` 120 chars, `summary`/`statement`/`question` 280 chars, `rationale`/`note`/`answer` 600 chars). When `owner: "project"` (`wyrd-company/kiroshi#209`) is available and `publishProjectRollup` is enabled, each write updates a compact per-thread summary entry in the project store (`context/<sha256(environmentId,threadId)>` or keyed inside the project index) holding `{ thread, currentTopic, openQuestionsCount, decisions, assumptions, questions, updatedAt }` so Epic Visualization and project roll-ups read thread outcomes without scanning every thread.
+  operations: |-
+    Every operation requires a thread and returns `{ context, revision }` so the caller needs no follow-up read. `read` is declared in `sharedReads` so concurrent windows coalesce into one backend execution when `host.onDataChange` fires.
+
+    | Operation | Input | Result |
+    | --- | --- | --- |
+    | `wyrd.thread-context/v1/read` | `{}` | `{ context, revision }` |
+    | `wyrd.thread-context/v1/set-topic` | `{ title, reason?, messageId? }` | `{ context, revision, topic }` |
+    | `wyrd.thread-context/v1/upsert-goal` | `{ id?, title, status, messageId? }` | `{ context, revision, goal }` |
+    | `wyrd.thread-context/v1/remove-goal` | `{ id }` | `{ context, revision }` |
+    | `wyrd.thread-context/v1/record-decision` | `{ summary, rationale?, link?, messageId?, resolveQuestionId? }` | `{ context, revision, decision }` |
+    | `wyrd.thread-context/v1/upsert-assumption` | `{ id?, statement, status?, note?, messageId? }` | `{ context, revision, assumption }` |
+    | `wyrd.thread-context/v1/upsert-question` | `{ id?, question, status?, answer?, promoteToDecision?, rationale?, messageId? }` | `{ context, revision, question, decision? }` |
+    | `wyrd.thread-context/v1/remove-item` | `{ kind, id }` | `{ context, revision }` |
+    | `wyrd.thread-context/v1/build-handoff` | `{ nextTopic?, includeGoals?, includeDecisions?, includeAssumptions?, includeQuestions? }` | `{ label, markdown, counts }` |
+
+    Concurrent edits from people and agents use optimistic concurrency: each mutation is a pure transform over `context`, written with `expectedRevision`; on a revision conflict, the backend re-applies the transform to `current` and retries up to 5 times. No-op mutations skip `state.write` so windows do not churn.
+  agent-tools: |-
+    Exported tools appear to coding agents under `thread-context_<name>`. Every tool returns concise structured JSON plus a one-line confirmation string so agents never follow up with a read, and every write tool emits a deterministic payload consumed by inline `tool-result-view` cards.
+
+    | Tool name | Purpose | Required input | Optional input |
+    | --- | --- | --- | --- |
+    | `read` | Read the current structured brief for this thread | `{}` | `{ includeHistory?: boolean }` |
+    | `set-topic` | Set the active conversation topic and append a timeline entry when the topic shifts | `{ title }` | `{ reason?, messageId? }` |
+    | `update-goal` | Add a goal or change an existing goal's status (`todo`, `in_progress`, `done`) | `{ title, status }` or `{ id, status }` | `{ id?, title?, messageId? }` |
+    | `record-decision` | Record a settled decision; optionally resolves an open question in the same write | `{ summary }` | `{ rationale?, link?, resolveQuestionId?, messageId? }` |
+    | `record-assumption` | Record an active assumption or update its status (`active`, `validated`, `retired`) | `{ statement }` or `{ id, status }` | `{ id?, status?, note?, messageId? }` |
+    | `ask-question` | Record an unresolved open question waiting for an answer | `{ question }` | `{ messageId? }` |
+    | `resolve-question` | Mark an open question resolved and optionally promote the answer to a settled decision | `{ id, answer }` | `{ promoteToDecision?: boolean, rationale? }` |
+
+    Tool descriptions tell the agent what each action records for the thread and when to call it, without naming T3 Code's built-in tools or asking for manual approval.
+  configuration-and-onboarding: >-
+    The plugin requires no setup screen and omits `checkSetup`: once a service owner adds `@wyrd-company/kiroshi-plugin-thread-context` on the Controller, every thread and coding agent can use it immediately. `kiroshi.configuration.settings` exposes three optional team-defaultable booleans that each person can override in **Settings → Plugins → Thread Context**: `includeCompletedGoalsInHandoff` (default `false`, keeps fresh-session handoff briefs focused on active and remaining goals), `publishProjectRollup` (default `true`, mirrors thread decisions, active assumptions, and open questions into `owner: "project"` when supported by the host), and `showInlineToolCards` (default `true`, controls whether the plugin renders compact timeline cards for its own agent tool calls alongside T3 Code's standard **Where it shows** switches). No secrets, credentials, or host shims are needed.
+  interface-and-states: |-
+    Every surface obeys Kiroshi's `DESIGN.md` rule that every element earns its place: T3 Code's theme tokens carry all colors, color marks only warning/attention/error states paired with words, and empty small surfaces render nothing.
+
+    - **`thread-details-widget` (`id: "summary"`, title `"Thread Context"`):** Renders nothing when the thread has no topic, goals, decisions, assumptions, or open questions. At rest it draws one T3 row with the plugin's monochrome icon, the current topic title (or the first active goal if no topic is set), and a quiet muted count only when open questions wait (`2 open`). Clicking expands in place (arrow turns right to down) to show active goals and open questions plus an icon button that opens the **Context** side panel tab. No heading, no plugin name, no nested border.
+    - **`right-panel-tab` (`id: "context"`, title `"Context"`, `letter: "C"`):** Displays the active topic header with an expandable topic timeline (showing pivot timestamps and reasons), followed by compact sections for **Goals** (one-click status cycle + inline add), **Open Questions** (inline **Resolve → Decision** action that converts an answered question directly into a decision), **Decisions**, and **Assumptions** (inline **Validate** / **Retire** icons). At the bottom sits a quiet **Loop / Fresh Session** control that previews the generated structured brief, lets the user toggle sections, attaches it as a removable composer context chip, and arms T3 Code's `freshContext` for the next message. When a thread has no context yet, the open tab shows a single quiet prompt to set the topic or add a goal.
+    - **`message-action` (`id: "capture"`, title `"Capture context"`):** One subtle icon button under non-empty messages opening a small three-item menu (`Record decision`, `Note assumption`, `Add open question`). Selecting an entry opens a compact inline popover pre-filled with a concise excerpt from the message and linked to `scope.message.messageId`.
+    - **`tool-result-view` (`id: "tool-cards"`, title `"Context event cards"`):** Compact single-line timeline card for `set-topic`, `record-decision`, `record-assumption`, `ask-question`, and `resolve-question` calls. Resting state shows icon, verb + summary, and quiet expand chevron; expanding reveals rationale/notes and direct one-click actions (such as **Answer** on an open question or **Retire** on an assumption). Falls back to T3 Code's default tool row when disabled or on older hosts.
+    - **`composer-slash-command` (`id: "slash-loop"`, command `loop`) and `command-palette-action` (`id: "open-context"`, title `"Open Thread Context"`):** Typing `/loop [next topic]` in the composer arms a fresh provider session with the structured thread context brief attached as a removable chip, optionally recording the topic shift at send time.
+  kiroshi-090-contract-requirements: |-
+    Core per-thread tracking works on Kiroshi `0.7.0`/`0.8.0` (`contractVersion: "1.4"`, `backendContract: "1.6"`). Full Loop handoff, slash command, inline event cards, and project roll-ups require exact capabilities from Kiroshi `0.9.0`:
+
+    - **wyrd-company/kiroshi#206 (Structured composer context attachments & `freshContext` arming):** Frontend host exposes `host.capabilities.composerContext` and `host.capabilities.freshContext`, plus `host.attachComposerContext({ id, label, icon?, content, preview?, thread })`, `host.removeComposerContext(id, { thread })`, and `host.armFreshSession({ thread, armed: boolean, label? })`. Attached chips render beside T3 Code's native composer chips with click-to-inspect preview before send, persist across thread switches while drafted, clear automatically once the message dispatches, and coordinate cleanly with T3 Code's `/clear` banner so the user sees one unified fresh-session indicator. On hosts without `#206`, the Loop button falls back to `host.insertComposerText` with a one-line notice that provider context will continue in the current session.
+    - **wyrd-company/kiroshi#207 (Command Palette & composer slash commands):** `composer-slash-command` contribution (`point: "composer-slash-command"`, `id`, `title`, `command`, `description`, `argumentHint?`, `run({ args, scope, host })`) and `command-palette-action` (`point: "command-palette-action"`, `id`, `title`, `keywords?`, `icon?`, `run({ scope, host })`), both listed under **Where it shows** in Settings with T3 Code's built-in commands taking precedence on conflicts.
+    - **wyrd-company/kiroshi#208 (Inline agent tool-result cards):** `tool-result-view` contribution (`point: "tool-result-view"`, `id`, `title`, `toolNames`, `mount({ element, scope, toolCall, host, signal })`) scoped strictly to tools exported by this plugin's own manifest, receiving `{ callId, toolName, status: "running" | "completed" | "error", input, result }`. Returning an empty element, throwing, or toggling off in Settings falls back seamlessly to T3 Code's default tool-call row.
+    - **wyrd-company/kiroshi#209 (Project-scoped state owner):** `owner: "project"` in `state.read` and `state.write`, plus `host.onDataChange({ owner: "project", project })`, with project inferred automatically from the active call's thread (`scope.thread`) when omitted and explicit `project: ProjectRef` supported for cross-thread readers. Key listing (`project.list` or equivalent prefix listing under `owner: "project"`) allows each thread to write its own isolated roll-up entry without contending on a single shared project key.
+design-challenges:
+  staying-within-64kb-on-long-threads: >-
+    A long thread can accumulate dozens of topic shifts and decisions. Keeping the entire thread context in one `owner: "thread"` value gives atomic writes and one-call reads, so the backend enforces strict field length limits and trims the oldest closed topic timeline entries first while preserving active goals, settled decisions, active assumptions, and open questions. When the serialized value still approaches 60 KB, write operations return an actionable message prompting the user or agent to retire settled assumptions or archive completed goals.
+  loop-handoff-without-hidden-prompt-injection: >-
+    Users must always see what will be sent to a fresh provider session. Rather than silently prepending invisible text during message dispatch, the Loop handoff renders an explicit, inspectable, removable context chip via `host.attachComposerContext` and arms T3 Code's native `freshContext` banner. Clicking the chip previews the exact Markdown brief; clicking its dismiss button removes it cleanly before send.
+  cross-thread-rollup-without-write-contention: >-
+    If many parallel threads in one project mirrored updates into a single `owner: "project"` JSON document, simultaneous agent tool calls would thrash on `expectedRevision` retries. Keying each thread's mirrored summary separately under a project-scoped prefix (`context/<sha256(environmentId,threadId)>`) via `#209` isolates writes per thread while allowing Epic Visualization to list every thread's roll-up cleanly.
