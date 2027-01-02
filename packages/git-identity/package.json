@@ -158,6 +158,24 @@
               "isMine": {
                 "type": "boolean"
               },
+              "afterToken": {
+                "type": "object",
+                "required": [
+                  "identity",
+                  "isMine"
+                ],
+                "properties": {
+                  "identity": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "isMine": {
+                    "type": "boolean"
+                  }
+                }
+              },
               "missing": {
                 "type": "array",
                 "items": {
@@ -197,6 +215,24 @@
               },
               "isMine": {
                 "type": "boolean"
+              },
+              "afterToken": {
+                "type": "object",
+                "required": [
+                  "identity",
+                  "isMine"
+                ],
+                "properties": {
+                  "identity": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "isMine": {
+                    "type": "boolean"
+                  }
+                }
               },
               "missing": {
                 "type": "array",

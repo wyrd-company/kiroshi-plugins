@@ -368,6 +368,11 @@ if [ "$record" = none ]; then
       if [ -r "$thread_file" ]; then record=readable; else record=unreadable; fi
       ;;
     2) token_parent=$parent parent='' ;;
+    # The parent has a token, and besides it an identity that it can pass on.
+    3)
+      thread_file=$state_dir/claims/$(thread_file_name "$parent").json
+      if [ -r "$thread_file" ]; then record=readable; else record=unreadable; fi
+      ;;
     *) parent='' ;;
   esac
 fi
@@ -474,12 +479,16 @@ if ! read_record <"$thread_file" || [ -z "$version" ] || [ -z "$name" ] || [ -z 
 fi
 # --- Does the token still count? ---------------------------------------------------------------------
 
-# The commands that this one starts do not ask again.
-if [ "$version" = 3 ] && [ "${KIROSHI_GIT_TOKEN_CHECKED:-}" != "$T3CODE_THREAD_ID" ]; then
+# The commands that this one starts, as in a hook or `rebase --exec`, keep its identity and do not ask Kynes again. A
+# change of person counts from the next command, so none goes on as somebody else halfway.
+pin=$T3CODE_THREAD_ID$'\n'$version$'\n'$name$'\n'$default_email$'\n'$operator
+if [ -n "${KIROSHI_GIT_IDENTITY_PIN:-}" ] && [ "${KIROSHI_GIT_IDENTITY_PIN%%$'\n'*}" = "$T3CODE_THREAD_ID" ]; then
+  [ "$KIROSHI_GIT_IDENTITY_PIN" = "$pin" ] || die "the Git identity of this thread changed while a command ran, so this part of it stops instead of going on as somebody else. Run the command again."
+elif [ "$version" = 3 ]; then
   command -v node >/dev/null || die "this thread commits as $name with a Kynes token, and the command node, which checks it, is not on PATH."
   KIROSHI_GIT_IDENTITY_STATE_DIR=$state_dir node "$self_dir/check.mjs" "$name" >&2 </dev/null || exit 1
-  export KIROSHI_GIT_TOKEN_CHECKED=$T3CODE_THREAD_ID
 fi
+export KIROSHI_GIT_IDENTITY_PIN=$pin
 
 # The thread keeps it, where it may write records.
 if [ -n "$parent" ]; then "$self_dir/kiroshi-git-identity" copy --from "$parent" >/dev/null 2>&1; fi

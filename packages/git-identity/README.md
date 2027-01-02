@@ -16,7 +16,7 @@ Each thread has one identity, and everyone who works in the thread sees the same
 
 The row in the thread details says as whom the thread commits. Press it for the email and whether an SSH key is set.
 
-- **The thread has somebody else's identity:** choose the button with the person and the check mark, **Use my identity**. The thread's next commits and pushes are then yours. The button also shows on your own name after you changed your details, because a thread keeps what it has until you say otherwise.
+- **The thread has somebody else's identity:** choose the button with the person and the check mark, **Use my identity**. The thread's next commits and pushes are then yours. The button also shows on your own name after you changed your details, because a thread keeps what it has until you say otherwise. While an agent's [Kynes token](#let-agents-register-their-own-threads) decides, the button says **Use my identity after the token**.
 - **The row says what is missing,** such as **SSH key missing**: you have not entered everything that a commit needs. Press the row to enter it in Settings. Until then, Git refuses to commit in this thread.
 - **The row says that the identity was not saved:** choose **Try again**. The row's tooltip says what is wrong and who can help.
 
@@ -173,16 +173,23 @@ The agent runs this in its thread:
 KYNES_TOKEN='<token>' kiroshi-git-identity register
 ```
 
-With `--token-file <path>`, it takes the token from a file. The command says as whom the thread commits now and until when, and repeats the rules that the token sets. When it changes nothing, it says why and what to do.
+With `--token-file <path>`, it takes the token from a file. The command says as whom the thread commits now and until when, as whom it commits after that, and repeats the rules that the token sets. When it changes nothing, it says why and what to do.
 
-- **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired, its operator has revoked it, or you have taken the operator off your list, Git stops and says so. Registering again with a new token of the same operator goes on. Commands that such a command starts, as in a hook or `rebase --exec`, share its check.
-- **When Kynes does not answer** within ten seconds, or not clearly, Git stops too. Try again in a moment.
-- **A person's choice comes first.** A token does not replace an identity that somebody chose, or that the thread took over from the one it came from. **Use my identity** replaces one that came with a token at any time. Only the record of an agent's own bot, which another program wrote and whose name ends in `[bot]`, makes way for a token.
-- **A token is for one thread.** Threads that are forked or delegated from it get nothing of it. Their agent reads how to ask for a narrower token of its own.
+A thread commits as the first of these that it has:
+
+1. **The operator of a token that counts,** whether somebody chose the thread before or after the agent registered it.
+2. **The thread's own identity,** once the token has expired or was revoked: the one that somebody chose with **Use my identity**, or that the thread took over from the one it came from. The agent reads that this has happened.
+3. **Nobody:** Git stops before it commits or pushes.
+
+- **The identity ends with the token.** Before each command that commits or publishes, the helper asks Kynes whether the token still counts. Once it has expired, or its operator has revoked it, Git stops that command and says as whom the thread commits from the next command on. Once you have taken the operator off your list, Git stops too. Commands that such a command starts, as in a hook or `rebase --exec`, share its check, and none of them goes on as another person halfway.
+- **When Kynes does not answer** within ten seconds, or not clearly, Git stops too, and does not commit as anybody else. Try again in a moment.
+- **A token comes before a person's choice.** **Use my identity** in a thread with a token does not take effect at once. The button says **Use my identity after the token**, and after a press the row says that you come after the token. A token that grants no operator changes nothing.
+- **The newest token counts.** Registering again with a new token renews the identity. A token of another operator takes the place of the one before, which then counts for nothing in this thread, also after the new one ends.
+- **A token is for one thread.** Threads that are forked or delegated from it get nothing of it. They take over the identity that the thread has besides the token, if it has one. Otherwise their agent reads how to ask for a narrower token of its own.
 
 ![The thread details with the row of Git Identity. It says Ben Ortiz and Token, and is open to show the email, that an SSH key is set, and until when the Kynes token counts](https://raw.githubusercontent.com/wyrd-company/kiroshi-plugins/main/packages/git-identity/assets/token.png)
 
-The row in the thread details says **Token** after the name, and shows the end when you press it. The token stays on the server, in a file that only its account can read.
+The row in the thread details says **Token** after the name, and shows the end and who comes after the token when you press it. It changes by itself when the token expires. A revoked token shows until the helper has checked it, at the next commit or push. The token stays on the server, in a file that only its account can read.
 
 All agents on a server share that account, so they can read the tokens of each other's threads. Give each thread a token of its own that grants `operator=<handle>` and nothing else, such as with this, by an agent that holds a wider one:
 
@@ -228,7 +235,8 @@ Versions before 0.3.0 read identities from OpenBao, Vault or an `identities` set
 | Commits use the server's own Git configuration | The helper is gone, such as after somebody deleted it or a version manager changed Node.js, or the agent is [not covered](#which-agents-are-covered). In the thread, `command -v git` prints a path that ends in `shim/git`, and `echo "$T3CODE_THREAD_ID"` prints the thread. If the first does not, run the [helper's command](#install-the-helper-on-each-server) again. |
 | Commits by `git subtree`, another add-on command or a hook use the server's own Git configuration | These are [not covered yet](#what-still-uses-the-servers-own-git-configuration). |
 | A commit has the thread's name, but another account's signature | The server's configuration [signs commits](#what-still-uses-the-servers-own-git-configuration) with its own key. |
-| `the Kynes token that let this thread commit as … does not count any more` | The rest of the sentence says why, mostly that it expired or that its operator revoked it. The agent needs a new one and [registers again](#let-agents-register-their-own-threads), or somebody opens the thread. |
+| `the Kynes token that let this thread commit as … does not count any more` | The rest of the sentence says why, mostly that it expired or that its operator revoked it. When the next line says as whom the thread commits from the next command on, run the command again if that is right. Otherwise the agent needs a new one and [registers again](#let-agents-register-their-own-threads), or somebody opens the thread. |
+| `the Git identity of this thread changed while a command ran` | Somebody switched the thread, or its token ended, while a command such as `git rebase` ran. Run the command again. |
 | `this thread commits as …, and the operator … has other details now` | The person changed their name or email, or your list leads to somebody else. The agent [registers again](#let-agents-register-their-own-threads) with the token that it has. |
 | `… is not on the list “People that a Kynes token can name”` | A service owner adds that operator on the plugin's page. The server hears of it when somebody opens a thread there or a new one starts. |
 | `Git Identity does not know the details of … yet` | That person enters their details and opens a thread on this server. If they have, they sign out of Kiroshi and in again once, then open a thread. If that does not help, they sign in with another email than the one on the list, or two accounts share it. An email that two accounts share names nobody. |

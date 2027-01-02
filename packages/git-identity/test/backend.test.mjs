@@ -330,31 +330,84 @@ test("an owner who clears the list clears the team's data, also through a server
   assert.deepEqual([team.value, peopleOf(other)], [{}, null]);
 });
 
-test("a token gives way to nobody and takes nobody's place, whoever writes at the same moment", (t) => {
+test("a token comes before what a person chooses, whoever writes first or at the same moment, and the choice waits for its end", (t) => {
   const { root } = useStore(t);
   const store = createThreadStore(process.env);
   const sourceTarget = { kind: "agent" };
   const files = () => readdirSync(join(root, "tokens"));
   store.writeToken("t", "kynes.ben.secret", BEN, "ben", null);
-  // Somebody opens the thread without knowing of the token yet.
+  // Somebody opens the thread without knowing of the token yet, which changes nothing.
   store.write("t", ANA, { replace: false, sourceTarget });
-  assert.deepEqual([store.read("t").name, files()], [BEN.name, ["t"]]);
+  assert.deepEqual([store.read("t").name, store.readClaim("t"), files()], [BEN.name, null, ["t"]]);
+  // Somebody chooses it: that waits for the token.
+  store.write("t", ANA, { replace: true, sourceTarget });
+  assert.deepEqual([store.read("t").name, store.readClaim("t").name, files()], [BEN.name, ANA.name, ["t"]]);
 
-  // Somebody chooses the thread while the token is checked, whether it had an identity before or none.
-  for (const threadId of ["t", "u"]) {
-    const held = store.textOf(threadId);
-    store.write(threadId, ANA, { replace: true, sourceTarget });
-    assert.equal(store.writeToken(threadId, "kynes.ben.newer", BEN, "ben", null, held), false);
-    assert.equal(store.read(threadId).name, ANA.name);
-  }
-  assert.deepEqual(files(), []);
-  // A renewal that fails leaves what was there.
-  store.writeToken("v", "kynes.ben.secret", BEN, "ben", null);
-  assert.throws(() => store.writeToken("v", "kynes.ben.newer", { ...BEN, emailOverrides: 1n }, "ben", null), TypeError);
-  assert.deepEqual([store.read("v").name, store.readToken("v")], [BEN.name, "kynes.ben.secret"]);
+  // A thread that somebody chose before the token came: the choice waits too.
+  store.write("u", ANA, { replace: true, sourceTarget });
+  assert.equal(store.writeToken("u", "kynes.ben.secret", BEN, "ben", null), true);
+  assert.deepEqual([store.read("u").name, store.readClaim("u").name], [BEN.name, ANA.name]);
+
+  // Somebody chooses the thread while the token is checked: the token does not take the place of what it did not see.
+  const held = store.textOf("w");
+  store.write("w", ANA, { replace: true, sourceTarget });
+  assert.equal(store.writeToken("w", "kynes.ben.newer", BEN, "ben", null, held), false);
+  assert.deepEqual([store.read("w").name, store.readClaim("w"), existsSync(join(root, "tokens", "w"))], [ANA.name, null, false]);
+
+  // A renewal that fails leaves what was there, the claim too.
+  assert.throws(() => store.writeToken("u", "kynes.ben.newer", { ...BEN, emailOverrides: 1n }, "ben", null), TypeError);
+  assert.deepEqual([store.read("u").name, store.readToken("u"), store.readClaim("u").name], [BEN.name, "kynes.ben.secret", ANA.name]);
   // The old one ended, but the thread has a newer one by now.
-  store.dropToken("v", "kynes.ben.older");
-  assert.equal(store.readToken("v"), "kynes.ben.secret");
+  store.dropToken("u", "kynes.ben.older");
+  assert.equal(store.readToken("u"), "kynes.ben.secret");
+
+  // Another operator's token takes the place of the one before, and the claim stays for after it.
+  store.writeToken("u", "kynes.carol.secret", { name: "Carol", defaultEmail: "carol@example.com" }, "carol", null);
+  assert.deepEqual([store.read("u").operator, store.readToken("u"), store.readClaim("u").name], ["carol", "kynes.carol.secret", ANA.name]);
+});
+
+test("once a token ends or was revoked, the thread commits as the person who chose it, or as nobody", (t) => {
+  const { root } = useStore(t);
+  const store = createThreadStore(process.env);
+  bind(ANA, { threadId: "t" });
+  store.writeToken("t", "kynes.ben.secret", BEN, "ben", new Date(Date.now() + 60_000).toISOString());
+  const seen = (settings, threadId = "t") => call("get-thread-identity", { threadId, settings }).result;
+  assert.deepEqual(seen(ANA).afterToken, { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: true }, isMine: true });
+  assert.equal(seen(ANA).isMine, false);
+  // The list of threads says who the thread commits as now.
+  assert.equal(call("list-thread-identities", { input: { threadIds: ["t"] } }).result.entries.t.name, BEN.name);
+
+  // The helper deletes a token that was revoked.
+  rmSync(join(root, "tokens", "t"));
+  const back = seen(ANA);
+  assert.deepEqual([back.identity.name, back.isMine, back.afterToken], [ANA.name, true, undefined]);
+  assert.equal(existsSync(join(root, "claims", "t.json")), false);
+
+  // The same once its time is over, also for a claim that came while the token counted.
+  store.writeToken("t", "kynes.ben.secret", BEN, "ben", new Date(Date.now() + 60_000).toISOString());
+  bind({ ...BEN, name: "Carol" }, { threadId: "t", input: { replace: true } });
+  assert.equal(seen(BEN).identity.name, BEN.name);
+  store.writeToken("t", "kynes.ben.secret", BEN, "ben", new Date(Date.now() - 1).toISOString());
+  assert.deepEqual([seen(BEN).identity.name, existsSync(join(root, "tokens", "t"))], ["Carol", false]);
+
+  // Without a claim, nobody: the next person who opens it.
+  store.writeToken("u", "kynes.ben.secret", BEN, "ben", null);
+  rmSync(join(root, "tokens", "u"));
+  assert.equal(seen(BEN, "u").identity, null);
+  assert.equal(bind(ANA, { threadId: "u" }).result.identity.name, ANA.name);
+});
+
+test("a fork or a delegate of a thread with a token and a claim takes over the claim, and of one with a token alone nothing", (t) => {
+  const store = useStore(t);
+  const own = createThreadStore(process.env);
+  bind(ANA, { threadId: "first" });
+  bind(BEN, { threadId: "parent" });
+  own.writeToken("parent", "kynes.carol.secret", { name: "Carol", defaultEmail: "carol@example.com" }, "carol", null);
+  assert.deepEqual(created("fork", from("parent", "first")), { isBound: true });
+  assert.equal(store.read("fork").name, BEN.name);
+  assert.equal(bind(ANA, { threadId: "delegate", thread: from("parent", "first") }).result.identity.name, BEN.name);
+  own.writeToken("alone", "kynes.carol.secret", { name: "Carol", defaultEmail: "carol@example.com" }, "carol", null);
+  assert.deepEqual(created("fork-2", from("alone", "first")), { isBound: false });
 });
 
 test("a token is private from its first byte, also where a group may read the records", (t) => {
@@ -383,7 +436,7 @@ test("an identity from a token is for its thread alone, says when it ends, and i
   assert.deepEqual(modes(join(store.root, "tokens"), join(store.root, "tokens", "t")), [0o700, 0o600]);
   assert.doesNotMatch(readFileSync(join(store.root, "threads", "t.json"), "utf8"), /secret/u);
   const seen = (settings) => call("get-thread-identity", { threadId: "t", settings }).result;
-  assert.deepEqual(seen({ name: ANA.name, defaultEmail: ANA.defaultEmail }), { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: false, token: { until } }, isMine: true, missing: [] });
+  assert.deepEqual(seen({ name: ANA.name, defaultEmail: ANA.defaultEmail }), { identity: { name: ANA.name, defaultEmail: ANA.defaultEmail, hasSshKey: false, token: { until } }, isMine: true, missing: [], afterToken: { identity: null, isMine: false } });
   assert.equal(seen(BEN).isMine, false);
   // Opening the thread leaves it, and a fork gets nothing of it, also not from further back.
   assert.equal(bind(BEN).result.identity.name, ANA.name);
@@ -398,13 +451,14 @@ test("an identity from a token is for its thread alone, says when it ends, and i
   assert.equal(identity.name, "Carol");
   assert.throws(() => statSync(join(store.root, "tokens", "t")), { code: "ENOENT" });
 
-  // One that was revoked has no token any more, and a person's choice takes its place at any time.
+  // One that was revoked has no token any more. A person's choice waits for the end of one that counts.
   own.writeToken("u", "kynes.ana.secret", BEN, "ana", null);
   rmSync(join(store.root, "tokens", "u"));
   assert.equal(call("get-thread-identity", { threadId: "u" }).result.identity, null);
   own.writeToken("v", "kynes.ana.secret", { name: ANA.name, defaultEmail: ANA.defaultEmail }, "ana", null);
-  assert.equal(bind(BEN, { threadId: "v", input: { replace: true } }).result.identity.name, BEN.name);
-  assert.deepEqual(readdirSync(join(store.root, "tokens")), []);
+  const chosen = bind(BEN, { threadId: "v", input: { replace: true } }).result;
+  assert.deepEqual([chosen.identity.name, chosen.isMine, chosen.afterToken.identity.name, chosen.afterToken.isMine], [ANA.name, false, BEN.name, true]);
+  assert.deepEqual(readdirSync(join(store.root, "tokens")), ["v"]);
 });
 
 test("a thread whose parent nobody told of does not guess, and one that T3 Code does not have yet has none", (t) => {

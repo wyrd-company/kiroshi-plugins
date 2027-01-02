@@ -394,35 +394,72 @@ test("the row says that an identity came with a token, and what its end is", asy
   const ben = openWindow(server, BEN);
   const { row } = await ben.open("one");
   assert.equal(row.text, "Ben Ito (Token)");
-  assert.equal(row.tooltip, "Commits as Ben Ito, with a Kynes token");
+  assert.match(row.tooltip, /^Commits as Ben Ito with a Kynes token until [A-Z][a-z]+ \d+, \d+:\d+.*\. Then as whoever opens it next\.$/u);
   await row.press("Ben Ito");
-  assert.match(row.text, new RegExp(`Kynes token Until [A-Z][a-z]+ ${until.getDate()}, \\d+:\\d+`, "u"));
-  for (const [threadId, end, words] of [["far", far.toISOString(), new RegExp(`Until [A-Z][a-z]+ ${far.getDate()}, ${far.getFullYear()}$`, "u")], ["open", null, /Until it is revoked$/u]]) {
+  assert.match(row.text, new RegExp(`Kynes token Until [A-Z][a-z]+ ${until.getDate()}, \\d+:\\d+.* After the token Whoever opens it next$`, "u"));
+  for (const [threadId, end, words] of [["far", far.toISOString(), new RegExp(`Until [A-Z][a-z]+ ${far.getDate()}, ${far.getFullYear()} After`, "u")], ["open", null, /Until it is revoked After/u]]) {
     giveToken(threadId, end);
     const other = await ben.open(threadId);
     await other.row.press("Ben Ito");
     assert.match(other.row.text, words);
   }
 
-  // For somebody else, what they can do stands there instead.
+  // For somebody else, what they can do stands there instead. It does not look as if it had taken effect: the
+  // token decides until it ends, and the row opens to say who comes after it.
   const carol = openWindow(server, CAROL);
   const there = await carol.open("one");
-  assert.equal(there.row.text, "Ben Ito [Use my identity]");
-  await there.row.press("Use my identity");
-  assert.equal(there.row.text, "Carol Diaz");
+  assert.equal(there.row.text, "Ben Ito [Use my identity after the token]");
+  await there.row.press("Use my identity after the token");
+  assert.match(there.row.text, /^Ben Ito \(Token\) Email ben@example\.com SSH key Set Kynes token Until .* After the token You$/u);
+  assert.match(there.row.tooltip, /\. Then as you\.$/u);
+  assert.equal(server.ownerOf("one"), "Ben Ito");
+  // Others read who that is.
+  const dan = await openWindow(server, { ...CAROL, name: "Dan Kim", defaultEmail: "dan@example.com" }).open("one");
+  await dan.row.press("Ben Ito");
+  assert.match(dan.row.text, /^Ben Ito \[Use my identity after the token\] .* After the token Carol Diaz$/u);
 });
 
-test("a token that ended while the thread is open makes way for the person who sends the next message", async (t) => {
+test("the row changes by itself when the token ends, to the person who chose the thread", async (t) => {
+  const server = createServer(t);
+  server.bind("one", CAROL);
+  giveToken("one", new Date(Date.now() + 1_000).toISOString());
+  const carol = openWindow(server, CAROL);
+  const { row } = await carol.open("one");
+  assert.equal(row.text, "Ben Ito (Token)");
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  await wait();
+  assert.equal(row.text, "Carol Diaz");
+});
+
+test("the menu of a thread with a token says that the choice waits for it", async (t) => {
+  const server = createServer(t);
+  giveToken("one", null);
+  const carol = openWindow(server, CAROL);
+  (await carol.open("one")).close();
+  await carol.menu("one")["Use my Git identity after the token"]();
+  assert.deepEqual(carol.notes.map(({ type, title }) => [type, title]), [["info", "The Kynes token comes first"]]);
+  assert.match(carol.notes[0].description, /^This thread commits as Ben Ito until it is revoked\. Then it commits as you\.$/u);
+  assert.equal(server.ownerOf("one"), "Ben Ito");
+});
+
+test("a token that ended while the thread is open makes way for the person who chose it, or who sends the next message", async (t) => {
   const server = createServer(t);
   giveToken("one", null);
   const carol = openWindow(server, CAROL);
   const { row } = await carol.open("one");
   assert.deepEqual(await carol.send("one"), { action: "send" });
-  assert.equal(row.text, "Ben Ito [Use my identity]");
+  assert.equal(row.text, "Ben Ito [Use my identity after the token]");
   // The helper deletes a token that was revoked.
   rmSync(join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "tokens", "one"));
   assert.deepEqual(await carol.send("one"), { action: "send" });
   assert.equal(row.text, "Carol Diaz");
+
+  server.bind("two", { ...CAROL, name: "Dan Kim" });
+  giveToken("two", null);
+  const other = await carol.open("two");
+  rmSync(join(process.env.KIROSHI_GIT_IDENTITY_STATE_DIR, "tokens", "two"));
+  await carol.send("two");
+  assert.equal(other.row.text, "Dan Kim [Use my identity]");
 });
 
 test("trying again works after the place or the menu that failed is gone", async (t) => {

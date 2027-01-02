@@ -104,12 +104,21 @@ function* readMine() {
   return { mine: missing.length === 0 ? identityOf(read.settings) : null, missing, owner: read.owner };
 }
 
-/** What a thread has, whether that is what the caller's settings say now, and what the caller has to enter to give it theirs. */
+/**
+ * What a thread has, whether that is what the caller's settings say now, and what the caller has to enter to give it
+ * theirs. While a token counts, `afterToken` says the same of the identity that comes after it.
+ */
 function answer(store, threadId, { mine, missing }) {
   const record = store.read(threadId);
   // The helper says it to the agent whose commit it stops, and not any more once it is entered.
   if (!record) store.wait(threadId, { missing });
-  return { identity: summarize(record), isMine: record !== null && mine !== null && store.holds(record, mine), missing };
+  const isMine = (held) => held !== null && mine !== null && store.holds(held, mine);
+  const result = { identity: summarize(record), isMine: isMine(record), missing };
+  if (record?.operator) {
+    const claim = store.readClaim(threadId);
+    result.afterToken = { identity: summarize(claim), isMine: isMine(claim) };
+  }
+  return result;
 }
 
 function* getThreadIdentity({ thread: { threadId } }) {
@@ -125,6 +134,7 @@ function* bindThreadIdentity({ input, target: { agentId, environmentId }, thread
   const { mine } = own;
   const replace = input.replace === true;
   if (!replace && !store.isKnown(threadId)) store.takeOver(threadId, yield* readParent());
+  // With a token that counts, a person's choice waits for its end.
   if (mine && (replace || !store.read(threadId))) {
     store.write(threadId, mine, { replace, sourceTarget: { kind: "agent", agentId, environmentId } });
   }

@@ -25,8 +25,9 @@ if command -v kynes >/dev/null; then
        kiroshi-git-identity register [--token-file <path>]
 
 register   Gives this T3 Code thread the Git identity of the operator who signed its Kynes token, until the token
-           ends. The token is in KYNES_TOKEN or in the file, and holds the grant operator=<handle>. Registering again
-           with a new token of the same operator renews it.'
+           ends. The token is in KYNES_TOKEN or in the file, and holds the grant operator=<handle>. It comes before
+           the identity that somebody chose for the thread, which counts again once the token ends. Registering
+           again with a new token renews it, or gives the thread to the operator who signed the new one.'
 fi
 
 case "${1:-}" in -h | --help) printf '%s\n' "$usage" && exit ;; esac
@@ -147,7 +148,11 @@ from=$threads/$(thread_file_name "$3").json
 to=$threads/$(thread_file_name "$T3CODE_THREAD_ID").json
 
 [ -r "$from" ] || fail "thread $3 has no Git identity on this server that this account can read."
-! grep -q '^  "operator": "' "$from" || fail "thread $3 has its Git identity from a Kynes token, which counts for that thread alone. Ask it for a narrower token of your own, then run: kiroshi-git-identity register"
+# A token counts for its holder alone. What the thread has besides it can be passed on.
+if grep -q '^  "operator": "' "$from"; then
+  from=$state/claims/${from##*/}
+  [ -r "$from" ] || fail "thread $3 has its Git identity from a Kynes token, which counts for that thread alone. Ask it for a narrower token of your own, then run: kiroshi-git-identity register"
+fi
 grep -q '^  "sourceTarget": {$' "$from" || fail "another program gave thread $3 its Git identity, for that thread alone. Open this thread in T3 Code instead."
 [ -w "$threads" ] || fail "this account cannot write to $threads. Use \"Use my identity\" in the thread details instead."
 
