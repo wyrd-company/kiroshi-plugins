@@ -1,0 +1,124 @@
+$schema: https://refinery.systems/ontology/technical-design
+objective: >-
+  Provide a first-party Kiroshi plugin (`@wyrd-company/kiroshi-plugin-epic-visualization`, plugin ID `wyrd.epic-visualization`) that adds a `sidebar-page` with three switchable views—a PERT / critical-path network chart, a Now / Blocked / Waiting triage board, and an epic decision and topic roll-up—so operators and teams can track multi-thread epics, blockers, slack/float, and live thread states from one screen (wyrd-company/kiroshi-plugins#48).
+background:
+  current-design: >-
+    Multi-thread epics span dozens of parallel workstreams, delegated tasks, and dependency edges. Reading thread lists sequentially hides which tasks gate completion, which parallel lanes have schedule float, and which threads are blocked on a human approval or open question. Kiroshi `0.7.0` supports `sidebar-page`, `observeDot`, `agent.tools`, and `host.openThread`, but exposes neither a live cross-thread status directory nor a project-scoped state owner. Kiroshi `0.9.0` adds the read-only thread and project directory API plus lifecycle triggers (wyrd-company/kiroshi#205), Command Palette actions (wyrd-company/kiroshi#207), and `owner: "project"` storage (wyrd-company/kiroshi#209), allowing epic graphs to live cleanly per project and reflect live T3 Code thread states automatically.
+proposed-design:
+  high-level-overview: >-
+    The package holds a self-contained browser module and a JavaScript backend running on both Controller and Server hosts. Epics and their task dependency graphs are stored per project (`owner: "project"`) so everyone working on a project shares one live view rather than per-user copies. The frontend merges the stored dependency graph with live T3 Code thread states from `host.threads` (`wyrd-company/kiroshi#205`), computes critical path and slack/float deterministically in the browser, and lets the user switch instantaneously between three views—**PERT Chart**, **Triage**, and **Decisions & Topics**—each answering a distinct operational question. Coding agents create and maintain epic graphs through `agent.tools`, and an optional server-host adapter imports read-only task graphs from existing `kanban-md` boards or GitHub Projects without duplicate manual entry.
+  package-and-manifest: >-
+    The package lives at `packages/epic-visualization/` under license `Apache-2.0`, declares `pluginId: "wyrd.epic-visualization"`, `hostApi: "^1.0.0"`, `places: ["controller", "server"]`, `uses: ["state.read", "state.write", "agent.tools", "config.read", "threads.read"]`, and an optional declared connection `github` for teams that mirror GitHub Projects. Backend triggers subscribe to `thread.attention` and `thread.settled` (`wyrd-company/kiroshi#205`) so cached attention counts and sidebar dots stay accurate even when the page is closed. Service owners read plain-words consent covering per-project epic storage, read-only access to thread titles, branches, lineage, and live run status, and coding agent tools.
+  data-model: |-
+    Each project holds an index value (`epics/index`) listing its epics and one value per epic (`epics/<epicId>`, <= 64 KB each) under `owner: "project"`.
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "id": "checkout-v2",
+      "title": "Checkout v2 & Saved Addresses",
+      "goal": "Cut guest checkout to four fields with live postal validation and zero payment regressions.",
+      "status": "active",
+      "source": { "kind": "manual", "ref": null },
+      "updatedAt": "2027-01-02T09:20:00.000Z",
+      "nodes": [
+        {
+          "id": "t1",
+          "title": "Lock address validation schema",
+          "status": "done",
+          "dependsOn": [],
+          "estimateUnits": 2,
+          "lane": "Contracts",
+          "thread": { "environmentId": "env_1", "threadId": "thr_101" },
+          "externalUrl": "https://github.com/acme/storefront/pull/180",
+          "blockedReason": null,
+          "updatedAt": "2027-01-01T18:00:00.000Z"
+        },
+        {
+          "id": "t2",
+          "title": "Build inline checkout validation UI",
+          "status": "in_progress",
+          "dependsOn": ["t1"],
+          "estimateUnits": 3,
+          "lane": "Frontend",
+          "thread": { "environmentId": "env_1", "threadId": "thr_104" },
+          "externalUrl": "https://github.com/acme/storefront/pull/184",
+          "blockedReason": null,
+          "updatedAt": "2027-01-02T09:14:00.000Z"
+        },
+        {
+          "id": "t3",
+          "title": "Audit shipping carrier fallback rates",
+          "status": "waiting_human",
+          "dependsOn": ["t1"],
+          "estimateUnits": 1,
+          "lane": "Backend",
+          "thread": { "environmentId": "env_1", "threadId": "thr_107" },
+          "externalUrl": null,
+          "blockedReason": "Choose whether expired quotes block or refresh silently",
+          "updatedAt": "2027-01-02T09:10:00.000Z"
+        }
+      ],
+      "rollupItems": [
+        {
+          "id": "roll_01",
+          "kind": "decision",
+          "summary": "Validate postal codes on blur rather than every keystroke",
+          "status": "settled",
+          "thread": { "environmentId": "env_1", "threadId": "thr_104" },
+          "recordedAt": "2027-01-02T09:02:00.000Z"
+        }
+      ]
+    }
+    ```
+
+    A pure deterministic PERT scheduler computes topological columns, `earliestStart`, `earliestFinish`, `latestStart`, `latestFinish`, and `slack = latestStart - earliestStart` for every node using `estimateUnits` (default `1` when omitted, treating completed nodes as remaining duration `0` so the critical path always reflects remaining work to completion). Nodes with `slack === 0` and `status !== "done"` form the active critical path. Cyclic dependencies are detected without crashing, flagged in warning tone with words naming the cycle, and excluded from float calculation until resolved. When `@wyrd-company/kiroshi-plugin-thread-context` is installed, the **Decisions & Topics** view also merges live per-thread roll-up entries from that plugin's project store so decisions and open questions never require double entry.
+  operations: |-
+    Read operations (`list-epics` and `get-epic`) are listed in `sharedReads` so concurrent windows share one backend read. All operations accept an explicit `project: { environmentId, projectId }` when called from the `sidebar-page` and infer the project from the active thread when called in thread context.
+
+    | Operation | Input | Result |
+    | --- | --- | --- |
+    | `wyrd.epic-visualization/v1/list-epics` | `{ project }` | `{ epics, revision }` |
+    | `wyrd.epic-visualization/v1/get-epic` | `{ project, epicId }` | `{ epic, revision }` |
+    | `wyrd.epic-visualization/v1/upsert-epic` | `{ project, id?, title, goal?, status?, source? }` | `{ epic, revision }` |
+    | `wyrd.epic-visualization/v1/upsert-node` | `{ project, epicId, node }` | `{ epic, revision }` |
+    | `wyrd.epic-visualization/v1/remove-node` | `{ project, epicId, nodeId }` | `{ epic, revision }` |
+    | `wyrd.epic-visualization/v1/link-thread` | `{ project, epicId, nodeId, thread }` | `{ epic, revision }` |
+    | `wyrd.epic-visualization/v1/sync-source` | `{ project, epicId }` | `{ epic, revision, syncedAt }` |
+
+    All mutations use `expectedRevision` compare-and-swap retries against `owner: "project"` so concurrent orchestrator and worker updates never drop nodes or links.
+  agent-tools: |-
+    Exported tools appear to coding agents under `epic-visualization_<name>`. Orchestrator and worker agents maintain epic topology and thread links while Kiroshi's live thread directory supplies real-time run status automatically.
+
+    | Tool name | Purpose | Required input | Optional input |
+    | --- | --- | --- | --- |
+    | `list-epics` | List active and completed epics in the current project | `{}` | `{ includeArchived?: boolean }` |
+    | `get-epic` | Read an epic's nodes, dependency graph, computed critical path, and slack/float per node | `{ epicId }` | `{}` |
+    | `upsert-epic` | Create or update an epic record in the current project | `{ title }` or `{ id, title }` | `{ id?, goal?, status? }` |
+    | `upsert-node` | Add or update a task node with dependencies, estimate, lane, blocker reason, and optional external link | `{ epicId, id, title, status }` | `{ dependsOn?, estimateUnits?, lane?, blockedReason?, externalUrl?, thread? }` |
+    | `link-thread` | Attach the calling thread (or a specified child thread) to an epic node | `{ epicId, nodeId }` | `{ thread? }` |
+    | `record-rollup-item` | Record an epic-level decision, assumption, open question, or topic milestone directly on the epic | `{ epicId, kind, summary }` | `{ status?, thread? }` |
+
+    `get-epic` returns pre-computed `criticalPathNodeIds`, `readyToDispatchNodeIds`, and `blockedNodeIds` so an orchestrator agent can inspect schedule bottlenecks in one tool call.
+  configuration-and-onboarding: >-
+    The plugin requires no mandatory setup (`checkSetup` is omitted) and works immediately when added to the Controller. `kiroshi.configuration.settings` exposes three optional settings: `defaultView` (`string`, `enum: ["pert", "triage", "rollup"]`, team default `"pert"`), `showDotForWaitingItems` (`boolean`, team default `true`, lights the sidebar blue dot only when a node or linked thread waits for a person), and `kanbanBoards` (`object` with `entries` mapping a project name to a workspace-relative `kanban-md` directory path for optional read-only server-host sync). When a team connects GitHub Projects via the optional `github` connection, the service owner enters the API credential once in Kiroshi's connection settings and the plugin never sees raw secrets.
+  interface-and-states: |-
+    The `sidebar-page` (`id: "epics"`, title `"Epics"`) stays calm, scannable, and dense for desktop review while collapsing cleanly at narrow widths.
+
+    - **Header & view switcher:** Project and epic selector on the left; three-way segmented view switcher in the center (**PERT Chart** | **Triage** | **Decisions & Topics**); quiet filter controls on the right (`Critical path only`, `Hide done`).
+    - **PERT / Critical-Path view:** Horizontal stage columns with clean orthogonal Bezier arrows between `dependsOn` nodes, optional lane labels, and explicit critical-path emphasis (distinct stroke weight + `Critical · 0d float` label; non-critical nodes show `+2d float`). Clicking a node opens a quiet side inspector displaying upstream/downstream dependencies, blocker text, live thread status (from `#205`), an **Open thread** button (`host.openThread`), an external PR/issue link (`host.openLink`), and inline status/blocker editing.
+    - **Now / Blocked / Waiting Triage view:** Collapses the graph into three actionable sections: **Needs You / Blocked** (threads in `waiting-approval` / `waiting-input` or nodes marked `blocked`/`waiting_human`), **Running Now** (active threads with live run status and critical-path marker), and **Ready Next** (unblocked `todo` nodes sorted by least float first).
+    - **Epic Decision & Topic Roll-up view:** Chronological stream of settled decisions, unresolved open questions, active assumptions, and topic pivots aggregated across the epic's linked threads, filterable by kind, with direct click-through to each source thread.
+    - **Sidebar dot (`observeDot`) & Command Palette (`#207`):** Lights T3 Code's standard blue dot on the Epics icon only when an active epic has a node or linked thread needing human attention (tooltip e.g. `"2 epic items need you"`), clearing immediately when resolved. Registers **Open Active Epic (PERT)** and **Open Epic Triage** in the Command Palette (`#207`).
+    - **Empty, cycle, and offline states:** An empty project shows a calm message with a button to create an epic or copy the agent tool hint. A dependency cycle renders an inline warning banner naming the exact nodes in the loop without breaking the Triage or Roll-up views. When a server Agent is offline, the cached Controller/project graph still renders with a quiet note that live thread statuses are unavailable.
+  kiroshi-090-contract-requirements: |-
+    - **wyrd-company/kiroshi#205 (Read-only thread & project directory API plus lifecycle triggers):** Frontend host exposes `host.projects.list()` and `host.threads.list({ project?, includeSettled? })` plus `host.threads.subscribe(filter, listener)` delivering lightweight summaries (`ref`, `title`, `project`, `branch`, `status: "running" | "waiting-approval" | "waiting-input" | "idle" | "settled"`, `lineage`, `updatedAt`). `observeDot` also receives read-only access to `threads` so the sidebar blue dot reacts when a linked thread enters `waiting-approval` or `waiting-input`. Backend triggers support `thread.attention` and `thread.settled` so epic summaries refresh automatically when threads need attention or finish.
+    - **wyrd-company/kiroshi#207 (Command Palette actions):** `command-palette-action` contribution point (`id`, `title`, `keywords`, `icon`, `run({ host })`) opening the Epics sidebar page directly to a specific view (`pert` or `triage`).
+    - **wyrd-company/kiroshi#209 (Project-scoped state owner):** `owner: "project"` in `state.read` and `state.write` plus `host.onDataChange({ owner: "project", project })` with explicit `project: ProjectRef` support from `sidebar-page` views where no thread is open.
+design-challenges:
+  keeping-graph-layout-legible-at-scale: >-
+    Unconstrained force-directed graphs jump between frames and become unreadable beyond a dozen tasks. Deterministic topological layering (assigning each node to `max(parent column) + 1`, ordering within columns by lane and barycenter to minimize edge crossings) produces a stable left-to-right PERT diagram where critical-path flow reads left to right, and the **Critical path only** filter plus the **Triage** view cut visual noise on 30+ node epics.
+  live-thread-status-without-manual-reporting: >-
+    Asking coding agents to call a status-update tool on every turn creates drift whenever a run pauses for an approval or crashes. Binding each node to a `ThreadRef` and overlaying live status directly from `#205` guarantees that any thread waiting on approval, input, or completion appears accurately in both PERT and Triage without extra tool calls.
+  optional-board-sync-without-lock-in: >-
+    Teams use different trackers (`kanban-md`, GitHub Issues/Projects, or pure T3 Code orchestration). Keeping the epic DAG as a small self-contained project document maintained via `agent.tools` makes the plugin useful with zero external setup, while allowing read-only server adapters to hydrate nodes from `kanban-md` or GitHub without coupling Kiroshi's frontend to any tracker format.

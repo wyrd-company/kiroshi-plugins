@@ -1,0 +1,95 @@
+$schema: https://refinery.systems/ontology/technical-design
+objective: >-
+  Provide a first-party Kiroshi plugin (`@wyrd-company/kiroshi-plugin-inbox`, plugin ID `wyrd.inbox`) that gives people one calm `sidebar-page` showing everything T3 Code threads and coding agents need from them—combining live T3 pending approvals and questions with team and personal action items linking directly to threads, pull requests, releases, or briefs—plus `agent.tools` for agents to create, update, and resolve notifications (wyrd-company/kiroshi-plugins#19).
+background:
+  current-design: >-
+    When several threads and background agents work concurrently, requests for human attention fragment across individual thread rows, pull requests, release approvals, and hosted briefs. Kiroshi `0.7.0` provides `sidebar-page`, `observeDot`, `shared.*` team storage, `owner: "person"` storage, `account.read`, `agent.tools`, `host.openThread`, and `host.openLink`, which can host agent-created notifications but cannot observe T3 Code's own pending approvals or questions across threads. Kiroshi `0.9.0` adds the read-only thread directory API and lifecycle triggers (wyrd-company/kiroshi#205), Command Palette actions (wyrd-company/kiroshi#207), and inline agent tool-result cards (wyrd-company/kiroshi#208), uniting T3 Code's native attention states and agent-created external links inside one Inbox.
+proposed-design:
+  high-level-overview: >-
+    The package holds a self-contained browser module and a JavaScript backend. The Inbox presents two seamlessly merged streams inside one `sidebar-page`: live T3 Code thread attention items derived directly from `host.threads` (`wyrd-company/kiroshi#205`, requiring zero duplicate writes), and explicit team or personal action items managed via `agent.tools` and stored in Kiroshi's `shared.*` store. Team notifications belong to everyone on the Controller and resolve for the whole team when handled; personal notifications target one verified sign-in email and appear only to that recipient. Each person can clear/dismiss individual items from their active view without deleting shared history, toggle **Show dismissed** to inspect or restore cleared items, and rely on a single blue sidebar dot (`observeDot`) that lights only when actionable items remain.
+  package-and-manifest: >-
+    The package lives at `packages/inbox/` under license `Apache-2.0`, declares `pluginId: "wyrd.inbox"`, `hostApi: "^1.0.0"`, `places: ["controller", "server"]`, and `uses: ["shared.read", "shared.write", "state.read", "state.write", "account.read", "agent.tools", "config.read", "threads.read"]`. A `thread.settled` trigger (`wyrd-company/kiroshi#205`) automatically resolves thread-linked items that do not opt into `persistAfterSettle`. Service owners read plain-words consent covering shared team notifications, personal dismissal state, verified sign-in email matching for personal items, read-only thread status observation, and coding agent tools.
+  data-model: |-
+    Each agent-created notification is one `shared.*` entry under key `item/<id>`, isolating concurrent writes from different agents and automatically recording `updatedAt` and `updatedBy`.
+
+    ```json
+    {
+      "schemaVersion": 1,
+      "id": "inb_0195a2c4",
+      "scope": "team",
+      "recipientEmail": null,
+      "kind": "review",
+      "urgency": "action_required",
+      "title": "Review and merge checkout validation PR",
+      "summary": "CI passed on all checks; awaiting human merge decision before release.",
+      "dedupeKey": "pr:acme/storefront#184",
+      "thread": {
+        "environmentId": "env_1",
+        "threadId": "thr_104",
+        "title": "Tighten checkout validation errors"
+      },
+      "project": {
+        "environmentId": "env_1",
+        "projectId": "proj_storefront",
+        "name": "storefront"
+      },
+      "link": {
+        "url": "https://github.com/acme/storefront/pull/184",
+        "label": "Open PR #184"
+      },
+      "persistAfterSettle": true,
+      "status": "open",
+      "createdAt": "2027-01-02T09:16:00.000Z",
+      "resolvedAt": null,
+      "resolvedBy": null
+    }
+    ```
+
+    Allowed `kind` values are `"approval"`, `"decision"`, `"review"`, `"release"`, `"brief"`, `"input"`, and `"info"`, selecting a consistent monochrome Lucide icon and plain-language label. Allowed `urgency` values are `"action_required"` (lights the blue sidebar dot) and `"fyi"` (visible in the Inbox without lighting the blue dot). Personal dismissal state lives under `owner: "person"`, key `"dismissed"`, storing `{ ids: { "<id>": { dismissedAt } } }`; entries referencing resolved or deleted shared items are pruned lazily on the next write. When `scope === "person"`, `list` verifies the caller's email via `account.read` (case-insensitive) and returns the item only to the matching recipient; callers without a verified email receive team items only.
+  operations: |-
+    Frontend operations run on the Controller so the Inbox remains reachable even when a T3 Code server is temporarily offline. Because `list` filters `scope: "person"` items by `account.read` and overlays `owner: "person"` dismissals, it is not declared in `sharedReads`.
+
+    | Operation | Input | Result |
+    | --- | --- | --- |
+    | `wyrd.inbox/v1/list` | `{ includeDismissed?: boolean, scope?: "all" \| "team" \| "person" }` | `{ items, actionableCount, dismissedCount }` |
+    | `wyrd.inbox/v1/resolve` | `{ id }` | `{ item }` |
+    | `wyrd.inbox/v1/reopen` | `{ id }` | `{ item }` |
+    | `wyrd.inbox/v1/dismiss` | `{ id }` | `{ dismissed: true }` |
+    | `wyrd.inbox/v1/restore` | `{ id }` | `{ dismissed: false }` |
+    | `wyrd.inbox/v1/clear-dismissed-batch` | `{ ids }` | `{ clearedCount }` |
+
+    `resolve` and `reopen` mutate the shared entry with `expectedRevision` so `updatedBy` captures who completed a team item. `dismiss` and `restore` mutate only the caller's `owner: "person"` dismissal map, leaving the shared team item untouched for teammates.
+  agent-tools: |-
+    Exported tools appear to coding agents under `inbox_<name>` and automatically capture the calling thread's `ThreadRef` so every item links back to the thread that raised it.
+
+    | Tool name | Purpose | Required input | Optional input |
+    | --- | --- | --- | --- |
+    | `create` | Create a team or personal inbox item, or update an existing open item matching `dedupeKey` | `{ title, kind }` | `{ summary?, scope?: "team" \| "person", recipient?, urgency?: "action_required" \| "fyi", link?: { url, label }, dedupeKey?, persistAfterSettle?: boolean }` |
+    | `list` | List open inbox items for this thread or the team so an agent avoids duplicate notifications | `{}` | `{ thisThreadOnly?: boolean, includeResolved?: boolean }` |
+    | `update` | Update the summary, link, or urgency of an existing open item | `{ id }` | `{ title?, summary?, link?, urgency? }` |
+    | `resolve` | Resolve an inbox item by `id` or `dedupeKey` once the underlying gate or task finishes | `{ id }` or `{ dedupeKey }` | `{ note? }` |
+
+    When `scope: "person"` is passed, `recipient` accepts either a verified email address or a short handle configured in `ownerSettings.recipientAliases`. Passing an unknown handle fails cleanly with `fail(...)` naming the missing alias rather than silently broadcasting a personal item to the team.
+  configuration-and-onboarding: >-
+    The plugin requires no setup screen and omits `checkSetup`: adding `@wyrd-company/kiroshi-plugin-inbox` on the Controller enables team notifications and live T3 Code thread attention immediately. `kiroshi.configuration.ownerSettings` provides `recipientAliases` (`object` with `entries` mapping short team handles to verified sign-in emails) so coding agents can address personal items by handle without hardcoding email addresses. `kiroshi.configuration.settings` provides two optional team-defaultable booleans: `includeLiveThreadAttention` (default `true`, merges T3 threads in `waiting-approval` and `waiting-input` into the Inbox) and `autoResolveOnThreadSettle` (default `true`, resolves thread-linked items on `thread.settled` unless `persistAfterSettle` is `true`).
+  interface-and-states: |-
+    The `sidebar-page` (`id: "inbox"`, title `"Inbox"`) follows Kiroshi's `DESIGN.md`: dense scannable rows, spacing before borders, colour reserved for warning/attention/error with text labels, and a single blue dot on the sidebar icon.
+
+    - **Header & filters:** Compact scope tabs (`All` | `Needs you` | `Team` | `Personal`) with subtle inline counts, a **Show dismissed** toggle (`aria-pressed`), and a quiet **Clear all** action when non-blocking or dismissed-eligible items are present.
+    - **Live Thread Attention group:** Lists threads from `#205` currently in `waiting-approval` or `waiting-input`. Each row shows a semantic status icon, thread title, muted project + branch, an explicit badge (`Approval` or `Question`), and clicks straight into the thread via `host.openThread`. These rows cannot be manually dismissed because answering or declining in T3 Code clears them automatically.
+    - **Agent & Team Action Items group:** Lists open `team` and `person` notifications ordered by `urgency` (`action_required` first) then newest first. Each row shows the kind icon, concise title, one-line summary, scope label (`Team` or `Personal`), primary destination link button (**Open PR**, **View Brief**, **Approve Release**, or **Open Thread** via `host.openLink` / `host.openThread`), and two quiet icon actions: **Mark done** (resolves the item) and **Dismiss** (clears it from the active view with an undo toast).
+    - **Show dismissed state:** Reveals dismissed and recently resolved items dimmed at the bottom with a **Restore** icon action on each row so cleared notifications remain recoverable.
+    - **Empty state:** When zero live thread attention items and zero active notifications remain, renders a calm empty state ("Inbox clear — nothing needs your attention.") plus a quiet button to **Show dismissed** when dismissed items exist.
+    - **Sidebar dot (`observeDot`):** Sets the blue dot (`setDot(true, "<N> items need you")`) strictly when the count of live T3 attention threads plus active non-dismissed `action_required` items is greater than zero. Clears immediately (`setDot(false)`) when every actionable item is resolved, answered, or dismissed.
+    - **Inline tool card (`#208`) & Command Palette (`#207`):** `tool-result-view` renders a compact inline card in the conversation when an agent calls `inbox_create`, displaying the item's scope, title, destination link, and an inline **Resolve** action. `command-palette-action` registers **Open Inbox** for instant keyboard navigation.
+  kiroshi-090-contract-requirements: |-
+    - **wyrd-company/kiroshi#205 (Read-only thread directory API & lifecycle triggers):** Frontend host exposes `host.threads.list({ status? })` and `host.threads.subscribe({ status: ["waiting-approval", "waiting-input"] }, listener)` both inside `sidebar-page` and inside `observeDot`, returning `{ ref, title, project, branch, status, updatedAt }` so live approvals/questions appear in the Inbox and drive the sidebar blue dot without polling. Backend triggers support `thread.settled` with `{ thread }` so non-persistent thread items auto-resolve when their thread finishes.
+    - **wyrd-company/kiroshi#207 (Command Palette actions):** `command-palette-action` contribution point (`id: "open-inbox"`, `title: "Open Inbox"`, `keywords: ["notifications", "approvals", "attention"]`, `run({ host })`).
+    - **wyrd-company/kiroshi#208 (Inline agent tool-result cards):** `tool-result-view` contribution scoped to `["create", "resolve"]` so agents raising an Inbox notification show a compact, actionable confirmation row directly in the chat timeline instead of raw JSON.
+design-challenges:
+  preventing-notification-spam-and-stale-dots: >-
+    Unbounded agent notifications quickly train people to ignore the blue dot. Three mechanisms prevent fatigue: `dedupeKey` makes repeated agent calls idempotent rather than stacking duplicates, `urgency: "fyi"` keeps informational items visible without lighting `observeDot`, and the `thread.settled` trigger automatically retires thread-scoped items once their work finishes unless the item explicitly sets `persistAfterSettle: true` (for external pull requests or release gates).
+  team-resolution-versus-personal-dismissal: >-
+    Clearing a team item for oneself is different from completing it for everyone. Separating **Mark done** (which mutates the shared entry to `status: "resolved"` with `updatedBy` attribution for the whole team) from **Dismiss** (which records only the caller's personal hide entry under `owner: "person"`) lets one person keep a clean Inbox without silently hiding an unhandled pull request or release from teammates.
+  keeping-personal-items-private-in-shared-storage: >-
+    Agent tools have no caller person, so they cannot write into `owner: "person"` storage directly. Storing personal items in `shared.*` with an explicit lowercase `recipientEmail` and enforcing server-side filtering in `wyrd.inbox/v1/list` via `account.read` allows headless agents to notify a specific individual while guaranteeing that Kiroshi's backend never returns another person's personal notifications to the browser.
