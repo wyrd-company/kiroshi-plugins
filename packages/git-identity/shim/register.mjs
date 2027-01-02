@@ -50,19 +50,17 @@ try {
     );
   }
 
-  const held = store.textOf(threadId);
+  // A token comes before what somebody chose for the thread, and before what it took over, whichever came first. That
+  // waits as the thread's claim until the token ends. Kynes checked that this token is for this thread, so it also
+  // takes the place of another operator's: the newest one counts. Reading first brings back a claim whose token ended.
   const present = store.read(threadId);
-  // Another program can let an agent commit as its own bot, which nobody chose in Kiroshi. The operator's token says more.
-  const isBots = present?.version === 2 && present.name.endsWith("[bot]") && present.sourceTarget === undefined;
-  if (present && !isBots && present.operator !== operator) {
-    const isTheirs = present.name === person.name && present.defaultEmail === person.defaultEmail;
-    if (present.operator || !isTheirs) stop(`this thread commits as ${present.name}, and a token does not replace that.`, `If it should be ${person.name}, ask the user to choose “Use my identity” in the thread details in T3 Code.`);
-    console.log(`This thread already commits as ${present.name}, so it needs no token.`);
-    process.exit();
-  }
-  if (!store.writeToken(threadId, token, person, operator, until, held)) stop("this thread got another identity at this moment, and a token does not replace that.", "Look at the thread details in T3 Code. Nothing was changed.");
+  const held = store.textOf(threadId);
+  if (!store.writeToken(threadId, token, person, operator, until, held)) stop("this thread got another identity at this moment.", "Run this again. Nothing was changed.");
   const end = until ? ` until ${until}, or until ${operator} revokes the token` : `, until ${operator} revokes the token`;
   console.log(`This thread now commits and pushes as ${person.name} <${person.defaultEmail}>${end}.`);
+  if (present?.operator && present.operator !== operator) console.log(`The token of ${present.operator} does not count for this thread any more.`);
+  const after = store.readClaim(threadId);
+  console.log(after ? `After that, it commits as ${after.name} <${after.defaultEmail}>, whom T3 Code gave this thread.` : "After that, it has no Git identity until somebody opens it in T3 Code.");
   if (directives.length > 0) {
     console.log("The token binds you to these rules:");
     for (const { text, by } of directives) console.log(`- ${text} (${by})`);

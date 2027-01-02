@@ -28,10 +28,11 @@ while_runs() { # runs the words after $1, and stops them when process $1 ends
 # Prints the thread that thread $1 was forked or delegated from, when it has a record in folder $2, and the parent of
 # that one only when it has none at all. src/thread-store.mjs keeps to the same rule. T3 Code's own command knows where
 # a thread came from. Without it on PATH, this finds nothing. A record that Git Identity did not write, which names no
-# source, is for its thread alone. It ends the search, because the threads before it have no say. The status is 2 for a
-# record that a Kynes token gave, which counts for its thread alone too.
+# source, is for its thread alone. It ends the search, because the threads before it have no say. A record that a Kynes
+# token gave counts for its thread alone too: the status is 3 when the thread has a claim besides it that Git Identity
+# wrote, which is passed on instead, and 2 when it has none.
 parent_with_record() {
-  local id=$1 file clock
+  local id=$1 file claim clock
   command -v t3 >/dev/null || return
   # A commit waits two seconds for all of it.
   sleep 2 >/dev/null 2>&1 &
@@ -47,6 +48,8 @@ parent_with_record() {
     if [ -r "$file" ] && ! grep -q '^  "sourceTarget": {$' "$file"; then
       grep -q '^  "operator": "' "$file" || return
       printf '%s\n' "$id"
+      claim=${2%/*}/claims/${file##*/}
+      if [ -r "$claim" ] && grep -q '^  "sourceTarget": {$' "$claim"; then return 3; fi
       return 2
     fi
     printf '%s\n' "$id"

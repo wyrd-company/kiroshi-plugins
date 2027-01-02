@@ -333,77 +333,6 @@ test("the file's name is not repeated, because it can be the token itself", (t) 
   assert.equal(said.includes(SECRET), false);
 });
 
-test("a token does not replace what a person chose, or another operator", (t) => {
-  const here = setUp(t, { people: { ben: PERSON, ana: { name: ANA.name, defaultEmail: ANA.defaultEmail } } });
-  here.store.write(here.threadId, { name: ANA.name, defaultEmail: ANA.defaultEmail }, { replace: false, sourceTarget: { kind: "agent" } });
-  const refused = here.register();
-  assert.equal(refused.status, 1);
-  assert.match(refused.said, /this thread commits as Ana .*, and a token does not replace that/u);
-  assert.equal(here.store.read(here.threadId).name, ANA.name);
-  // It is Ana's own token: there is nothing to do.
-  here.answer({ ...VALID, operator: "ana", grants: [{ name: "operator", value: "ana" }] });
-  const needless = here.register();
-  assert.equal(needless.status, 0, needless.said);
-  assert.match(needless.said, /already commits as Ana .* needs no token/u);
-  assert.equal(here.store.read(here.threadId).operator, undefined);
-
-  const other = setUp(t, { people: { ben: PERSON, ana: { name: ANA.name, defaultEmail: ANA.defaultEmail } } });
-  other.register();
-  other.answer({ ...VALID, operator: "ana", grants: [{ name: "operator", value: "ana" }] });
-  assert.match(other.register().said, /commits as Ben Ito, and a token does not replace that/u);
-});
-
-test("a token replaces the record of an agent's own bot in one step, and nothing else that another program wrote", (t) => {
-  const here = setUp(t, { threadId: "agent" });
-  const file = join(here.state, "threads", "agent.json");
-  const bot = { version: 2, name: "helper[bot]", defaultEmail: "helper[bot]@users.example.com", boundAt: "2026-12-31T00:00:00Z" };
-  const write = (record) => {
-    mkdirSync(join(here.state, "threads"), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
-  };
-  const isUntouched = (record) => {
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), record);
-    assert.equal(existsSync(join(here.state, "tokens", "agent")), false);
-  };
-  write(bot);
-  assert.equal(here.commit().status, 0);
-  assert.equal(here.author(), "helper[bot] <helper[bot]@users.example.com>");
-
-  // While Kynes is asked, the thread has the bot's record, and it keeps that when the token does not count.
-  here.answer({ ...VALID, valid: false, reason: "revoked" });
-  assert.equal(here.register().status, 1);
-  isUntouched(bot);
-  here.answer(VALID, 3);
-  assert.equal(here.register().status, 1);
-  isUntouched(bot);
-  here.answer(VALID);
-  // Whatever goes wrong while it is written: first the token's folder, then the record.
-  writeFileSync(join(here.state, "tokens"), "");
-  assert.equal(here.register().status, 1);
-  isUntouched(bot);
-  rmSync(join(here.state, "tokens"));
-  assert.throws(() => here.store.writeToken("agent", SECRET, { ...PERSON, emailOverrides: 1n }, "ben", null), TypeError);
-  isUntouched(bot);
-
-  assert.equal(here.register().status, 0);
-  assert.equal(here.store.read("agent").operator, "ben");
-  assert.equal(here.commit().status, 0);
-  assert.equal(here.author(), "Ben Ito <ben@example.com>");
-
-  for (const record of [
-    { ...bot, name: "helper" },
-    // Somebody chose this one in Kiroshi.
-    { ...bot, sourceTarget: { kind: "agent", agentId: "a", environmentId: "e" } },
-  ]) {
-    write(record);
-    rmSync(join(here.state, "tokens", "agent"), { force: true });
-    const { status, said } = here.register();
-    assert.equal(status, 1);
-    assert.match(said, /a token does not replace that/u);
-    isUntouched(record);
-  }
-});
-
 test("an external command of Git gets nothing of the operator without Kynes, before the token ends and after", (t) => {
   const here = setUp(t);
   writeFileSync(join(here.commands, "git-look"), `#!/bin/sh
@@ -455,4 +384,172 @@ test("commands that one command starts ask Kynes once", (t) => {
   const rebased = here.git("rebase", "-q", "--exec", "git commit --allow-empty -qm more", "HEAD~2");
   assert.equal(rebased.status, 0, rebased.said);
   assert.equal(here.asked().length, before + 1);
+});
+
+/** Gives the thread of `here` the identity that a person chose in T3 Code, as the Kiroshi Agent writes it. */
+const choose = (here, person, threadId = here.threadId) => here.store.write(threadId, person, { replace: true, sourceTarget: { kind: "agent", agentId: "a", environmentId: "e" } });
+const ANAS = { name: ANA.name, defaultEmail: ANA.defaultEmail };
+const ANAS_TOKEN = { ...VALID, operator: "ana", grants: [{ name: "operator", value: "ana" }] };
+
+test("a token comes before what a person chose, and once it ends or was revoked, the agent reads that the person's choice counts from the next command", (t) => {
+  for (const ending of ["revoked", "expired", "over"]) {
+    const here = setUp(t, { people: { ben: PERSON, ana: ANAS } });
+    choose(here, ANAS);
+    const expires = new Date(Date.now() + 4_000);
+    here.answer(ending === "over" ? { ...VALID, expires: expires.toISOString() } : VALID);
+    const { status, said } = here.register();
+    assert.equal(status, 0, said);
+    assert.match(said, /now commits and pushes as Ben Ito.*\nAfter that, it commits as Ana .* <ana@example\.com>, whom T3 Code gave this thread\./su);
+    assert.equal(here.commit().status, 0);
+    assert.equal(here.author(), "Ben Ito <ben@example.com>");
+
+    // The person chooses the thread again while the token counts: it still commits as Ben.
+    choose(here, ANAS);
+    assert.equal(here.commit().status, 0);
+    assert.equal(here.author(), "Ben Ito <ben@example.com>");
+
+    if (ending === "over") {
+      const before = here.asked().length;
+      // Reading the store would bring back the claim, so this waits by the clock.
+      while (expires > Date.now()) spawnSync("sleep", ["0.2"]);
+      const stopped = here.commit();
+      assert.equal(stopped.status, 1);
+      assert.match(stopped.said, /token that let this thread commit as Ben Ito has ended\.\n.*From the next command on, this thread commits as Ana .* <ana@example\.com>.*Run the command again/su);
+      assert.equal(here.asked().length, before);
+    } else {
+      here.answer({ ...VALID, valid: false, reason: ending });
+      const stopped = here.commit();
+      assert.equal(stopped.status, 1);
+      assert.match(stopped.said, /does not count any more\. It.* (revoked|expired).*\n.*From the next command on, this thread commits as Ana/su);
+    }
+    // Nothing was committed as anybody while it stopped, and the next command is Ana's.
+    assert.equal(here.author(), "Ben Ito <ben@example.com>");
+    const asked = here.asked().length;
+    assert.equal(here.commit().status, 0);
+    assert.equal(here.author(), `${ANA.name} <ana@example.com>`);
+    assert.equal(here.asked().length, asked);
+    assert.deepEqual([existsSync(join(here.state, "claims", `${here.threadId}.json`)), here.store.readToken(here.threadId)], [false, null]);
+  }
+});
+
+test("while Kynes does not answer or answers unclearly, a thread with a token and a claim commits as nobody", (t) => {
+  const here = setUp(t, { people: { ben: PERSON, ana: ANAS } });
+  choose(here, ANAS);
+  here.register();
+  for (const [said, status] of [[VALID, 3], [VALID, 2], ["", 0], [{ ...VALID, valid: false, reason: "unknown-operator" }, 1]]) {
+    here.answer(said, status);
+    const stopped = here.commit();
+    assert.equal(stopped.status, 1, JSON.stringify(said));
+    assert.doesNotMatch(stopped.said, /From the next command on/u);
+    assert.equal(here.git("log", "-1").status, 128);
+    assert.equal(here.store.read(here.threadId).operator, "ben");
+    assert.equal(here.store.readClaim(here.threadId).name, ANA.name);
+  }
+  // Without node, the token cannot be checked either.
+  const bare = { PATH: `${SHIM_DIR}:${REAL_GIT_DIR}:/usr/bin:/bin:${here.commands}` };
+  if (spawnSync("node", ["--version"], { env: bare }).error !== undefined) {
+    assert.match(here.commit(bare).said, /the command node, which checks it, is not on PATH/u);
+  }
+  here.answer(VALID);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Ben Ito <ben@example.com>");
+});
+
+test("a token that grants no operator, or not the one who signed it, leaves what a person chose", (t) => {
+  const here = setUp(t, { people: { ben: PERSON, ana: ANAS } });
+  choose(here, ANAS);
+  for (const grants of [[{ name: "merge", value: "ben" }], [{ name: "operator", value: "ana" }], []]) {
+    here.answer({ ...VALID, grants });
+    assert.match(here.register().said, /does not hold the grant operator=ben.*Nothing was changed/su);
+    assert.deepEqual([here.store.read(here.threadId).version, here.store.readClaim(here.threadId)], [2, null]);
+    assert.equal(here.commit().status, 0);
+    assert.equal(here.author(), `${ANA.name} <ana@example.com>`);
+  }
+});
+
+test("the newest token counts, also of another operator, and the person's choice stays for after it", (t) => {
+  const here = setUp(t, { people: { ben: PERSON, ana: ANAS } });
+  choose(here, { name: "Carol Diaz", defaultEmail: "carol@example.com" });
+  here.register();
+  here.answer(ANAS_TOKEN);
+  const { status, said } = here.register({ KYNES_TOKEN: "kynes.ana.made-up-token" });
+  assert.equal(status, 0, said);
+  assert.match(said, /now commits and pushes as Ana .*\nThe token of ben does not count for this thread any more\.\nAfter that, it commits as Carol Diaz/su);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), `${ANA.name} <ana@example.com>`);
+  assert.equal(here.asked().at(-1).token, "kynes.ana.made-up-token");
+  // Ben's token has gone: once Ana's ends, the thread is Carol's, and not Ben's again.
+  here.answer({ ...ANAS_TOKEN, valid: false, reason: "revoked" });
+  assert.match(here.commit().said, /From the next command on, this thread commits as Carol Diaz/u);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Carol Diaz <carol@example.com>");
+});
+
+test("a token takes the place of what another program wrote in one step, and that comes back after it", (t) => {
+  const here = setUp(t, { threadId: "agent" });
+  const file = join(here.state, "threads", "agent.json");
+  const bot = { version: 2, name: "helper[bot]", defaultEmail: "helper[bot]@users.example.com", boundAt: "2026-12-31T00:00:00Z" };
+  mkdirSync(join(here.state, "threads"), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(bot, null, 2)}\n`);
+  const isUntouched = () => {
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), bot);
+    assert.deepEqual([existsSync(join(here.state, "tokens", "agent")), existsSync(join(here.state, "claims", "agent.json"))], [false, false]);
+  };
+  assert.equal(here.commit().status, 0);
+
+  // While Kynes is asked, the thread has the bot's record, and it keeps that when anything fails.
+  here.answer({ ...VALID, valid: false, reason: "revoked" });
+  assert.equal(here.register().status, 1);
+  isUntouched();
+  here.answer(VALID, 3);
+  assert.equal(here.register().status, 1);
+  isUntouched();
+  here.answer(VALID);
+  writeFileSync(join(here.state, "tokens"), "");
+  assert.equal(here.register().status, 1);
+  isUntouched();
+  rmSync(join(here.state, "tokens"));
+  writeFileSync(join(here.state, "claims"), "");
+  assert.throws(() => here.store.writeToken("agent", SECRET, PERSON, "ben", null));
+  rmSync(join(here.state, "claims"));
+  isUntouched();
+
+  assert.equal(here.register().status, 0);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Ben Ito <ben@example.com>");
+  rmSync(join(here.state, "tokens", "agent"));
+  assert.match(here.commit().said, /From the next command on, this thread commits as helper\[bot\]/u);
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "helper[bot] <helper[bot]@users.example.com>");
+});
+
+test("a fork or a delegate of a thread with a token and a claim takes over the claim, also before Kiroshi has given it", (t) => {
+  const here = setUp(t, { threadId: "child:1" });
+  choose(here, ANAS, "parent");
+  here.register({ T3CODE_THREAD_ID: "parent" });
+  here.parents({ "child:1": "parent", grandchild: "child:1" });
+  const { status, said } = here.commit();
+  assert.equal(status, 0, said);
+  assert.equal(here.author(), `${ANA.name} <ana@example.com>`);
+  assert.equal(here.store.read("child:1").name, ANA.name);
+  const copied = spawnSync(join(SHIM_DIR, "kiroshi-git-identity"), ["copy", "--from", "parent"], { env: { HOME: here.home, PATH: process.env.PATH, KIROSHI_GIT_IDENTITY_STATE_DIR: here.state, T3CODE_THREAD_ID: "other" }, encoding: "utf8" });
+  assert.equal(copied.status, 0, copied.stderr);
+  assert.equal(here.store.read("other").name, ANA.name);
+  assert.equal(here.store.readToken("other"), null);
+});
+
+test("a command whose thread changes its identity meanwhile stops the commands that it starts, instead of going on as somebody else", (t) => {
+  const here = setUp(t, { people: { ben: PERSON, ana: ANAS } });
+  choose(here, ANAS);
+  for (const name of ["a", "b"]) here.git("commit", "--allow-empty", "-qm", name);
+  const switcher = join(here.home, "switch.mjs");
+  writeFileSync(switcher, `import { createThreadStore } from ${JSON.stringify(new URL("../src/thread-store.mjs", import.meta.url).href)};\ncreateThreadStore(process.env).write(process.env.T3CODE_THREAD_ID, { name: "Carol Diaz", defaultEmail: "carol@example.com" }, { replace: true, sourceTarget: { kind: "agent" } });\n`);
+  assert.ok(existsSync(switcher));
+  const rebased = here.git("rebase", "-q", "--exec", `node ${switcher} && git commit --allow-empty -qm more`, "HEAD~1");
+  assert.notEqual(rebased.status, 0);
+  assert.match(rebased.said, /the Git identity of this thread changed while a command ran/u);
+  assert.equal(here.git("log", "-1", "--format=%s").said.trim(), "b");
+  here.git("rebase", "--abort");
+  assert.equal(here.commit().status, 0);
+  assert.equal(here.author(), "Carol Diaz <carol@example.com>");
 });

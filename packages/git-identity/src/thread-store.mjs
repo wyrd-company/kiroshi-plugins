@@ -44,6 +44,8 @@ export function createThreadStore(env) {
 
   const recordPath = (threadId) => join(threads, `${encodeThreadId(threadId)}.json`);
   const tokenPath = (threadId) => join(root, "tokens", encodeThreadId(threadId));
+  /** While a token counts, the record that the thread has without it: what a person chose, or what it took over. */
+  const claimPath = (threadId) => join(root, "claims", `${encodeThreadId(threadId)}.json`);
   const peoplePath = join(root, "people.json");
   const waitingPath = (threadId) => join(root, "waiting", `${encodeThreadId(threadId)}.json`);
 
@@ -110,16 +112,17 @@ export function createThreadStore(env) {
     }
   }
 
-  /** What a file in the store holds, or `null` when there is none or it is damaged. */
-  function readJson(path) {
-    // A folder that this account cannot use is no answer, so that is no `null`.
-    const text = readText(path);
+  const parse = (text) => {
     try {
       return JSON.parse(text);
     } catch {
       return null;
     }
-  }
+  };
+
+  /** What a file in the store holds, or `null` when there is none or it is damaged. */
+  // A folder that this account cannot use is no answer, so that is no `null`.
+  const readJson = (path) => parse(readText(path));
 
   /** The token that gave a thread its identity, or `null`. */
   const readToken = (threadId) => readText(tokenPath(threadId))?.trim() || null;
@@ -143,10 +146,46 @@ export function createThreadStore(env) {
     return isOver;
   }
 
-  /** The record of the identity that a thread has now, or `null` when it has none that this version can read or it has ended. */
-  function read(threadId) {
-    const record = readJson(recordPath(threadId));
-    return isWhole(record) && !hasEnded(threadId, record) ? record : null;
+  /**
+   * The record of the identity that a thread has now, or `null` when it has none that this version can read or it has
+   * ended. Once a token has ended, the record that the thread has without it comes back, and counts from then on.
+   */
+  function read(threadId, mayFallBack = true) {
+    const text = readText(recordPath(threadId));
+    const record = parse(text);
+    if (!isWhole(record)) return null;
+    if (!hasEnded(threadId, record)) return record;
+    return mayFallBack ? fallBack(threadId, text) : null;
+  }
+
+  /** Puts the claim of a thread whose token has ended in the place of the record with the text `ended`. */
+  function fallBack(threadId, ended) {
+    if (readText(claimPath(threadId)) === null) return null;
+    // A new token can have come meanwhile, and the claim waits for that one to end.
+    if (readText(recordPath(threadId)) === ended) {
+      try {
+        renameSync(claimPath(threadId), recordPath(threadId));
+      } catch (error) {
+        // Another reader was faster.
+        if (!isMissing(error)) throw error;
+      }
+    }
+    return read(threadId, false);
+  }
+
+  /** What a thread whose identity came with a token has without it, or `null`. */
+  function readClaim(threadId) {
+    const claim = readJson(claimPath(threadId));
+    return claim?.version === RECORD_VERSION && isWhole(claim) ? claim : null;
+  }
+
+  /** Keeps the text of a claim for a thread, or deletes its claim for `null`. */
+  function keepClaim(threadId, text) {
+    const path = claimPath(threadId);
+    if (text === null) return rmSync(path, { force: true });
+    ensureDirectory(root);
+    ensureDirectory(dirname(path));
+    publishFile(path, text, (temporary) => renameSync(temporary, path));
   }
 
   /** Whether a thread has a record, readable or not. */
@@ -210,7 +249,11 @@ export function createThreadStore(env) {
 
     read,
 
-    /** Binds an identity to a thread. Without `replace`, a record that is there stays, and its token with it. */
+    /**
+     * Binds an identity to a thread. Without `replace`, a record that is there stays, and its token with it. With
+     * `replace`, a token that counts still comes first: the identity is the thread's claim, which comes back once the
+     * token ends.
+     */
     write(threadId, identity, { replace, sourceTarget }) {
       const { sshPublicKey, ...publicFields } = identity;
       const record = {
@@ -220,8 +263,21 @@ export function createThreadStore(env) {
         boundAt: new Date().toISOString(),
         sourceTarget,
       };
-      if (publish(threadId, record, () => replace || isOpen(threadId))) rmSync(tokenPath(threadId), { force: true });
+      const text = `${JSON.stringify(record, null, 2)}\n`;
+      if (read(threadId)?.version === TOKEN_RECORD_VERSION) {
+        if (!replace) return;
+        const held = readText(recordPath(threadId));
+        keepClaim(threadId, text);
+        // The token can have ended meanwhile, and the record that came back is another one.
+        if (readText(recordPath(threadId)) === held) return;
+      }
+      if (publish(threadId, record, () => replace || isOpen(threadId))) {
+        rmSync(tokenPath(threadId), { force: true });
+        rmSync(claimPath(threadId), { force: true });
+      }
     },
+
+    readClaim,
 
     /** The text of a thread's record, by which `writeToken` sees whether it is still the same. */
     textOf: (threadId) => readText(recordPath(threadId)),
@@ -233,24 +289,30 @@ export function createThreadStore(env) {
     /**
      * Gives a thread the identity of an operator for as long as `token` counts, and says whether it did. It takes the
      * place of the record with the text `held` in one step, so the thread always has one of them, and of no other: a
-     * person can have chosen one meanwhile. The token is for this account alone.
+     * person can have chosen one meanwhile. A record without a token becomes the thread's claim, which comes back once
+     * the token ends. The token of another operator does not: the newest one counts. The token is for this account alone.
      */
     writeToken(threadId, token, person, operator, until, held = readText(recordPath(threadId))) {
       const path = tokenPath(threadId);
       const former = readText(path);
+      const formerClaim = readText(claimPath(threadId));
       const keep = (text) => publishFile(path, text, (temporary) => renameSync(temporary, path), 0o600);
       const record = { version: TOKEN_RECORD_VERSION, ...person, operator, ...(until ? { until } : {}), boundAt: new Date().toISOString() };
+      const heldRecord = parse(held);
+      const claim = heldRecord?.version === TOKEN_RECORD_VERSION ? formerClaim : isWhole(heldRecord) ? held : null;
       ensureDirectory(root);
       ensureDirectory(dirname(path), 0o700);
       keep(`${token}\n`);
       let isWritten = false;
       try {
+        keepClaim(threadId, claim);
         isWritten = publish(threadId, record, (text) => text === held);
       } finally {
         if (!isWritten) {
           // As it was before. Only a record from a token needs one.
           if (former !== null && readJson(recordPath(threadId))?.version === TOKEN_RECORD_VERSION) keep(former);
           else rmSync(path, { force: true });
+          keepClaim(threadId, formerClaim);
         }
       }
       return isWritten;
@@ -273,15 +335,16 @@ export function createThreadStore(env) {
     /**
      * Gives a thread without a record the one of its parent, whole, and of the parent's parent only when that one has
      * no record at all. Any record ends the search: one that is damaged or has ended, and one that names no
-     * `sourceTarget`. Another program wrote that for one thread alone, such as for an agent that commits as itself, or
-     * a Kynes token gave it, which counts for its holder alone.
+     * `sourceTarget`. Another program wrote that for one thread alone, such as for an agent that commits as itself.
+     * A Kynes token counts for its holder alone, so a parent with a token passes on its claim, or nothing.
      * `shim/thread-file` keeps to the same rule.
      */
     takeOver(threadId, parentId) {
       if (parentId) wait(threadId, { parent: parentId });
       for (let id = parentId, step = 0; id && step < MAX_PARENTS; step += 1) {
         if (hasRecord(id)) {
-          const record = read(id);
+          const present = read(id);
+          const record = present?.version === TOKEN_RECORD_VERSION ? readClaim(id) : present;
           if (record?.sourceTarget) publish(threadId, record, () => isOpen(threadId));
           return;
         }

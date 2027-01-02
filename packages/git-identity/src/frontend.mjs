@@ -73,8 +73,22 @@ function take(known, host, answer) {
   Object.assign(known, { answer, failure: null });
   const here = windowOf(host);
   if (here) here.missing = answer.missing;
+  watchEnd(known);
   draw(known);
   for (const field of [...known.fields]) field(known.thread, answer.identity);
+}
+
+/** The longest wait that a timer holds. One that fires early reads the thread, and the answer sets the next. */
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
+/** Reads a thread again by itself when the token that gave its identity ends, so every place shows what comes after. */
+function watchEnd(known) {
+  clearTimeout(known.end);
+  const until = Date.parse(known.answer?.identity?.token?.until ?? "");
+  if (Number.isNaN(until)) return;
+  known.end = setTimeout(() => void refresh(known), Math.min(Math.max(until - Date.now(), 0) + 1_000, TIMER_MAX_MS));
+  // A browser gives a number. Node.js, which runs the tests, would wait for the timer otherwise.
+  known.end?.unref?.();
 }
 
 function fail(known, title, error, retry) {
@@ -129,17 +143,34 @@ async function press(known, work) {
   }
 }
 
-/** Gives a thread the person's identity, whatever it has. */
+/** Gives a thread the person's identity, whatever it has. With a token that counts, theirs comes after the token. */
 const switchToMine = (known, { host, signal }) =>
   press(known, async () => {
     try {
-      take(known, host, await enqueue(known, () => call({ host, signal }, known, "bind-thread-identity", { replace: true })));
+      const answer = await enqueue(known, () => call({ host, signal }, known, "bind-thread-identity", { replace: true }));
+      // The name stays the token's, so the row opens to say what the press did.
+      known.reveal = Boolean(answer.afterToken);
+      take(known, host, answer);
     } catch (error) {
       if (!signal.aborted) fail(known, "Git identity not saved", error, (view) => switchToMine(known, view));
     }
   });
 
-const canSwitch = ({ answer }) => answer?.missing.length === 0 && !answer.isMine;
+/** Whether the person can make the thread theirs: now, or after the token that counts, unless it is their own token. */
+const canSwitch = ({ answer }) => answer?.missing.length === 0 && !answer.isMine && !answer.afterToken?.isMine;
+const switchTitle = ({ answer }, words = "identity") => (answer?.afterToken ? `Use my ${words} after the token` : `Use my ${words}`);
+
+/** When the identity ends that a token gave, in words that follow a name. */
+function untilOf({ until }) {
+  if (!until) return "until it is revoked";
+  // The year or the time, whichever tells more, so that it fits on one line.
+  const isFar = Date.parse(until) - Date.now() > HALF_A_YEAR_MS;
+  return `until ${new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", ...(isFar ? { year: "numeric" } : { hour: "numeric", minute: "2-digit" }) })}`;
+}
+
+/** Who a thread commits as once its token ends. */
+const afterOf = (afterToken) => (afterToken?.identity ? (afterToken.isMine ? "you" : afterToken.identity.name) : "whoever opens it next");
+const capital = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 
 /** Follows the thread of a place until the place ends, and calls `drawn` whenever there is something new to show. */
 function follow({ scope, host, signal }, drawn) {
@@ -184,18 +215,11 @@ function mountRow(context) {
   let shown = "";
   let view = null;
 
-  /** When the identity ends that a token gave. */
-  function endOf({ until }) {
-    if (!until) return "Until it is revoked";
-    // The year or the time, whichever tells more, so that it fits on one line.
-    const isFar = Date.parse(until) - Date.now() > HALF_A_YEAR_MS;
-    return `Until ${new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", ...(isFar ? { year: "numeric" } : { hour: "numeric", minute: "2-digit" }) })}`;
-  }
-
-  function details({ defaultEmail, hasSshKey, token }) {
+  function details({ defaultEmail, hasSshKey, token }, afterToken) {
     const list = document.createElement("dl");
     list.style.cssText = "display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px";
-    for (const [term, text] of [["Email", defaultEmail], ["SSH key", hasSshKey ? "Set" : "Not set"], ...(token ? [["Kynes token", endOf(token)]] : [])]) {
+    const tokenLines = token ? [["Kynes token", capital(untilOf(token))], ["After the token", capital(afterOf(afterToken))]] : [];
+    for (const [term, text] of [["Email", defaultEmail], ["SSH key", hasSshKey ? "Set" : "Not set"], ...tokenLines]) {
       const [dt, dd] = ["dt", "dd"].map((tag) => document.createElement(tag));
       dt.textContent = term;
       dd.textContent = text;
@@ -221,9 +245,12 @@ function mountRow(context) {
       return parts.row({ icon: COMMIT, tone: "warning", label: title, title: reason, action: actionFor(known, "Try again", AGAIN, () => void retry({ host, signal })) });
     }
     // One thing stands at the end of a row, and what a person can do comes first.
-    const end = canSwitch(known) ? { action: actionFor(known, "Use my identity", USE_MINE, () => void switchToMine(known, { host, signal })) } : identity?.token ? { value: "Token" } : {};
+    const end = canSwitch(known) ? { action: actionFor(known, switchTitle(known), USE_MINE, () => void switchToMine(known, { host, signal })) } : identity?.token ? { value: "Token" } : {};
     if (identity) {
-      return parts.row({ icon: COMMIT, label: identity.name, title: `Commits as ${identity.name}${identity.token ? ", with a Kynes token" : ""}`, details: details(identity), expanded: isOpen, ...end });
+      // While a token counts, the name is its person's. Who comes after it is what a press on the button changes.
+      const afterToken = known.answer?.afterToken;
+      const title = identity.token ? `Commits as ${identity.name} with a Kynes token ${untilOf(identity.token)}. Then as ${afterOf(afterToken)}.` : `Commits as ${identity.name}`;
+      return parts.row({ icon: COMMIT, label: identity.name, title, details: details(identity, afterToken), expanded: isOpen, ...end });
     }
     if (missing.length > 0) {
       const { label, words } = lacking(missing);
@@ -240,10 +267,11 @@ function mountRow(context) {
     // A new thread waits for the same as the others. Until a server has answered, there is nothing to say.
     const missing = known.answer?.missing ?? (view.isStarted ? null : windowOf(host)?.missing) ?? [];
     const isEmpty = !identity && !known.failure && missing.length === 0 && !canSwitch(known);
-    const now = isEmpty ? "" : JSON.stringify([keyOf(known.thread), identity, known.failure, canSwitch(known), missing, known.isBusy]);
+    const now = isEmpty ? "" : JSON.stringify([keyOf(known.thread), identity, known.answer?.afterToken, known.failure, canSwitch(known), missing, known.isBusy]);
     if (now === shown) return;
     const isSameThread = shown !== "" && now !== "" && JSON.parse(shown)[0] === JSON.parse(now)[0];
-    const isOpen = isSameThread && element.querySelector("[aria-expanded]")?.ariaExpanded === "true";
+    const isOpen = known.reveal || (isSameThread && element.querySelector("[aria-expanded]")?.ariaExpanded === "true");
+    known.reveal = false;
     const focused = element.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
     const hadFocus = element.contains(document.activeElement);
     shown = now;
@@ -283,13 +311,15 @@ function menuItems({ scope: { thread }, host, signal }) {
   const known = windowOf(host)?.threads.get(keyOf(thread));
   if (!known?.answer?.identity || !canSwitch(known)) return [];
   return [{
-    title: "Use my Git identity",
+    title: switchTitle(known, "Git identity"),
     icon: COMMIT,
     async run() {
       await switchToMine(known, { host, signal });
-      const { failure, views } = known;
+      const { failure, views, answer } = known;
       // Without a row in view, nothing else says it.
-      if (failure && ![...views].some((view) => view.draw)) host.notify({ type: "error", title: failure.title, description: failure.reason });
+      if ([...views].some((view) => view.draw)) return;
+      if (failure) host.notify({ type: "error", title: failure.title, description: failure.reason });
+      else if (answer.afterToken) host.notify({ type: "info", title: "The Kynes token comes first", description: `This thread commits as ${answer.identity.name} ${untilOf(answer.identity.token)}. Then it commits as you.` });
     },
   }];
 }
